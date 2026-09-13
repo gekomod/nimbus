@@ -3187,7 +3187,7 @@ const Media = () => {
 
 // Wykryj typ serwera mediów na podstawie id lub name
 const detectMediaType = (server) => {
-  const s = (server.id + ' ' + server.name).toLowerCase();
+  const s = ((server.type||'')+' '+server.id + ' ' + server.name).toLowerCase();
   if (s.includes('jellyfin')) return 'jellyfin';
   if (s.includes('plex'))     return 'plex';
   if (s.includes('emby'))     return 'emby';
@@ -3441,15 +3441,7 @@ if (['jellyfin','emby'].includes(detectMediaType(server)) && Array.isArray(data)
     if (!server || !server.api_key) return;
     
     try {
-      let url = '';
-      if (serverId === 'jellyfin') {
-        url = `${server.url}/Sessions/${sessionId}/Playing/Stop?api_key=${server.api_key}`;
-      } else if (serverId === 'emby') {
-        url = `${server.url}/emby/Sessions/${sessionId}/Playing/Stop?api_key=${server.api_key}`;
-      } else {
-        return;
-      }
-      
+      if (!['jellyfin','emby'].includes(detectMediaType(server))) return;
       await request('/api/media/proxy/'+encodeURIComponent(serverId)+'?action=stop&id='+encodeURIComponent(sessionId),{method:'POST'});
       setTimeout(refreshAllStatus, 1000);
     } catch (e) {
@@ -3586,7 +3578,7 @@ const refreshLibrary = async (server, libraryId) => {
   return (
     <div className="col" style={{ gap: 'var(--gutter)' }}>
       {confirmEl}
-      <window.MediaWorkspace servers={servers} statuses={statuses} selected={selected} onSelect={setSelected} catalog={catalog} onCatalog={setCatalog} onEdit={setEditingServer} onAdd={()=>setShowAddDialog(true)} onRemove={removeServer} onAction={doAction} busy={busy} result={result} error={pageError} onRefresh={refreshAllStatus} refreshing={refreshing} onLibraries={fetchLibraries} onLibraryRefresh={refreshLibrary} onInstalled={async app=>{let list=currentServers.current;if(!list.some(s=>s.id===app.id))list=[...list,{id:app.id,name:app.name,port:app.port,url:'http://localhost:'+app.port,api_key:'',libraries:[]}];await saveMediaConfig(list);setServers(list);setSelected(app.id);await refreshAllStatus();}}/>
+      <window.MediaWorkspace servers={servers} statuses={statuses} selected={selected} onSelect={setSelected} catalog={catalog} onCatalog={setCatalog} onEdit={setEditingServer} onAdd={()=>setShowAddDialog(true)} onRemove={removeServer} onAction={doAction} busy={busy} result={result} error={pageError} onRefresh={refreshAllStatus} refreshing={refreshing} onLibraries={fetchLibraries} onLibraryRefresh={refreshLibrary} onConnect={async c=>{const list=currentServers.current;if(list.some(s=>s.container_id===c.container_id))return;const item={id:c.id,name:c.name,type:c.type,container_id:c.container_id,url:c.url,port:Number(new URL(c.url).port),api_key:'',libraries:[]};const next=[...list,item];await saveMediaConfig(next);setServers(next);setSelected(item.id);setCatalog(false);setResult({text:'Kontener połączony. Dodaj klucz API w konfiguracji.'});}} onInstalled={async app=>{let list=currentServers.current;if(!list.some(s=>s.id===app.id))list=[...list,{id:app.id,name:app.name,port:app.port,url:'http://localhost:'+app.port,api_key:'',libraries:[]}];await saveMediaConfig(list);setServers(list);setSelected(app.id);await refreshAllStatus();}}/>
       {sessionError&&<div className="mw-error" role="status">{sessionError}</div>}
       <div className="card">
         <div className="card-head">
@@ -3647,7 +3639,7 @@ const refreshLibrary = async (server, libraryId) => {
                     <div className="mono dim" style={{ fontSize: 10, marginTop: 2 }}>{stream.progressText}</div>
                   </td>
                   <td>
-                    {(stream.serverId === 'jellyfin' || stream.serverId === 'emby') && (
+                    {(['jellyfin','emby'].includes(detectMediaType(servers.find(s=>s.id===stream.serverId)||{}))) && (
                       <button className="btn sm ghost" onClick={() => stopStream(stream.serverId, stream.sessionId)} title="Zatrzymaj strumień">
                         <Icon name="stop" size={12} />
                       </button>

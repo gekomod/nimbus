@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+ "bytes"
  "context"
  "fmt"
  "net/url"
@@ -25,6 +26,8 @@ type MediaLibrary struct {
 }
 
 type MediaServer struct {
+ ContainerID string `json:"container_id,omitempty"`
+ Type string `json:"type,omitempty"`
 	ID            string         `json:"id"`
 	Name          string         `json:"name"`
 	Enabled       bool           `json:"enabled"`
@@ -122,6 +125,7 @@ func mediaManaged(server MediaServer) bool {
  return known && (host == "localhost" || host == "127.0.0.1" || host == "::1")
 }
 func mediaInstallation(server MediaServer, active bool) (any,bool,string) {
+ if server.ContainerID!=""{c,err:=inspectMediaContainer(server.ContainerID);if err!=nil{return nil,false,""};return true,true,c.HostConfig.RestartPolicy.Name}
  if !mediaManaged(server) { if active { return true,false,"" }; return nil,false,"" }
  svc:=mediaSvcMap[server.ID]
  state,err:=mediaSystemctl("show","--property=LoadState","--value",svc)
@@ -150,7 +154,7 @@ func getMediaServerVersion(server *MediaServer) string {
 	}
 	
 	var url string
-	switch server.ID {
+	switch mediaServerKind(*server) {
 	case "jellyfin":
 		url = server.URL + "/System/Info"
 		if server.APIKey != "" {
@@ -179,7 +183,7 @@ func getMediaServerVersion(server *MediaServer) string {
 		return "—"
 	}
 	
-	switch server.ID {
+	switch mediaServerKind(*server) {
 	case "jellyfin":
 		var info struct { Version string `json:"Version"` }
 		if json.Unmarshal(body, &info) == nil && info.Version != "" {
@@ -206,7 +210,7 @@ func getActiveStreams(server *MediaServer) int {
 	}
 	
 	var url string
-	switch server.ID {
+	switch mediaServerKind(*server) {
 	case "jellyfin":
 		url = server.URL + "/Sessions?api_key=" + server.APIKey
 	case "plex":
@@ -229,7 +233,7 @@ func getActiveStreams(server *MediaServer) int {
 		return 0
 	}
 	
-	switch server.ID {
+	switch mediaServerKind(*server) {
 	case "jellyfin", "emby":
 		var sessions []interface{}
 		if json.Unmarshal(body, &sessions) == nil {
@@ -288,7 +292,7 @@ func (s *Server) handleMediaStatusAll(w http.ResponseWriter, r *http.Request) {
 		// Sprawdź czy serwer odpowiada na HTTP
 		url := strings.TrimSuffix(svr.URL, "/")
 		healthURL := url
-		switch svr.ID {
+		switch mediaServerKind(svr) {
 		case "jellyfin":
 			healthURL = url + "/health"
 		case "plex":
@@ -354,7 +358,7 @@ func (s *Server) handleMediaStatusSingle(w http.ResponseWriter, r *http.Request)
 	// Sprawdź status
 	url := strings.TrimSuffix(server.URL, "/")
 	healthURL := url
-	switch server.ID {
+	switch mediaServerKind(*server) {
 	case "jellyfin":
 		healthURL = url + "/health"
 	case "plex":
@@ -413,7 +417,7 @@ func (s *Server) handleMediaItem(w http.ResponseWriter, r *http.Request) {
 	case "status":
 		url := strings.TrimSuffix(server.URL, "/")
 		healthURL := url
-		switch server.ID {
+		switch mediaServerKind(*server) {
 		case "jellyfin":
 			healthURL = url + "/health"
 		case "plex":
@@ -432,6 +436,11 @@ func (s *Server) handleMediaItem(w http.ResponseWriter, r *http.Request) {
 
  case "start", "stop", "restart", "enable", "disable":
   if r.Method != http.MethodPost { jsonErr(w,"method not allowed",405); return }
+  if server.ContainerID!="" {
+   if action!="start"&&action!="stop"&&action!="restart"{jsonErr(w,"Politykę restartu kontenera zmień w Dockerze",400);return}
+   if _,err:=inspectMediaContainer(server.ContainerID);err!=nil{jsonErr(w,err.Error(),400);return}
+   if _,err:=mediaDocker(action,server.ContainerID);err!=nil{jsonErr(w,err.Error(),500);return};jsonOK(w,map[string]string{"status":"ok"});return
+  }
   if !mediaManaged(*server) { jsonErr(w,"Sterowanie dostępne tylko dla lokalnej usługi systemd",400); return }
   out,err:=mediaSystemctl(action,mediaSvcMap[svcID])
   if err!=nil { jsonErr(w,err.Error(),500);return }
@@ -512,13 +521,19 @@ func (s *Server) handleMediaProxy(w http.ResponseWriter,r *http.Request) {
  for _,v:=range mediaSnapshot(){ if v.ID==id {copy:=v;server=&copy;break} }
  if server==nil {jsonErr(w,"Nieznany serwer",404);return}
  if server.APIKey=="" {jsonErr(w,"Skonfiguruj klucz API serwera",400);return}
- kind:=strings.ToLower(server.ID+" "+server.Name)
+ kind:=mediaServerKind(*server)
  base,err:=url.Parse(strings.TrimRight(server.URL,"/"));if err!=nil||(base.Scheme!="http"&&base.Scheme!="https"){jsonErr(w,"Nieprawidłowy adres serwera",400);return}
  action:=r.URL.Query().Get("action");item:=r.URL.Query().Get("id")
  plex:=strings.Contains(kind,"plex");emby:=strings.Contains(kind,"emby");jelly:=strings.Contains(kind,"jellyfin")
  if !plex&&!emby&&!jelly {jsonErr(w,"Ta aplikacja nie obsługuje tej operacji API w Nimbusie",400);return}
- method:=http.MethodGet;path:=""
+ method:=http.MethodGet;path:="";var body []byte
  switch action {
+ case "path-add","path-remove":
+  if !jelly||r.Method!=http.MethodPost{jsonErr(w,"Edycja folderów dostępna dla Jellyfin",400);return}
+  var input struct{Name string;Path string}
+  if json.NewDecoder(http.MaxBytesReader(w,r.Body,8192)).Decode(&input)!=nil||strings.TrimSpace(input.Name)==""||!strings.HasPrefix(input.Path,"/"){jsonErr(w,"Podaj bibliotekę i bezwzględną ścieżkę folderu",400);return}
+  path="/Library/VirtualFolders/Paths";method=http.MethodPost
+  if action=="path-add"{body,_=json.Marshal(map[string]any{"Name":input.Name,"Path":input.Path});path+="?refreshLibrary=true"}else{method=http.MethodDelete;path+="?"+url.Values{"name":{input.Name},"path":{input.Path},"refreshLibrary":{"true"}}.Encode()}
  case "sessions": path="/Sessions";if plex{path="/status/sessions"}
  case "libraries":path="/Library/VirtualFolders";if plex{path="/library/sections"}
  case "refresh":
@@ -531,12 +546,12 @@ func (s *Server) handleMediaProxy(w http.ResponseWriter,r *http.Request) {
  if (action=="sessions"||action=="libraries")&&r.Method!=http.MethodGet{jsonErr(w,"method not allowed",405);return}
  if emby{path="/emby"+path}
  target:=strings.TrimRight(base.String(),"/")+path
- req,err:=http.NewRequestWithContext(r.Context(),method,target,nil);if err!=nil{jsonErr(w,"Nieprawidłowe żądanie",400);return}
- req.Header.Set("Accept","application/json")
+ req,err:=http.NewRequestWithContext(r.Context(),method,target,bytes.NewReader(body));if err!=nil{jsonErr(w,"Nieprawidłowe żądanie",400);return}
+ req.Header.Set("Accept","application/json");if body!=nil{req.Header.Set("Content-Type","application/json")}
  if plex{req.Header.Set("X-Plex-Token",server.APIKey)}else{req.Header.Set("X-Emby-Token",server.APIKey)}
  client:=http.Client{Timeout:12*time.Second,CheckRedirect:func(req *http.Request,via []*http.Request)error{return http.ErrUseLastResponse}}
  resp,err:=client.Do(req);if err!=nil{jsonErr(w,"Nie udało się połączyć z API serwera mediów",502);return};defer resp.Body.Close()
  if resp.StatusCode<200||resp.StatusCode>=300{jsonErr(w,fmt.Sprintf("API serwera mediów: HTTP %d",resp.StatusCode),502);return}
- if action=="refresh"||action=="stop"{jsonOK(w,map[string]bool{"ok":true});return}
+ if action=="refresh"||action=="stop"||action=="path-add"||action=="path-remove"{jsonOK(w,map[string]bool{"ok":true});return}
  w.Header().Set("Content-Type","application/json");io.Copy(w,io.LimitReader(resp.Body,10<<20))
 }

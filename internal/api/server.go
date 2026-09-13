@@ -600,14 +600,16 @@ func (s *Server) routes() {
 	a("/api/startup/nfs", s.handleStartupNFSEntries)
 
 	// media - wszystkie endpointy
-	a("/api/media/proxy/", s.handleMediaProxy)
+	a("/api/media/discover", s.handleMediaDiscover)
+ a("/api/media/history", s.handleMediaHistory)
+ a("/api/media/proxy/", withMediaHistory(s.handleMediaProxy))
 	a("/api/media/health", s.handleMediaHealth)
-	a("/api/media/config", s.handleMediaConfig)        // GET/POST konfiguracja
+	a("/api/media/config", withMediaHistory(s.handleMediaConfig))        // GET/POST konfiguracja
 	a("/api/media/status/all", s.handleMediaStatusAll) // status wszystkich
 	a("/api/media/status/", s.handleMediaStatusSingle) // status pojedynczego
 	a("/api/media/libraries/", s.handleMediaLibraries) // biblioteki
 	a("/api/media/sync", s.handleMediaSync)            // synchronizacja (opcjonalnie)
-	a("/api/media/{id}/", s.handleMediaItem)           // /api/media/:id/:action
+	a("/api/media/{id}/", withMediaHistory(s.handleMediaItem))           // /api/media/:id/:action
 
 	// notifications
 	a("/api/notifications/channels", s.handleNotifChannels)
