@@ -23,3 +23,9 @@ Tło: web/static/desktop-mountains.webp, wygenerowane wbudowanym imagegen. Promp
 Dolny pasek ma układ inspirowany Windows 11: Start, wyśrodkowane ikony aplikacji, znaczniki otwartych okien, zegar lokalny przeglądarki i przycisk Pokaż pulpit po prawej. Kliknięcie aktywnej aplikacji minimalizuje okno; kolejne przywraca je.
 
 Ikony pulpitu mają 40 px. W menu Start wybierz „+ Na pulpit” przy dowolnej aplikacji. „✓ Na pulpicie” albo krzyżyk przy skrócie usuwa wyłącznie skrót. Zestaw zapisuje się osobno dla użytkownika w tej przeglądarce; dopuszczalny jest pusty pulpit. Wyłączone moduły nie pokazują skrótów do czasu ponownego włączenia.
+
+## Układ pulpitu
+
+Skróty układają się poziomo w siatce o stałych komórkach 84 × 88 px (76 × 84 px na telefonie). Dłuższe nazwy zajmują najwyżej dwa wiersze. Maksymalizacja wypełnia całą szerokość i wysokość nad paskiem zadań, także po wcześniejszym przesunięciu okna.
+
+Wszystkie kontrolki są na jednym dolnym pasku: nowe wektorowe logo Nimbus, Start, wyszukiwanie, aplikacje, motyw, powiadomienia i wylogowanie. Na mniejszych ekranach lista aplikacji przewija się poziomo.
