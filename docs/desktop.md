@@ -17,3 +17,9 @@ Nowy pulpit korzysta z istniejącego rejestru 36 ekranów i API Nimbusa.
 Test ekranów sprawdza początkowy render wszystkich 36 aplikacji przy pustych danych, bez uruchamiania efektów/API. Nie zastępuje testów integracyjnych na NAS ani wizualnego sprawdzenia w przeglądarce.
 
 Tło: web/static/desktop-mountains.webp, wygenerowane wbudowanym imagegen. Prompt: pojedyncza fotorealistyczna tapeta 16:9, ośnieżone alpejskie góry i spokojne błękitne jezioro, chłodne dzienne światło, bez interfejsu, tekstu i ikon. Ikony oraz cały interfejs są renderowane w kodzie.
+
+## Pasek i własne skróty
+
+Dolny pasek ma układ inspirowany Windows 11: Start, wyśrodkowane ikony aplikacji, znaczniki otwartych okien, zegar lokalny przeglądarki i przycisk Pokaż pulpit po prawej. Kliknięcie aktywnej aplikacji minimalizuje okno; kolejne przywraca je.
+
+Ikony pulpitu mają 40 px. W menu Start wybierz „+ Na pulpit” przy dowolnej aplikacji. „✓ Na pulpicie” albo krzyżyk przy skrócie usuwa wyłącznie skrót. Zestaw zapisuje się osobno dla użytkownika w tej przeglądarce; dopuszczalny jest pusty pulpit. Wyłączone moduły nie pokazują skrótów do czasu ponownego włączenia.
