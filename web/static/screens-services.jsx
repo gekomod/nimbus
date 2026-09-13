@@ -2758,13 +2758,9 @@ const FileServices = () => {
   const [loadingId, setLoadingId] = React.useState(null);
   const [errorId, setErrorId] = React.useState(null);
   const [errorMsg, setErrorMsg] = React.useState('');
-  const [selectedId, setSelectedId] = React.useState('smb');
-  const [query, setQuery] = React.useState('');
-  const selected = services.find(s => s.id === selectedId) || services[0];
-  React.useEffect(() => { setShares(SHARES || []); }, [SHARES]);
 
   // Synchronizuj ze store gdy dane z API przyjdą
-  React.useEffect(() => { if (SERVICES) setServices(SERVICES); }, [SERVICES]);
+  React.useEffect(() => { if (SERVICES?.length) setServices(SERVICES); }, [SERVICES]);
 
   // Własny polling statusu usług co 8s — nie czeka na globalny sync
   React.useEffect(() => {
@@ -2794,11 +2790,20 @@ const FileServices = () => {
         storeSet('SERVICES', updated);
         return updated;
       });
+      // Po odświeżeniu wyczyść loading jeśli serwis już osiągnął docelowy stan
+      if (loadingId) {
+        const targetSvc = services.find(s => s.id === loadingId);
+        const currentStatus = results.find(r => r?.id === loadingId)?.active ? 'running' : 'stopped';
+        if (targetSvc && currentStatus === targetSvc.status) {
+          setLoadingId(null);
+          setErrorId(null);
+        }
+      }
     };
     fetchStatuses();
     const id = setInterval(fetchStatuses, 8000);
     return () => clearInterval(id);
-  }, []);
+  }, [loadingId, services]);
 
   const toggleSvc = async (id) => {
     const svc    = services.find(s=>s.id===id);
@@ -2821,7 +2826,6 @@ const FileServices = () => {
     let timeoutId = null;
     
     try {
-      if (!ep[id]) throw new Error('Sterowanie tą usługą nie jest dostępne.');
       if (ep[id]) {
         // Ustaw timeout 15 sekund
         const timeoutPromise = new Promise((_, reject) => {
@@ -2886,24 +2890,132 @@ const FileServices = () => {
   };
 
   return (
-    <section className="nimbus-paper service-workspace">
-      <header className="paper-heading"><div><span>PRZESTRZEŃ WSPÓŁPRACY</span><h2>Usługi plików</h2><p>Udostępnianie danych i dostęp do Twojego serwera.</p></div><button className="btn" onClick={() => window.navigateTo?.('files')}><Icon name="folder" size={16}/> Menedżer plików</button></header>
-      <div className="service-summary"><div><span>Protokoły</span><strong>{services.length}</strong></div><div><span>Uruchomione</span><strong>{services.filter(s=>s.status==='running').length}</strong></div><div><span>Udziały</span><strong>{shares.length}</strong></div></div>
-      <div className="service-layout">
-        <div className="service-main"><div className="service-toolbar"><h3>Protokoły dostępu</h3><input aria-label="Szukaj protokołu" placeholder="Szukaj usługi…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-          <div className="protocol-grid">{services.filter(s=>(s.name+' '+s.id).toLowerCase().includes(query.toLowerCase())).map((s,i)=><button key={s.id} className={'protocol-card '+(selected?.id===s.id?'selected':'')} onClick={()=>setSelectedId(s.id)} aria-pressed={selected?.id===s.id}>
-            <span className="service-art" style={{'--service-hue': [220,265,155,30][i%4]}}><Icon name="folder" size={27}/></span><span className={'badge '+(s.status==='running'?'ok':'')}>{s.status==='running'?'Aktywna':'Zatrzymana'}</span><h3>{s.name}</h3><p>{s.desc || 'Usługa dostępu do plików'}</p><small>Port {s.port || '—'} <span> Szczegóły →</span></small>
-          </button>)}</div>
-          {!services.length && <div className="service-empty">Brak danych o usługach.</div>}
-          <div className="service-toolbar"><h3>Udostępnione foldery</h3><span className="dim">{shares.length} udziałów</span></div>
-          <div className="service-shares">{shares.length ? shares.map((share,i)=><div key={share.id || i}><span className="service-art"><Icon name="folder" size={20}/></span><div><strong>{share.name || 'Udział'}</strong><p>{share.path || 'Ścieżka niedostępna'}</p></div><span className="badge">{share.protocol || share.proto || share.type || '—'}</span></div>) : <div className="service-empty">Brak udziałów w odczytanych danych. Dodaj udział w konfiguracji SMB lub NFS.</div>}</div>
+    <div className="col" style={{gap:'var(--gutter)'}}>
+      {/* Protokoły */}
+      <div className="card">
+        <div className="card-head">
+          <div><div className="card-title">Protokoły plików</div><div className="card-sub">Włącz lub wyłącz usługi udostępniania</div></div>
         </div>
-        <aside className="service-inspector" aria-live="polite"><span className="service-eyebrow">SZCZEGÓŁY USŁUGI</span>{selected ? <><div className="service-preview"><Icon name="folder" size={54}/></div><h3>{selected.name}</h3><p>{selected.desc}</p><dl><dt>Protokół</dt><dd>{selected.id.toUpperCase()}</dd><dt>Port</dt><dd>{selected.port || '—'}</dd><dt>Stan</dt><dd>{loadingId===selected.id?'Trwa zmiana…':selected.status==='running'?'Uruchomiona':'Zatrzymana'}</dd></dl>
-          {errorId===selected.id && <div className="dlw-error" role="alert">{errorMsg}</div>}
-          <div className="paper-actions"><button className="btn primary" disabled={!!loadingId || !['smb','nfs','ftp','ssh'].includes(selected.id)} onClick={()=>toggleSvc(selected.id)}>{loadingId===selected.id?'Proszę czekać…':selected.status==='running'?'Zatrzymaj usługę':'Uruchom usługę'}</button><button className="btn" disabled={!['smb','nfs','ftp','ssh'].includes(selected.id)} onClick={()=>window.navigateTo?.(configUrls[selected.id])}><Icon name="settings" size={14}/> Konfiguruj</button></div>
-        </> : <p>Wybierz usługę, aby zobaczyć jej szczegóły.</p>}</aside>
+        <div className="card-body grid" style={{gridTemplateColumns:'repeat(3,1fr)',gap:12}}>
+          {services.map(s => {
+            const isLoading = loadingId === s.id;
+            const hasError = errorId === s.id;
+            const isRunning = s.status === 'running';
+            
+            return (
+              <div key={s.id} style={{
+                padding:14,
+                background: hasError ? 'color-mix(in oklch, var(--err) 8%, var(--bg-2))' : 'var(--bg-2)',
+                border: `1px solid ${hasError ? 'var(--err)' : 'var(--line)'}`,
+                borderRadius:8,
+                position: 'relative',
+                overflow: 'hidden',
+              }}>
+                {/* Pasek postępu podczas ładowania */}
+                {isLoading && (
+                  <div style={{
+                    position: 'absolute',
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    height: 3,
+                    background: 'var(--accent)',
+                    animation: 'loadingProgress 2s ease-in-out infinite',
+                  }}>
+                    <div style={{
+                      position: 'absolute',
+                      left: '-50%',
+                      width: '50%',
+                      height: '100%',
+                      background: 'var(--accent)',
+                      opacity: 0.5,
+                      animation: 'loadingShimmer 1.2s linear infinite',
+                    }}/>
+                  </div>
+                )}
+                
+                <div className="row" style={{justifyContent:'space-between'}}>
+                  <div className="row gap-sm">
+                    <div className="cont-icon" style={{width:32,height:32,fontSize:11}}>{s.id.toUpperCase().slice(0,3)}</div>
+                    <div>
+                      <div style={{fontWeight:600}}>{s.name}</div>
+                      <div className="mono dim" style={{fontSize:'var(--fs-xs)'}}>port {s.port}</div>
+                    </div>
+                  </div>
+                  <div style={{position:'relative'}}>
+                    {isLoading ? (
+                      <div style={{
+                        width: 48,
+                        height: 24,
+                        borderRadius: 24,
+                        background: 'var(--bg-3)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}>
+                        <div className="spinner" style={{
+                          width: 14,
+                          height: 14,
+                          border: '2px solid var(--fg-dim)',
+                          borderTopColor: 'var(--accent)',
+                          borderRadius: '50%',
+                          animation: 'spin 0.8s linear infinite',
+                        }}/>
+                      </div>
+                    ) : (
+                      <div className={'toggle' + (isRunning ? ' on' : '')} onClick={() => toggleSvc(s.id)}/>
+                    )}
+                  </div>
+                </div>
+                
+                <div className="dim" style={{fontSize:'var(--fs-xs)',marginTop:8}}>{s.desc}</div>
+                
+                {hasError && (
+                  <div style={{
+                    marginTop: 8,
+                    fontSize: 10,
+                    color: 'var(--err)',
+                    background: 'color-mix(in oklch, var(--err) 10%, transparent)',
+                    padding: '4px 8px',
+                    borderRadius: 4,
+                  }}>
+                    ⚠️ Błąd: {errorMsg}
+                  </div>
+                )}
+                
+                <div className="row" style={{marginTop:10,justifyContent:'space-between',alignItems:'center'}}>
+                  <div style={{display:'flex',alignItems:'center',gap:6}}>
+                    <span className={`badge ${isRunning ? 'ok' : hasError ? 'err' : ''}`}>
+                      <span className={`dot${isRunning ? ' pulse' : ''}`}/>
+                      {isLoading ? 'ZMIANA…' : (isRunning ? 'RUNNING' : (hasError ? 'BŁĄD' : 'STOPPED'))}
+                    </span>
+                    {isLoading && (
+                      <span className="dim" style={{fontSize:10}}>proszę czekać…</span>
+                    )}
+                  </div>
+                  <button 
+                    className="btn ghost sm" 
+                    onClick={() => {
+                      const url = configUrls[s.id];
+                      if (url && window.navigateTo) {
+                        window.navigateTo(url);
+                      } else if (url) {
+                        window.location.hash = url;
+                      } else {
+                        window.toast?.info(`Strona konfiguracji dla ${s.name} będzie dostępna wkrótce`);
+                      }
+                    }}
+                    disabled={isLoading}
+                  >
+                    Konfiguruj →
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
-    </section>
+    </div>
   );
 };
 
@@ -3048,7 +3160,6 @@ const NfsExports = () => {
 const DEFAULT_MEDIA_SERVERS = [];
 
 const Media = () => {
-  const [mediaFilter, setMediaFilter] = React.useState('all');
   const [servers, setServers] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [editingServer, setEditingServer] = React.useState(null);
@@ -3573,8 +3684,7 @@ const refreshLibrary = async (server, libraryId) => {
   const bandwidthText = totalBandwidth > 0 ? `${Math.round(totalBandwidth / 1000000)} Mb/s` : '0 Mb/s';
 
   return (
-    <section className="nimbus-paper media-workspace">
-      <header className="paper-heading"><div><span>TWOJA BIBLIOTEKA</span><h2>Serwery mediów</h2><p>Filmy, muzyka i transmisje — wszystko w jednym miejscu.</p></div><button className="btn primary" onClick={()=>setShowAddDialog(true)}><Icon name="plus" size={15}/> Dodaj serwer</button></header>
+    <div className="col" style={{ gap: 'var(--gutter)' }}>
       {/* KPI */}
       <div className="grid grid-4">
         <div className="kpi"><div className="kpi-label">SERWERY</div><div className="kpi-value">{servers.length}</div><div className="kpi-foot"><span>skonfigurowanych</span></div></div>
@@ -3582,20 +3692,23 @@ const refreshLibrary = async (server, libraryId) => {
         <div className="kpi"><div className="kpi-label">AKTYWNE STRUMIENIE</div><div className="kpi-value" style={{ color: 'var(--accent)' }}>{totalStreams}</div><div className="kpi-foot"><span>{bandwidthText}</span></div></div>
         <div className="kpi"><div className="kpi-label">ODŚWIEŻANIE</div><div className="kpi-value">{refreshing ? <span className="dot pulse" /> : '✓'}</div><div className="kpi-foot"><button className="btn sm ghost" onClick={refreshAllStatus} style={{ padding: 0 }}>Odśwież teraz</button></div></div>
       </div>
-      <div className="service-toolbar"><h3>Twoje serwery</h3><div className="segmented">{[['all','Wszystkie'],['online','Aktywne'],['offline','Zatrzymane']].map(([id,label])=><button key={id} className={mediaFilter===id?'active':''} aria-pressed={mediaFilter===id} onClick={()=>setMediaFilter(id)}>{label}</button>)}</div></div>
-      {!servers.filter(m=>mediaFilter==='all'||(mediaFilter==='online'?m.enabled:!m.enabled)).length && <div className="service-empty">Brak serwerów w tym widoku.</div>}
-      <div className="media-server-grid">
-        {servers.filter(m=>mediaFilter==='all'||(mediaFilter==='online'?m.enabled:!m.enabled)).map(m => {
+      <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <button className="btn sm primary" onClick={() => setShowAddDialog(true)}>
+          <Icon name="plus" size={12} /> Dodaj serwer multimediów
+        </button>
+      </div>
+      <div className="grid grid-2">
+        {servers.map(m => {
           const colorMap = {
             plex: 'oklch(0.78 0.18 75)',
             jellyfin: 'oklch(0.65 0.18 280)',
             emby: 'oklch(0.65 0.16 150)',
             navidrome: 'oklch(0.7 0.16 150)'
           };
-          const bgColor = colorMap[detectMediaType(m)] || 'var(--bg-3)';
+          const bgColor = colorMap[m.id] || 'var(--bg-3)';
           
           return (
-            <div key={m.id} className="card media-server-card">
+            <div key={m.id} className="card">
               <div className="card-head">
                 <div className="row gap-md">
                   <div className="cont-icon" style={{ width: 42, height: 42, background: bgColor, color: 'white', fontSize: 18 }}>
@@ -3767,7 +3880,7 @@ const refreshLibrary = async (server, libraryId) => {
       </div>
       {editingServer && <EditServerModal server={editingServer} onClose={() => setEditingServer(null)} />}
       {showAddDialog && <AddServerModal />}
-    </section>
+    </div>
   );
 };
 
