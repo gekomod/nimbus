@@ -2,6 +2,11 @@ package api
 
 import (
 	"encoding/json"
+ "context"
+ "fmt"
+ "net/url"
+ "os/exec"
+ "path/filepath"
 	"net/http"
 	"os"
 	"strings"
@@ -10,7 +15,8 @@ import (
 	"time"
 )
 
-const mediaConfigPath = "/etc/nas-panel/media.json"
+const mediaConfigPath = "/etc/nimbus/media.json"
+var mediaWriteMu sync.Mutex
 
 type MediaLibrary struct {
 	ID   string `json:"id"`
@@ -57,38 +63,64 @@ func init() {
 }
 
 func loadMediaConfig() {
-	data, err := os.ReadFile(mediaConfigPath)
-	if err != nil {
-		saveMediaConfig()
-		return
-	}
-	mediaConfig.mu.Lock()
-	defer mediaConfig.mu.Unlock()
-	if err := json.Unmarshal(data, &mediaConfig.Servers); err != nil {
-		saveMediaConfig()
-	}
+ data, err := os.ReadFile(mediaConfigPath)
+ if os.IsNotExist(err) { data, err = os.ReadFile("/etc/nas-panel/media.json") }
+ if err != nil { return }
+ var servers []MediaServer
+ if json.Unmarshal(data, &servers) != nil { return }
+ mediaConfig.mu.Lock(); mediaConfig.Servers = servers; mediaConfig.mu.Unlock()
 }
-
-func saveMediaConfig() {
-	mediaConfig.mu.RLock()
-	defer mediaConfig.mu.RUnlock()
-	data, err := json.MarshalIndent(mediaConfig.Servers, "", "  ")
-	if err != nil {
-		return
-	}
-	os.WriteFile(mediaConfigPath, data, 0644)
+func mediaSnapshot() []MediaServer {
+ mediaConfig.mu.RLock(); defer mediaConfig.mu.RUnlock()
+ return append([]MediaServer(nil), mediaConfig.Servers...)
 }
-
-func updateServerInConfig(id string, updater func(*MediaServer)) {
-	mediaConfig.mu.Lock()
-	defer mediaConfig.mu.Unlock()
-	for i := range mediaConfig.Servers {
-		if mediaConfig.Servers[i].ID == id {
-			updater(&mediaConfig.Servers[i])
-			break
-		}
-	}
-	saveMediaConfig()
+func writeMediaConfig(servers []MediaServer) error {
+ data, err := json.MarshalIndent(servers, "", "  "); if err != nil { return err }
+ if err = os.MkdirAll(filepath.Dir(mediaConfigPath), 0755); err != nil { return err }
+ f, err := os.CreateTemp(filepath.Dir(mediaConfigPath), ".media-*"); if err != nil { return err }
+ name := f.Name(); defer os.Remove(name)
+ if _, err = f.Write(data); err != nil { f.Close(); return err }
+ if err = f.Close(); err != nil { return err }
+ return os.Rename(name, mediaConfigPath)
+}
+func saveMediaConfig() error {
+ mediaWriteMu.Lock(); defer mediaWriteMu.Unlock()
+ return writeMediaConfig(mediaSnapshot())
+}
+func replaceMediaConfig(servers []MediaServer) error {
+ mediaWriteMu.Lock(); defer mediaWriteMu.Unlock()
+ if err := writeMediaConfig(servers); err != nil { return err }
+ mediaConfig.mu.Lock(); mediaConfig.Servers = servers; mediaConfig.mu.Unlock()
+ return nil
+}
+func updateServerInConfig(id string, updater func(*MediaServer)) error {
+ mediaWriteMu.Lock(); defer mediaWriteMu.Unlock()
+ servers := mediaSnapshot()
+ for i := range servers { if servers[i].ID == id { updater(&servers[i]); break } }
+ if err := writeMediaConfig(servers); err != nil { return err }
+ mediaConfig.mu.Lock(); mediaConfig.Servers = servers; mediaConfig.mu.Unlock()
+ return nil
+}
+func mediaSystemctl(args ...string) (string,error) {
+ ctx,cancel := context.WithTimeout(context.Background(),20*time.Second); defer cancel()
+ out,err := exec.CommandContext(ctx,"systemctl",args...).CombinedOutput()
+ if err != nil { return string(out), fmt.Errorf("systemctl: %s (%v)",strings.TrimSpace(string(out)),err) }
+ return strings.TrimSpace(string(out)),nil
+}
+func mediaManaged(server MediaServer) bool {
+ u,err := url.Parse(server.URL); if err != nil { return false }
+ host := u.Hostname(); _,known := mediaSvcMap[server.ID]
+ return known && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+}
+func mediaInstallation(server MediaServer, active bool) (any,bool,string) {
+ if !mediaManaged(server) { if active { return true,false,"" }; return nil,false,"" }
+ svc:=mediaSvcMap[server.ID]
+ state,err:=mediaSystemctl("show","--property=LoadState","--value",svc)
+ if strings.TrimSpace(state)=="not-found" { return false,false,"" }
+ if err != nil { return nil,false,"" }
+ installed:=state!=""
+ autostart,_:=mediaSystemctl("is-enabled",svc)
+ return installed,installed,autostart
 }
 
 // Sprawdza czy serwer odpowiada na HTTP
@@ -226,10 +258,12 @@ func (s *Server) handleMediaConfig(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		mediaConfig.mu.Lock()
-		mediaConfig.Servers = req.Servers
-		mediaConfig.mu.Unlock()
-		saveMediaConfig()
+        seen := map[string]bool{}
+        for _,server := range req.Servers {
+         if server.ID == "" || seen[server.ID] { jsonErr(w,"Nieprawidłowy lub powtórzony identyfikator",400); return }; seen[server.ID]=true
+         u,err:=url.Parse(server.URL); if err!=nil || (u.Scheme!="http"&&u.Scheme!="https") || u.Host=="" { jsonErr(w,"Nieprawidłowy adres serwera",400); return }
+        }
+        if err:=replaceMediaConfig(req.Servers);err!=nil { jsonErr(w,err.Error(),500);return }
 		jsonOK(w, map[string]string{"status": "ok"})
 
 	default:
@@ -238,11 +272,10 @@ func (s *Server) handleMediaConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMediaStatusAll(w http.ResponseWriter, r *http.Request) {
-	mediaConfig.mu.RLock()
-	defer mediaConfig.mu.RUnlock()
+	servers := mediaSnapshot()
 
 	result := map[string]any{}
-	for i, svr := range mediaConfig.Servers {
+	for _, svr := range servers {
 		// Sprawdź czy serwer odpowiada na HTTP
 		url := strings.TrimSuffix(svr.URL, "/")
 		healthURL := url
@@ -271,14 +304,12 @@ func (s *Server) handleMediaStatusAll(w http.ResponseWriter, r *http.Request) {
 			activeStreams = getActiveStreams(&svr)
 		}
 		
-		// Aktualizuj konfigurację w pamięci
-		mediaConfig.Servers[i].Enabled = isActive
-		mediaConfig.Servers[i].Version = version
-		mediaConfig.Servers[i].ActiveStreams = activeStreams
-		
+		installed,managed,autostart := mediaInstallation(svr,isActive)
 		result[svr.ID] = map[string]any{
 			"active":         isActive,
-			"installed":      true,
+			"installed": installed,
+ "managed": managed,
+ "autostart": autostart,
 			"version":        version,
 			"active_streams": activeStreams,
 			"port":           svr.Port,
@@ -287,8 +318,7 @@ func (s *Server) handleMediaStatusAll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	
-	// Zapisz zaktualizowane dane
-	go saveMediaConfig()
+
 	
 	jsonOK(w, result)
 }
@@ -358,7 +388,8 @@ func (s *Server) handleMediaItem(w http.ResponseWriter, r *http.Request) {
 	var server *MediaServer
 	for i := range mediaConfig.Servers {
 		if mediaConfig.Servers[i].ID == svcID {
-			server = &mediaConfig.Servers[i]
+			copy := mediaConfig.Servers[i]
+ server = &copy
 			break
 		}
 	}
@@ -390,38 +421,12 @@ func (s *Server) handleMediaItem(w http.ResponseWriter, r *http.Request) {
 			"version":   server.Version,
 		})
 
-	case "start":
-		if r.Method != http.MethodPost {
-			jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		// Uruchom przez systemctl lub docker
-		if svc, ok := mediaSvcMap[svcID]; ok {
-			runCmd("systemctl", "start", svc)
-		}
-		updateServerInConfig(svcID, func(s *MediaServer) { s.Enabled = true })
-		jsonOK(w, map[string]string{"status": "ok"})
-
-	case "stop":
-		if r.Method != http.MethodPost {
-			jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if svc, ok := mediaSvcMap[svcID]; ok {
-			runCmd("systemctl", "stop", svc)
-		}
-		updateServerInConfig(svcID, func(s *MediaServer) { s.Enabled = false })
-		jsonOK(w, map[string]string{"status": "ok"})
-
-	case "restart":
-		if r.Method != http.MethodPost {
-			jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if svc, ok := mediaSvcMap[svcID]; ok {
-			runCmd("systemctl", "restart", svc)
-		}
-		jsonOK(w, map[string]string{"status": "ok"})
+ case "start", "stop", "restart", "enable", "disable":
+  if r.Method != http.MethodPost { jsonErr(w,"method not allowed",405); return }
+  if !mediaManaged(*server) { jsonErr(w,"Sterowanie dostępne tylko dla lokalnej usługi systemd",400); return }
+  out,err:=mediaSystemctl(action,mediaSvcMap[svcID])
+  if err!=nil { jsonErr(w,err.Error(),500);return }
+  jsonOK(w,map[string]any{"status":"ok","output":out})
 
 	case "config":
 		switch r.Method {
@@ -433,13 +438,14 @@ func (s *Server) handleMediaItem(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, "invalid request", http.StatusBadRequest)
 				return
 			}
-			updateServerInConfig(svcID, func(s *MediaServer) {
+			err := updateServerInConfig(svcID, func(s *MediaServer) {
 				s.Name = updated.Name
 				s.Port = updated.Port
 				s.APIKey = updated.APIKey
 				s.URL = updated.URL
 				s.Libraries = updated.Libraries
 			})
+            if err != nil { jsonErr(w,err.Error(),500);return }
 			jsonOK(w, map[string]string{"status": "ok"})
 		default:
 			jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -485,4 +491,40 @@ func (s *Server) handleMediaLibraries(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// Proxy known media API operations so tokens, localhost addresses and CORS stay on the NAS.
+func (s *Server) handleMediaProxy(w http.ResponseWriter,r *http.Request) {
+ id:=strings.TrimPrefix(r.URL.Path,"/api/media/proxy/")
+ var server *MediaServer
+ for _,v:=range mediaSnapshot(){ if v.ID==id {copy:=v;server=&copy;break} }
+ if server==nil {jsonErr(w,"Nieznany serwer",404);return}
+ if server.APIKey=="" {jsonErr(w,"Skonfiguruj klucz API serwera",400);return}
+ kind:=strings.ToLower(server.ID+" "+server.Name)
+ base,err:=url.Parse(strings.TrimRight(server.URL,"/"));if err!=nil||(base.Scheme!="http"&&base.Scheme!="https"){jsonErr(w,"Nieprawidłowy adres serwera",400);return}
+ action:=r.URL.Query().Get("action");item:=r.URL.Query().Get("id")
+ plex:=strings.Contains(kind,"plex");emby:=strings.Contains(kind,"emby");jelly:=strings.Contains(kind,"jellyfin")
+ if !plex&&!emby&&!jelly {jsonErr(w,"Ta aplikacja nie obsługuje tej operacji API w Nimbusie",400);return}
+ method:=http.MethodGet;path:=""
+ switch action {
+ case "sessions": path="/Sessions";if plex{path="/status/sessions"}
+ case "libraries":path="/Library/VirtualFolders";if plex{path="/library/sections"}
+ case "refresh":
+  if r.Method!=http.MethodPost{jsonErr(w,"method not allowed",405);return};method=http.MethodPost;path="/Library/Refresh"
+  if plex {if item==""{jsonErr(w,"Brak identyfikatora biblioteki",400);return};path="/library/sections/"+url.PathEscape(item)+"/refresh";method=http.MethodGet}
+ case "stop":
+  if r.Method!=http.MethodPost||plex||item==""{jsonErr(w,"Nieobsługiwana operacja",400);return};method=http.MethodPost;path="/Sessions/"+url.PathEscape(item)+"/Playing/Stop"
+ default:jsonErr(w,"Nieznana operacja",400);return
+ }
+ if (action=="sessions"||action=="libraries")&&r.Method!=http.MethodGet{jsonErr(w,"method not allowed",405);return}
+ if emby{path="/emby"+path}
+ target:=strings.TrimRight(base.String(),"/")+path
+ req,err:=http.NewRequestWithContext(r.Context(),method,target,nil);if err!=nil{jsonErr(w,"Nieprawidłowe żądanie",400);return}
+ req.Header.Set("Accept","application/json")
+ if plex{req.Header.Set("X-Plex-Token",server.APIKey)}else{req.Header.Set("X-Emby-Token",server.APIKey)}
+ client:=http.Client{Timeout:12*time.Second,CheckRedirect:func(req *http.Request,via []*http.Request)error{return http.ErrUseLastResponse}}
+ resp,err:=client.Do(req);if err!=nil{jsonErr(w,"Nie udało się połączyć z API serwera mediów",502);return};defer resp.Body.Close()
+ if resp.StatusCode<200||resp.StatusCode>=300{jsonErr(w,fmt.Sprintf("API serwera mediów: HTTP %d",resp.StatusCode),502);return}
+ if action=="refresh"||action=="stop"{jsonOK(w,map[string]bool{"ok":true});return}
+ w.Header().Set("Content-Type","application/json");io.Copy(w,io.LimitReader(resp.Body,10<<20))
 }

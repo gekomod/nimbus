@@ -600,6 +600,7 @@ func (s *Server) routes() {
 	a("/api/startup/nfs", s.handleStartupNFSEntries)
 
 	// media - wszystkie endpointy
+	a("/api/media/proxy/", s.handleMediaProxy)
 	a("/api/media/health", s.handleMediaHealth)
 	a("/api/media/config", s.handleMediaConfig)        // GET/POST konfiguracja
 	a("/api/media/status/all", s.handleMediaStatusAll) // status wszystkich

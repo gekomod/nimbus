@@ -3152,55 +3152,32 @@ const NfsExports = () => {
 
 const DEFAULT_MEDIA_SERVERS = [];
 
+const MediaEditModal=({server,onClose,onSave,onLibraries})=>{
+ const [form,setForm]=React.useState({...server}),[saving,setSaving]=React.useState(false);
+ return <Modal title={'Konfiguracja · '+server.name} onClose={()=>!saving&&onClose()} footer={<><button className="btn" disabled={saving} onClick={onClose}>Anuluj</button><button className="btn primary" disabled={saving} onClick={async()=>{setSaving(true);await onSave(form);setSaving(false);}}>{saving?'Zapisywanie…':'Zapisz'}</button></>}><div className="mw-form">{[['name','Nazwa','text'],['url','Adres serwera','url'],['port','Port','number'],['api_key','Klucz API','password']].map(([key,label,type])=><label key={key}>{label}<input type={type} value={form[key]??''} onChange={e=>setForm({...form,[key]:key==='port'?Number(e.target.value):e.target.value})}/></label>)}<p>Adres localhost oznacza usługę na serwerze Nimbus. Foldery i uprawnienia biblioteki ustawisz w panelu aplikacji.</p></div></Modal>;
+};
 const Media = () => {
+  const [configLoaded,setConfigLoaded]=React.useState(false);
+  const [selected,setSelected]=React.useState(null),[catalog,setCatalog]=React.useState(false),[statuses,setStatuses]=React.useState({}),[pageError,setPageError]=React.useState(''),[busy,setBusy]=React.useState(''),[result,setResult]=React.useState(null);
+  const currentServers=React.useRef([]),refreshLock=React.useRef(false);
+  const request=async(url,options={})=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),35000);try{const r=await fetch(url,{credentials:'include',...options,signal:controller.signal});const d=await r.json().catch(()=>({}));if(!r.ok||d.error)throw Error(d.error||'HTTP '+r.status);return d;}catch(e){if(e.name==='AbortError')throw Error('Brak odpowiedzi serwera. Wynik operacji nieznany — odśwież status.');throw e;}finally{clearTimeout(timer);}};
   const [servers, setServers] = React.useState([]);
+  currentServers.current=servers;
   const [loading, setLoading] = React.useState(true);
   const [editingServer, setEditingServer] = React.useState(null);
   const [showAddDialog, setShowAddDialog] = React.useState(false);
   const [newServer, setNewServer] = React.useState({ id: '', name: '', port: '', api_key: '', url: '' });
   const [refreshing, setRefreshing] = React.useState(false);
+  const [sessionError,setSessionError]=React.useState('');
   const [allStreams, setAllStreams] = React.useState([]);
   const [totalBandwidth, setTotalBandwidth] = React.useState(0);
-  const Field = ({ label, hint, children }) => (
-  <div className="col" style={{gap:5,marginBottom:14}}>
-    <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',letterSpacing:'.04em',textTransform:'uppercase',fontWeight:500}}>{label}</label>
-    {children}
-    {hint && <div className="dim" style={{fontSize:11}}>{hint}</div>}
-  </div>
-);
-
-
   // Załaduj konfigurację z API
   const loadMediaConfig = async () => {
-    try {
-      const res = await fetch('/api/media/config', { credentials: 'include' });
-      if (res.ok) {
-        const data = await res.json();
-        setServers(data.servers || DEFAULT_MEDIA_SERVERS);
-      } else {
-        setServers(DEFAULT_MEDIA_SERVERS);
-      }
-    } catch (e) {
-      setServers(DEFAULT_MEDIA_SERVERS);
-    } finally {
-      setLoading(false);
-    }
+    try { const data=await request('/api/media/config');setServers(data.servers||[]);setConfigLoaded(true);setPageError(''); }
+    catch(e){setPageError('Nie udało się pobrać konfiguracji: '+e.message);}
+    finally{setLoading(false);}
   };
-
-  // Zapisz konfigurację do API
-  const saveMediaConfig = async (newServers) => {
-    try {
-      await fetch('/api/media/config', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ servers: newServers })
-      });
-    } catch (e) {
-      console.error('Save error:', e);
-    }
-  };
-
+  const saveMediaConfig=async(list)=>{await request('/api/media/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({servers:list})});};
   React.useEffect(() => {
     loadMediaConfig();
   }, []);
@@ -3217,11 +3194,13 @@ const detectMediaType = (server) => {
   return server.id?.toLowerCase() || '';
 };
 
-const fetchAllStreams = async () => {
+const fetchAllStreams = async (source=currentServers.current) => {
+  if(!Array.isArray(source))source=currentServers.current;
+  const streamErrors=[];
   const allStreamsData = [];
   let totalBitrate = 0;
   
-  for (const server of servers) {
+  for (const server of source) {
     if (!server.api_key || !server.enabled) continue;
     
     try {
@@ -3238,16 +3217,16 @@ const fetchAllStreams = async () => {
       
       // Użyj oryginalnego fetch (przed interceptorem) dla zewnętrznych URL
       const fetchFn = window._origFetch || window.fetch;
-      const res = await fetchFn(url);
+      const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000);let res;try{res=await fetchFn('/api/media/proxy/'+encodeURIComponent(server.id)+'?action=sessions',{credentials:'include',signal:ctrl.signal,headers:{Accept:'application/json'}});}finally{clearTimeout(timer);}
       if (!res.ok) {
-        console.warn(`[media] ${server.name} → ${res.status} ${url}`);
+        streamErrors.push(server.name+': HTTP '+res.status);
         continue;
       }
       
       const data = await res.json();
       
 
-if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
+if (['jellyfin','emby'].includes(detectMediaType(server)) && Array.isArray(data)) {
   for (const s of data) {
     if (s.NowPlayingItem) {
       const item = s.NowPlayingItem;
@@ -3349,10 +3328,11 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
         }
       }
     } catch (e) {
-      console.error(`Error fetching streams from ${server.name}:`, e);
+      streamErrors.push(server.name+': nie udało się odczytać sesji (połączenie lub CORS).');
     }
   }
   
+  setSessionError(streamErrors.join(' · '));
   setAllStreams(allStreamsData);
   setTotalBandwidth(totalBitrate);
   
@@ -3362,12 +3342,7 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
     streamsByServer[s.serverId] = (streamsByServer[s.serverId] || 0) + 1;
   }
   
-  const updatedServers = servers.map(s => ({
-    ...s,
-    active_streams: streamsByServer[s.id] || 0
-  }));
-  setServers(updatedServers);
-  
+  setServers(prev=>prev.map(s=>({...s,active_streams:streamsByServer[s.id]||0})));
   return allStreamsData;
 };
   
@@ -3402,30 +3377,11 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
 
   // Odśwież status wszystkich serwerów
   const refreshAllStatus = async () => {
-    setRefreshing(true);
-    try {
-      const res = await fetch('/api/media/status/all', { credentials: 'include' });
-      if (res.ok) {
-        const statuses = await res.json();
-        
-        const updatedServers = servers.map(s => ({
-          ...s,
-          enabled: statuses[s.id]?.active || false,
-          version: statuses[s.id]?.version || s.version
-        }));
-        
-        setServers(updatedServers);
-        await saveMediaConfig(updatedServers);
-        
-        // Pobierz strumienie
-        await fetchAllStreams();
-      }
-    } catch (e) {
-      console.error('Status refresh error:', e);
-    }
-    setRefreshing(false);
+    if(refreshLock.current)return;refreshLock.current=true;setRefreshing(true);
+    try {const state=await request('/api/media/status/all');setStatuses(state);setPageError('');const updated=currentServers.current.map(s=>({...s,enabled:state[s.id]?.active===true,version:state[s.id]?.version||s.version}));setServers(updated);await fetchAllStreams(updated);}
+    catch(e){setStatuses({});setPageError('Nie udało się odświeżyć stanu: '+e.message);}
+    finally{refreshLock.current=false;setRefreshing(false);}
   };
-
   // Odświeżaj status co 15 sekund
   React.useEffect(() => {
     if (servers.length > 0) {
@@ -3436,34 +3392,21 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
   }, [servers.length]);
 
   // Akcja start/stop/restart
-  const doAction = async (id, action) => {
-    try {
-      const res = await fetch(`/api/media/${id}/${action}`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      if (res.ok) {
-        setTimeout(refreshAllStatus, 2000);
-      }
-    } catch (e) {
-      console.error('Action error:', e);
-    }
+  const doAction=async(id,action)=>{
+   if(busy)return;setBusy(id+':'+action);setResult({text:'Wykonywanie operacji…'});
+   try{await request('/api/media/'+encodeURIComponent(id)+'/'+action,{method:'POST'});setResult({text:'Operacja zakończona. Odświeżanie stanu…'});await refreshAllStatus();}
+   catch(e){setResult({error:true,text:e.message});}finally{setBusy('');}
   };
-
   // Zapisz edycję serwera
-  const saveServerConfig = async (server) => {
-    const updated = servers.map(s => s.id === server.id ? server : s);
-    setServers(updated);
-    await saveMediaConfig(updated);
-    setEditingServer(null);
-    setTimeout(refreshAllStatus, 1000);
+  const saveServerConfig=async(server)=>{
+   const updated=currentServers.current.map(s=>s.id===server.id?server:s);
+   try{await saveMediaConfig(updated);setServers(updated);setEditingServer(null);setResult({text:'Konfiguracja zapisana.'});return true;}
+   catch(e){setResult({error:true,text:'Nie zapisano konfiguracji: '+e.message});window.toast?.error(e.message);return false;}
   };
-
   // Dodaj nowy serwer
   const addNewServer = async () => {
-    if (!newServer.id || !newServer.name) {
-      window.toast?.error('Wypełnij ID i Nazwę');
+    if (!newServer.id || !newServer.name || servers.some(s=>s.id===newServer.id)) {
+      window.toast?.error('Podaj nazwę i unikalny identyfikator serwera');
       return;
     }
     const server = {
@@ -3475,18 +3418,18 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
       transcode: false
     };
     const updated = [...servers, server];
+    try{await saveMediaConfig(updated);}catch(e){window.toast?.error(e.message);setResult({error:true,text:e.message});return;}
     setServers(updated);
-    await saveMediaConfig(updated);
     setShowAddDialog(false);
     setNewServer({ id: '', name: '', port: '', api_key: '', url: '' });
   };
 
   // Usuń serwer
   const removeServer = async (id) => {
-    if (!await confirmFn('Usunąć serwer ${id}?', '', true)) return;
+    if (!await confirmFn(`Usunąć połączenie ${id} z Nimbusa?`, 'Nie odinstaluje to aplikacji ani nie usunie bibliotek.', true)) return;
     const updated = servers.filter(s => s.id !== id);
+    try{await saveMediaConfig(updated);}catch(e){window.toast?.error(e.message);setResult({error:true,text:e.message});return;}
     setServers(updated);
-    await saveMediaConfig(updated);
   };
 
   // Zatrzymaj strumień (tylko Jellyfin/Emby)
@@ -3504,10 +3447,10 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
         return;
       }
       
-      await fetch(url, { method: 'POST' });
+      await request('/api/media/proxy/'+encodeURIComponent(serverId)+'?action=stop&id='+encodeURIComponent(sessionId),{method:'POST'});
       setTimeout(refreshAllStatus, 1000);
     } catch (e) {
-      console.error('Stop stream error:', e);
+      window.toast?.error(e.message);setResult({error:true,text:e.message});
     }
   };
   
@@ -3530,7 +3473,7 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
       return;
     }
     
-    const res = await fetch(url);
+    const res = await fetch('/api/media/proxy/'+encodeURIComponent(server.id)+'?action=libraries',{credentials:'include'});
     if (!res.ok) {
       window.toast?.error(`Błąd pobierania bibliotek: ${res.status}`); return;
       return;
@@ -3554,11 +3497,11 @@ if (detectMediaType(server) === 'jellyfin' && Array.isArray(data)) {
     }
     
     // Zapisz biblioteki w serwerze
-    const updatedServers = servers.map(s => 
+    const updatedServers = currentServers.current.map(s =>
       s.id === server.id ? { ...s, libraries } : s
     );
-    setServers(updatedServers);
     await saveMediaConfig(updatedServers);
+    setServers(updatedServers);
     window.toast?.success(`Pobrano ${libraries.length} bibliotek · ${server.name}`);
     
   } catch (e) {
@@ -3585,9 +3528,9 @@ const refreshLibrary = async (server, libraryId) => {
       return;
     }
     
-    const res = await fetch(url, { method: 'POST' });
+    const res = await fetch('/api/media/proxy/'+encodeURIComponent(server.id)+'?action=refresh&id='+encodeURIComponent(libraryId), { method: 'POST',credentials:'include' });
     if (res.ok) {
-      window.toast?.error('Odświeżanie biblioteki rozpoczęte');
+      window.toast?.success('Odświeżanie biblioteki rozpoczęte');
     } else {
       window.toast?.error('Błąd HTTP: ' + res.status);
     }
@@ -3596,48 +3539,8 @@ const refreshLibrary = async (server, libraryId) => {
   }
 };
 
-  // Dialog edycji serwera
-  const EditServerModal = ({ server, onClose }) => {
-    const [form, setForm] = React.useState({ ...server });
-    const inpCss = { width: '100%', background: 'var(--bg-1)', border: '1px solid var(--line)', color: 'var(--fg)', padding: '7px 10px', borderRadius: 5, fontSize: 'var(--fs-sm)', fontFamily: 'var(--font-mono)', outline: 'none' };
-    
-    return (
-      <Modal title={`Konfiguracja · ${server.name}`} sub="Ustawienia API i połączenia" onClose={onClose} width={580}
-        footer={<><button className="btn sm ghost" onClick={onClose}>Anuluj</button><button className="btn sm primary" onClick={() => { saveServerConfig(form); onClose(); }}>Zapisz</button></>}>
-        <Field label="Nazwa wyświetlana">
-          <input style={inpCss} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
-        </Field>
-        <Field label="URL (http://localhost:8096)">
-          <input style={inpCss} value={form.url} onChange={e => setForm({ ...form, url: e.target.value })} placeholder="http://localhost:8096" />
-        </Field>
-        <Field label="Port">
-          <input style={inpCss} type="number" value={form.port} onChange={e => setForm({ ...form, port: parseInt(e.target.value) })} />
-        </Field>
-        <Field label="Klucz API" hint="Wymagany do pobierania strumieni">
-          <input style={inpCss} value={form.api_key} onChange={e => setForm({ ...form, api_key: e.target.value })} type="password" />
-        </Field>
-        <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}>
-		  <button className="btn sm" onClick={() => fetchLibraries(form)}>
-			<Icon name="refresh" size={11} /> Pobierz biblioteki
-		  </button>
-		  {form.libraries?.length > 0 && (
-			<span className="dim" style={{ fontSize: 11 }}>
-			  {form.libraries.length} bibliotek
-			</span>
-		  )}
-		</div>
-        <div className="dim" style={{ fontSize: 11, marginTop: 8 }}>
-          Jak uzyskać klucz API?<br />
-          • Jellyfin: Panel admina → Zaawansowane → Klucze API<br />
-          • Plex: Token dostępny po zalogowaniu (https://plex.tv/claim)<br />
-          • Emby: Panel admina → API Keys
-        </div>
-      </Modal>
-    );
-  };
-
   // Dialog dodawania nowego serwera
-  const AddServerModal = () => {
+  const renderAddServerModal = () => {
     const inputStyle = { background: 'var(--bg-2)', border: '1px solid var(--line-strong)', borderRadius: 5,
       padding: '6px 10px', color: 'var(--fg)', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-sm)', outline: 'none', width: '100%' };
     
@@ -3672,134 +3575,15 @@ const refreshLibrary = async (server, libraryId) => {
     );
   }
 
+  if(!configLoaded)return <div className="mw-error" role="alert"><p>{pageError||'Konfiguracja niedostępna.'}</p><button className="btn" onClick={loadMediaConfig}>Spróbuj ponownie</button></div>;
   const enabledCount = servers.filter(s => s.enabled).length;
   const totalStreams = allStreams.length;
   const bandwidthText = totalBandwidth > 0 ? `${Math.round(totalBandwidth / 1000000)} Mb/s` : '0 Mb/s';
 
   return (
     <div className="col" style={{ gap: 'var(--gutter)' }}>
-      {/* KPI */}
-      <div className="grid grid-4">
-        <div className="kpi"><div className="kpi-label">SERWERY</div><div className="kpi-value">{servers.length}</div><div className="kpi-foot"><span>skonfigurowanych</span></div></div>
-        <div className="kpi"><div className="kpi-label">AKTYWNE</div><div className="kpi-value" style={{ color: 'var(--ok)' }}>{enabledCount}</div><div className="kpi-foot"><span>uruchomione</span></div></div>
-        <div className="kpi"><div className="kpi-label">AKTYWNE STRUMIENIE</div><div className="kpi-value" style={{ color: 'var(--accent)' }}>{totalStreams}</div><div className="kpi-foot"><span>{bandwidthText}</span></div></div>
-        <div className="kpi"><div className="kpi-label">ODŚWIEŻANIE</div><div className="kpi-value">{refreshing ? <span className="dot pulse" /> : '✓'}</div><div className="kpi-foot"><button className="btn sm ghost" onClick={refreshAllStatus} style={{ padding: 0 }}>Odśwież teraz</button></div></div>
-      </div>
-      <div className="row" style={{ justifyContent: 'flex-end' }}>
-        <button className="btn sm primary" onClick={() => setShowAddDialog(true)}>
-          <Icon name="plus" size={12} /> Dodaj serwer multimediów
-        </button>
-      </div>
-      <div className="grid grid-2">
-        {servers.map(m => {
-          const colorMap = {
-            plex: 'oklch(0.78 0.18 75)',
-            jellyfin: 'oklch(0.65 0.18 280)',
-            emby: 'oklch(0.65 0.16 150)',
-            navidrome: 'oklch(0.7 0.16 150)'
-          };
-          const bgColor = colorMap[m.id] || 'var(--bg-3)';
-          
-          return (
-            <div key={m.id} className="card">
-              <div className="card-head">
-                <div className="row gap-md">
-                  <div className="cont-icon" style={{ width: 42, height: 42, background: bgColor, color: 'white', fontSize: 18 }}>
-                    {(m.name || '?')[0].toUpperCase()}
-                  </div>
-                  <div>
-                    <div className="card-title">{m.name}</div>
-                    <div className="card-sub">v{m.version || '—'} · port {m.port}</div>
-                  </div>
-                </div>
-                <div className="row gap-sm" style={{ marginLeft: 'auto' }}>
-                  {m.enabled ? (
-                    <span className="badge ok"><span className="dot pulse" />ONLINE</span>
-                  ) : (
-                    <span className="badge"><span className="dot" />OFFLINE</span>
-                  )}
-                  <button className="icon-btn" onClick={() => setEditingServer(m)} title="Konfiguruj">
-                    <Icon name="settings" size={14} />
-                  </button>
-                  <button className="icon-btn" onClick={() => removeServer(m.id)} title="Usuń">
-                    <Icon name="trash" size={14} />
-                  </button>
-                </div>
-              </div>
-              
-              <div className="card-body">
-                <div className="grid" style={{ gridTemplateColumns: 'repeat(4,1fr)', gap: 10 }}>
-                  <Mini label="STRUMIENIE" v={m.active_streams || 0} />
-                  <Mini label="BIBLIOTEKI" v={m.libraries?.length || 0} />
-                  <Mini label="API" v={m.api_key ? '✓' : '—'} />
-                  <Mini label="URL" v={m.url?.replace('http://', '').replace('https://', '').split(':')[0] || '—'} />
-                </div>
-                
-                {m.libraries && m.libraries.length > 0 && (
-				  <div style={{ marginTop: 12 }}>
-					<div className="dim" style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '.06em', marginBottom: 6 }}>
-					  Biblioteki ({m.libraries.length})
-					</div>
-					<div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-					  {m.libraries.slice(0, 6).map(lib => (
-						<span key={lib.id} className="chip" style={{ fontSize: 11 }}>
-						  <Icon name="folder" size={10} style={{ marginRight: 4 }} />
-						  {lib.name}
-						  {lib.type && <span className="dim" style={{ marginLeft: 4 }}>({lib.type})</span>}
-						  <button 
-							className="icon-btn" 
-							style={{ marginLeft: 6, width: 18, height: 18 }} 
-							onClick={() => refreshLibrary(m, lib.id)} 
-							title="Odśwież bibliotekę"
-						  >
-							<Icon name="refresh" size={10} />
-						  </button>
-						</span>
-					  ))}
-					  {m.libraries.length > 6 && (
-						<span className="chip dim">+{m.libraries.length - 6} więcej</span>
-					  )}
-					</div>
-				  </div>
-				)}
-
-				{m.libraries && m.libraries.length === 0 && m.api_key && (
-				  <div style={{ marginTop: 12 }}>
-					<button 
-					  className="btn sm ghost" 
-					  onClick={() => fetchLibraries(m)}
-					  style={{ width: '100%', fontSize: 11 }}
-					>
-					  <Icon name="download" size={11} /> Pobierz biblioteki z {m.name}
-					</button>
-				  </div>
-				)}
-                
-                {!m.api_key && (
-                  <div className="dim" style={{ marginTop: 12, fontSize: 'var(--fs-xs)', textAlign: 'center', padding: 8 }}>
-                    ⚠️ Dodaj klucz API w konfiguracji aby widzieć aktywne strumienie
-                  </div>
-                )}
-                
-                <div className="row" style={{ justifyContent: 'space-between', marginTop: 14 }}>
-                  <span className="mono dim" style={{ fontSize: 'var(--fs-xs)' }}>{m.url}</span>
-                  <div className="row gap-sm">
-                    <button className="btn sm" onClick={() => doAction(m.id, 'restart')} disabled={!m.enabled}>
-                      <Icon name="restart" size={11} /> Restart
-                    </button>
-                    <button className="btn sm" onClick={() => doAction(m.id, m.enabled ? 'stop' : 'start')}>
-                      {m.enabled ? <><Icon name="stop" size={11} /> Stop</> : <><Icon name="play" size={11} /> Start</>}
-                    </button>
-                    <button className="btn sm primary" onClick={() => window.open(m.url, '_blank')}>
-                      Otwórz UI →
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      <window.MediaWorkspace servers={servers} statuses={statuses} selected={selected} onSelect={setSelected} catalog={catalog} onCatalog={setCatalog} onEdit={setEditingServer} onAdd={()=>setShowAddDialog(true)} onRemove={removeServer} onAction={doAction} busy={busy} result={result} error={pageError} onRefresh={refreshAllStatus} refreshing={refreshing} onLibraries={fetchLibraries} onLibraryRefresh={refreshLibrary} onInstalled={async app=>{let list=currentServers.current;if(!list.some(s=>s.id===app.id))list=[...list,{id:app.id,name:app.name,port:app.port,url:'http://localhost:'+app.port,api_key:'',libraries:[]}];await saveMediaConfig(list);setServers(list);setSelected(app.id);await refreshAllStatus();}}/>
+      {sessionError&&<div className="mw-error" role="status">{sessionError}</div>}
       <div className="card">
         <div className="card-head">
           <div>
@@ -3818,7 +3602,7 @@ const refreshLibrary = async (server, libraryId) => {
             {refreshing ? (
               <><span className="dot pulse" style={{ display: 'inline-block', marginRight: 8 }} />Sprawdzanie aktywnych strumieni...</>
             ) : (
-              'Brak aktywnych strumieni'
+              sessionError?'Nie udało się potwierdzić wszystkich sesji.':!servers.some(s=>s.enabled&&s.api_key&&['jellyfin','plex','emby'].includes(detectMediaType(s)))?'Połącz API aktywnego serwera, aby odczytać sesje.':'Brak aktywnych strumieni'
             )}
           </div>
         ) : (
@@ -3871,8 +3655,8 @@ const refreshLibrary = async (server, libraryId) => {
           </table>
         )}
       </div>
-      {editingServer && <EditServerModal server={editingServer} onClose={() => setEditingServer(null)} />}
-      {showAddDialog && <AddServerModal />}
+      {editingServer && <MediaEditModal key={editingServer.id} server={editingServer} onClose={() => setEditingServer(null)} onSave={saveServerConfig} onLibraries={fetchLibraries}/>}
+      {showAddDialog && renderAddServerModal()}
     </div>
   );
 };
