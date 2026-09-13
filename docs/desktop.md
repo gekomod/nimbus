@@ -29,3 +29,5 @@ Ikony pulpitu mają 40 px. W menu Start wybierz „+ Na pulpit” przy dowolnej 
 Skróty układają się poziomo w siatce o stałych komórkach 84 × 88 px (76 × 84 px na telefonie). Dłuższe nazwy zajmują najwyżej dwa wiersze. Maksymalizacja wypełnia całą szerokość i wysokość nad paskiem zadań, także po wcześniejszym przesunięciu okna.
 
 Wszystkie kontrolki są na jednym dolnym pasku: nowe wektorowe logo Nimbus, Start, wyszukiwanie, aplikacje, motyw, powiadomienia i wylogowanie. Na mniejszych ekranach lista aplikacji przewija się poziomo.
+
+Aktualizacja: ikony wypełniają pulpit pionowymi kolumnami, kolejne kolumny pojawiają się po prawej. Okno znajduje się ponad ikonami, a jego boczne krawędzie i dolne narożniki pozwalają zmieniać rozmiar. Można rozszerzać okno w lewo nad skróty. Maksymalizacja pomija ręczny rozmiar; przywrócenie odtwarza go.
