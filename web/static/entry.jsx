@@ -44,4 +44,5 @@ import './screens-packages.jsx';
 import './screens-downloads-workspace.jsx';
 import './screens-downloads.jsx';
 import './screens-terminal.jsx';
+import './desktop.jsx';
 import './app.jsx';

@@ -2764,6 +2764,7 @@ const FileServices = () => {
 
   // Własny polling statusu usług co 8s — nie czeka na globalny sync
   React.useEffect(() => {
+    let cancelled = false;
     const SVC_ENDPOINTS = {
       smb:   '/services/samba/status',
       ssh:   '/services/ssh/status',
@@ -2781,6 +2782,7 @@ const FileServices = () => {
           } catch { return null; }
         })
       );
+      if (cancelled) return;
       setServices(prev => {
         const updated = prev.map(s => {
           const result = results.find(r => r?.id === s.id);
@@ -2790,20 +2792,11 @@ const FileServices = () => {
         storeSet('SERVICES', updated);
         return updated;
       });
-      // Po odświeżeniu wyczyść loading jeśli serwis już osiągnął docelowy stan
-      if (loadingId) {
-        const targetSvc = services.find(s => s.id === loadingId);
-        const currentStatus = results.find(r => r?.id === loadingId)?.active ? 'running' : 'stopped';
-        if (targetSvc && currentStatus === targetSvc.status) {
-          setLoadingId(null);
-          setErrorId(null);
-        }
-      }
     };
     fetchStatuses();
     const id = setInterval(fetchStatuses, 8000);
-    return () => clearInterval(id);
-  }, [loadingId, services]);
+    return () => { cancelled = true; clearInterval(id); };
+  }, []);
 
   const toggleSvc = async (id) => {
     const svc    = services.find(s=>s.id===id);
