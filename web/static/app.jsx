@@ -176,8 +176,8 @@ const AppTopbar = ({ crumbs, theme, onTheme, user, onLogout }) => {
         <kbd>⌘K</kbd>
       </div>
       <div className="topbar-actions">
-        <button className="icon-btn" onClick={onTheme} title="Motyw">
-          <Icon name="check" size={14}/>
+        <button className="icon-btn" onClick={onTheme} title={theme==='dark'?'Włącz jasny motyw':'Włącz ciemny motyw'} aria-label={theme==='dark'?'Włącz jasny motyw':'Włącz ciemny motyw'} aria-pressed={theme==='dark'}>
+          <span aria-hidden="true">{theme==='dark'?'☾':'☀'}</span>
           <span style={{fontSize:11,fontFamily:'var(--font-mono)',marginLeft:4}}>{theme==='dark'?'ciemny':'jasny'}</span>
         </button>
         <button className="icon-btn" title="Powiadomienia"><Icon name="bell" size={16}/></button>
@@ -192,7 +192,7 @@ const AppTopbar = ({ crumbs, theme, onTheme, user, onLogout }) => {
 
 // ── Oryginalna aplikacja ──────────────────────────────────────────────────────
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
-  "theme":   "dark",
+  "theme":   (() => { try { const saved = localStorage.getItem("nimbus.theme"); return saved === "light" || saved === "dark" ? saved : "dark"; } catch { return "dark"; } })(),
   "density": "normal",
   "side":    "labeled",
   "font":    "plex"
@@ -279,6 +279,7 @@ const AppInner = ({ user, onLogout }) => {
   React.useEffect(() => {
     const r = document.documentElement;
     r.dataset.theme   = tweaks.theme;
+    try { localStorage.setItem("nimbus.theme", tweaks.theme); } catch {}
     r.dataset.density = tweaks.density;
     r.dataset.side    = tweaks.side;
     r.dataset.font    = tweaks.font;
