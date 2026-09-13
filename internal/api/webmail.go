@@ -73,7 +73,7 @@ func (c *imapConn) readUntilTag(tag string) ([]string, error) {
 			return lines, err
 		}
 		lines = append(lines, line)
-		if strings.HasPrefix(line, tag) {
+		if strings.HasPrefix(line, tag+" ") {
 			return lines, nil
 		}
 	}
@@ -94,7 +94,8 @@ func (c *imapConn) ok(lines []string) bool {
 		return false
 	}
 	last := lines[len(lines)-1]
-	return strings.Contains(last, " OK")
+	fields:=strings.Fields(last)
+ return len(fields)>1&&strings.EqualFold(fields[1],"OK")
 }
 
 func (c *imapConn) close() {
@@ -367,9 +368,9 @@ func (s *Server) handleWebmailMessages(w http.ResponseWriter, r *http.Request) {
 	defer c.close()
 
 	// SELECT folder — pobierz liczbę wiadomości
-	selectLines, err := c.cmd("SELECT %q", folder)
+	selectLines, err := c.cmd("SELECT %s", imapQuote(imapMailbox(folder)))
 	if err != nil || !c.ok(selectLines) {
-		jsonOK(w, map[string]any{"messages": []any{}, "folder": folder})
+		jsonErr(w, "Nie można odczytać folderu IMAP",502)
 		return
 	}
 
@@ -382,7 +383,7 @@ func (s *Server) handleWebmailMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if totalMsgs == 0 {
-		jsonOK(w, map[string]any{"messages": []any{}, "folder": folder, "total": 0})
+		jsonOK(w, map[string]any{"messages": []any{}, "folder": folder, "uidvalidity":imapValidity(selectLines), "total": 0})
 		return
 	}
 
@@ -396,7 +397,7 @@ func (s *Server) handleWebmailMessages(w http.ResponseWriter, r *http.Request) {
 	// FETCH nagłówki
 	fetchLines, err := c.cmd("FETCH %s (UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO DATE)])", seqRange)
 	if err != nil {
-		jsonOK(w, map[string]any{"messages": []any{}, "folder": folder})
+		jsonErr(w, "Nie można odczytać folderu IMAP",502)
 		return
 	}
 
@@ -490,7 +491,7 @@ func (s *Server) handleWebmailMessages(w http.ResponseWriter, r *http.Request) {
 		msgs[i], msgs[j] = msgs[j], msgs[i]
 	}
 
-	jsonOK(w, map[string]any{"messages": msgs, "folder": folder, "total": totalMsgs})
+	jsonOK(w, map[string]any{"messages": msgs, "folder": folder, "uidvalidity":imapValidity(selectLines), "total": totalMsgs})
 }
 
 func (s *Server) handleWebmailMessage(w http.ResponseWriter, r *http.Request) {
@@ -507,7 +508,7 @@ func (s *Server) handleWebmailMessage(w http.ResponseWriter, r *http.Request) {
 	if err != nil { jsonErr(w, err.Error(), 503); return }
 	defer c.close()
 
-	if _, err := c.cmd("SELECT %q", folder); err != nil {
+	if lines, err := c.cmd("SELECT %s", imapQuote(imapMailbox(folder))); err != nil || !c.ok(lines) {
 		jsonErr(w, "cannot select folder", 500); return
 	}
 
@@ -589,10 +590,11 @@ func (s *Server) handleWebmailCounts(w http.ResponseWriter, r *http.Request) {
 	defer c.close()
 
 	counts := map[string]int{}
-	folders := []string{"INBOX", "Sent", "Drafts", "Junk", "Trash"}
+	folders,err:=listWebmailFolders(c);if err!=nil{jsonErr(w,err.Error(),502);return}
 
-	for _, f := range folders {
-		lines, err := c.cmd("STATUS %q (UNSEEN)", f)
+	for _, folder := range folders {
+        if !folder.Selectable {continue};f:=folder.Name
+		lines, err := c.cmd("STATUS %s (UNSEEN)", imapQuote(imapMailbox(f)))
 		if err != nil || !c.ok(lines) {
 			continue
 		}
@@ -635,66 +637,6 @@ func (s *Server) handleWebmailSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOK(w, map[string]any{"ok": true})
-}
-
-func (s *Server) handleWebmailDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		jsonErr(w, "method not allowed", 405)
-		return
-	}
-	email, password := getIMAPCreds(r)
-	var req struct {
-		Folder string `json:"folder"`
-		UID    int    `json:"uid"`
-	}
-	json.NewDecoder(r.Body).Decode(&req)
-
-	c, err := connectIMAP(email, password)
-	if err != nil {
-		jsonErr(w, err.Error(), 503)
-		return
-	}
-	defer c.close()
-
-	c.cmd("SELECT %q", req.Folder)
-	if req.Folder == "Trash" {
-		// Trwałe usunięcie
-		c.cmd("UID STORE %d +FLAGS (\\Deleted)", req.UID)
-		c.cmd("EXPUNGE")
-	} else {
-		// Przenieś do Kosza
-		c.cmd("UID COPY %d Trash", req.UID)
-		c.cmd("UID STORE %d +FLAGS (\\Deleted)", req.UID)
-		c.cmd("EXPUNGE")
-	}
-	jsonOK(w, map[string]string{"status": "ok"})
-}
-
-func (s *Server) handleWebmailMove(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		jsonErr(w, "method not allowed", 405)
-		return
-	}
-	email, password := getIMAPCreds(r)
-	var req struct {
-		Folder string `json:"folder"`
-		UID    int    `json:"uid"`
-		Dest   string `json:"dest"`
-	}
-	json.NewDecoder(r.Body).Decode(&req)
-
-	c, err := connectIMAP(email, password)
-	if err != nil {
-		jsonErr(w, err.Error(), 503)
-		return
-	}
-	defer c.close()
-
-	c.cmd("SELECT %q", req.Folder)
-	c.cmd("UID COPY %d %q", req.UID, req.Dest)
-	c.cmd("UID STORE %d +FLAGS (\\Deleted)", req.UID)
-	c.cmd("EXPUNGE")
-	jsonOK(w, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleWebmailDiag(w http.ResponseWriter, r *http.Request) {

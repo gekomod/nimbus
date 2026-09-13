@@ -315,6 +315,8 @@ func (s *Server) routes() {
 
 	// Webmail IMAP
 	a("/api/webmail/login", s.handleWebmailLogin)
+ a("/api/webmail/folders",s.handleWebmailFolders)
+ a("/api/webmail/password",s.handleWebmailPassword)
 	a("/api/webmail/messages", s.handleWebmailMessages)
 	a("/api/webmail/message", s.handleWebmailMessage)
 	a("/api/webmail/counts", s.handleWebmailCounts)

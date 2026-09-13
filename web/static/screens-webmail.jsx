@@ -35,6 +35,7 @@ const WebmailLogin = ({ onLogin }) => {
   const submit = async (e) => {
     e && e.preventDefault();
     setErr(null);
+    if(loading)return;
     if (!email.trim() || !pass) { setErr('Podaj adres e-mail i hasło'); return; }
     setLoading(true);
     try {
@@ -44,8 +45,8 @@ const WebmailLogin = ({ onLogin }) => {
         body: JSON.stringify({ email: email.trim(), password: pass }),
       });
       const d = await r.json();
-      if (d.ok) {
-        onLogin({ email: email.trim(), name: d.name || email.split('@')[0], quota: d.quota });
+      if (r.ok && d.ok) {
+        onLogin({ email: email.trim().toLowerCase(), password:pass, name: d.name || email.split('@')[0], quota: d.quota });
       } else {
         setErr(d.error || 'Nieprawidłowy email lub hasło');
       }
@@ -181,6 +182,30 @@ const ComposeDialog = ({ me, prefill, onClose, onSent }) => {
   );
 };
 
+async function webmailRequest(user,path,options={}){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
+ try{
+  const r=await fetch(path,{credentials:'include',...options,signal:controller.signal,headers:{'Content-Type':'application/json','X-Webmail-Email':user.email,'X-Webmail-Password':user.password,...options.headers}});
+  const d=await r.json();if(!r.ok||d.error||d.ok===false)throw Error(d.error||'HTTP '+r.status);return d;
+ }catch(e){if(e.name==='AbortError')throw Error('Brak odpowiedzi przez 45 sekund. Wynik operacji jest nieznany — odśwież widok przed ponowieniem.');throw e;}
+ finally{clearTimeout(timer)}
+}
+const WebmailSettings=({user,folders,onFolders,onPassword,onBack})=>{
+ const [oldPass,setOldPass]=React.useState(''),[newPass,setNewPass]=React.useState(''),[repeat,setRepeat]=React.useState(''),[name,setName]=React.useState(''),[busy,setBusy]=React.useState(''),[result,setResult]=React.useState(null);
+ const password=async()=>{
+  if(busy)return;
+  if(!oldPass||newPass.length<6||newPass!==repeat){setResult({error:true,text:'Podaj obecne hasło oraz dwa identyczne nowe hasła (minimum 6 znaków).'});return}
+  setBusy('password');setResult(null);
+  try{await webmailRequest({...user,password:oldPass},'/api/webmail/password',{method:'POST',body:JSON.stringify({password:newPass})});onPassword(newPass);setOldPass('');setNewPass('');setRepeat('');setResult({text:'Hasło zmienione. Bieżąca sesja używa nowego hasła.'})}catch(e){setResult({error:true,text:e.message})}finally{setBusy('')}
+ };
+ const folderAction=async(action,folder,newName)=>{
+  if(busy)return;if(action==='delete'&&!window.confirm('Usunąć pusty folder „'+folder+'”? Folder zawierający wiadomości nie zostanie usunięty.'))return;
+  setBusy(action+folder);setResult(null);
+  try{await webmailRequest(user,'/api/webmail/folders',{method:action==='delete'?'DELETE':'POST',body:JSON.stringify({name:folder,new_name:newName,action})});setName('');setResult({text:'Zmiana folderu została zapisana.'});await onFolders()}catch(e){setResult({error:true,text:e.message})}finally{setBusy('')}
+ };
+ return <section className="wm-settings"><header className="wm-settings-heading"><div><span>TWOJA SKRZYNKA</span><h2>Ustawienia</h2><p>{user.email}</p></div><button className="btn" disabled={!!busy} onClick={onBack}>Wróć do poczty</button></header>{result&&<div role={result.error?'alert':'status'} className={result.error?'mw-error':'mw-result'}>{result.text}</div>}<div className="wm-settings-grid"><section className="card mw-form"><h3>Hasło skrzynki</h3><p>Zmiana dotyczy tej skrzynki pocztowej. Ustaw nowe hasło również w telefonie i pozostałych klientach poczty.</p>{[['Obecne hasło',oldPass,setOldPass,'current-password'],['Nowe hasło',newPass,setNewPass,'new-password'],['Powtórz nowe hasło',repeat,setRepeat,'new-password']].map(([label,value,setValue,autocomplete])=><label key={label}>{label}<input type="password" autoComplete={autocomplete} value={value} disabled={!!busy} onChange={e=>setValue(e.target.value)}/></label>)}<button className="btn primary" disabled={!!busy} onClick={password}>{busy==='password'?'Zapisywanie…':'Zmień hasło'}</button></section><section className="card mw-form"><h3>Foldery pocztowe</h3><p>Twórz foldery, zmieniaj nazwy i usuwaj puste. Foldery systemowe są chronione.</p><label>Nazwa nowego folderu<input value={name} disabled={!!busy} onChange={e=>setName(e.target.value)} placeholder="Archiwum 2026"/></label><button className="btn primary" disabled={!!busy||!name.trim()} onClick={()=>folderAction('create',name.trim())}>Utwórz folder</button><div className="wm-folder-settings">{folders.map(f=><div key={f.name}><span>{f.label||f.name}{f.protected&&<small> · systemowy</small>}</span>{!f.protected&&<><button className="btn sm" disabled={!!busy} onClick={()=>{const value=window.prompt('Nowa nazwa folderu:',f.name);if(value&&value!==f.name)folderAction('rename',f.name,value.trim())}}>Zmień nazwę</button><button className="btn sm danger" disabled={!!busy} onClick={()=>folderAction('delete',f.name)}>Usuń</button></>}</div>)}</div></section></div></section>
+};
+
 // ── Główny widok ──────────────────────────────────────────────────────────────
 const Webmail = () => {
   const [user,     setUser]     = React.useState(null); // { email, name, password, quota }
@@ -193,21 +218,29 @@ const Webmail = () => {
   const [loading,  setLoading]  = React.useState(false);
   const [syncing,  setSyncing]  = React.useState(false);
   const [counts,   setCounts]   = React.useState({});
+  const [checked,setChecked]=React.useState([]),[settings,setSettings]=React.useState(false),[folders,setFolders]=React.useState([]),[operation,setOperation]=React.useState(null),[actionBusy,setActionBusy]=React.useState(false),[validity,setValidity]=React.useState(0),[total,setTotal]=React.useState(0),[destination,setDestination]=React.useState('');
+  const folderRequest=React.useRef(0),bodyRequest=React.useRef(0),actionRef=React.useRef(false),userRef=React.useRef(null);
+  const loadFolders=async(usr=user)=>{
+    if(!usr)return;
+    const d=await webmailRequest(usr,'/api/webmail/folders');
+    if(userRef.current!==usr)return;
+    setFolders((d.folders||[]).map(f=>({...f,id:f.name,label:FOLDERS.find(x=>x.id===f.name)?.label||f.name,icon:FOLDERS.find(x=>x.id===f.name)?.icon||'M3 6h7l2 2h9v12H3V6z'})));
+  };
+
 
   // Załaduj wiadomości gdy zmieni się folder
   const loadFolder = async (fld, usr) => {
     const u = usr || user;
     if (!u) return;
-    setLoading(true); setSelected(null); setMsgBody(null);
+    const ticket=++folderRequest.current;++bodyRequest.current;
+    setLoading(true);setSelected(null);setMsgBody(null);setChecked([]);setValidity(0);setMessages([]);
     try {
-      const r = await fetch(`/api/webmail/messages?folder=${encodeURIComponent(fld)}`, {
-        credentials:'include',
-        headers:{ 'X-Webmail-Email': u.email, 'X-Webmail-Password': u.password },
-      });
-      if (!r.ok) return;
-      const d = await r.json();
-      setMessages(d.messages || []);
-    } catch(e) {} finally { setLoading(false); }
+      const d=await webmailRequest(u,'/api/webmail/messages?folder='+encodeURIComponent(fld));
+      if(ticket!==folderRequest.current)return;
+      setMessages(d.messages||[]);setValidity(d.uidvalidity||0);setTotal(d.total||0);
+    } catch(e){if(ticket===folderRequest.current)setOperation({error:true,text:e.message})}
+    finally{if(ticket===folderRequest.current)setLoading(false)}
+
   };
 
   // Załaduj liczbę nieprzeczytanych dla folderów
@@ -219,27 +252,27 @@ const Webmail = () => {
       });
       if (!r.ok) return;
       const d = await r.json();
-      setCounts(d.counts || {});
+      if(userRef.current===u)setCounts(d.counts || {});
     } catch(e) {}
   };
 
   const handleLogin = async (u) => {
-    // Zapisz hasło w session storage (tylko na czas sesji przeglądarki)
-    const password = document.querySelector('input[type=password]')?.value || '';
-    const usr = { ...u, password };
+    const usr = u;userRef.current=usr;setOperation(null);setSettings(false);setFolder('INBOX');
     setUser(usr);
     await loadFolder('INBOX', usr);
     await loadCounts(usr);
+    try{await loadFolders(usr)}catch(e){setOperation({error:true,text:e.message})}
   };
 
   const handleFolderChange = (fld) => {
+    if(actionRef.current)return;setSettings(false);setOperation(null);
     setFolder(fld);
     loadFolder(fld);
   };
 
   // Odczytaj wiadomość
   const openMessage = async (msg) => {
-    setSelected(msg.uid);
+    const ticket=++bodyRequest.current;setSelected(msg.uid);setMsgBody(null);
     if (msg.body) { setMsgBody(msg.body); return; }
     try {
       const r = await fetch(`/api/webmail/message?folder=${encodeURIComponent(folder)}&uid=${msg.uid}`, {
@@ -247,10 +280,12 @@ const Webmail = () => {
         headers:{ 'X-Webmail-Email': user.email, 'X-Webmail-Password': user.password },
       });
       const d = await r.json();
+      if(ticket!==bodyRequest.current)return;
+      if(!r.ok||d.error)throw Error(d.error||'HTTP '+r.status);
       setMsgBody(d.body || '(brak treści)');
       // Oznacz jako przeczytane w UI
       setMessages(ms => ms.map(m => m.uid === msg.uid ? {...m, read: true} : m));
-    } catch(e) { setMsgBody('Błąd pobierania wiadomości'); }
+    } catch(e) { if(ticket===bodyRequest.current)setMsgBody('Błąd pobierania wiadomości: '+e.message); }
   };
 
   const refresh = async () => {
@@ -260,29 +295,23 @@ const Webmail = () => {
     setSyncing(false);
   };
 
-  const deleteMsg = async (uid) => {
-    try {
-      await fetch('/api/webmail/delete', {
-        method:'POST', credentials:'include',
-        headers:{'Content-Type':'application/json','X-Webmail-Email':user.email,'X-Webmail-Password':user.password},
-        body: JSON.stringify({ folder, uid }),
-      });
-      setMessages(ms => ms.filter(m => m.uid !== uid));
-      if (selected === uid) { setSelected(null); setMsgBody(null); }
-    } catch(e) {}
+  const messageAction=async(uids,dest)=>{
+    if(actionRef.current||loading||!uids.length||!validity)return;
+    const trash=folders.find(f=>f.trash)?.name||'Trash';
+    if(!dest&&!window.confirm(folder===trash?'Trwale usunąć zaznaczone wiadomości ('+uids.length+')? Tej operacji nie można cofnąć.':'Przenieść zaznaczone wiadomości do Kosza ('+uids.length+')?'))return;
+    actionRef.current=true;setActionBusy(true);setOperation({text:'Przetwarzanie '+uids.length+' wiadomości…'});
+    try{
+      const d=await webmailRequest(user,dest?'/api/webmail/move':'/api/webmail/delete',{method:'POST',body:JSON.stringify({folder,uids,uidvalidity:validity,...(dest?{dest}:{})})});
+      const results=d.results||[],success=results.filter(r=>r.ok).map(r=>r.uid),failed=results.filter(r=>!r.ok),missing=uids.filter(uid=>!results.some(r=>r.uid===uid));
+      setMessages(ms=>ms.filter(m=>!success.includes(m.uid)));setChecked(ids=>ids.filter(id=>!success.includes(id)));setTotal(n=>Math.max(0,n-success.length));
+      if(success.includes(selected)){++bodyRequest.current;setSelected(null);setMsgBody(null)}
+      setOperation({error:failed.length>0||missing.length>0,text:'Wykonano: '+success.length+' / '+uids.length+(failed.length?' · '+failed.map(r=>'UID '+r.uid+': '+r.error).join(' · '):'')+(missing.length?' · Nie potwierdzono pozostałych wiadomości. Odśwież folder.':'')});
+      await loadCounts(user);await loadFolders();
+    }catch(e){setOperation({error:true,text:e.message})}
+    finally{actionRef.current=false;setActionBusy(false)}
   };
-
-  const moveMsg = async (uid, dest) => {
-    try {
-      await fetch('/api/webmail/move', {
-        method:'POST', credentials:'include',
-        headers:{'Content-Type':'application/json','X-Webmail-Email':user.email,'X-Webmail-Password':user.password},
-        body: JSON.stringify({ folder, uid, dest }),
-      });
-      setMessages(ms => ms.filter(m => m.uid !== uid));
-      if (selected === uid) { setSelected(null); setMsgBody(null); }
-    } catch(e) {}
-  };
+  const deleteMsg=uid=>messageAction([uid]);
+  const moveMsg=(uid,dest)=>messageAction([uid],dest);
 
   if (!user) return <WebmailLogin onLogin={handleLogin}/>;
 
@@ -295,10 +324,10 @@ const Webmail = () => {
   const selectedMsg = messages.find(m => m.uid === selected);
 
   return (
-    <div style={{position:'relative'}}>
-      <div style={{
+    <div className="wm-workspace" style={{position:'relative'}}>
+      {operation&&<div className={operation.error?"mw-error":"mw-result"} role={operation.error?"alert":"status"}>{operation.text}</div>}
+      <div className={'wm-layout '+(settings?'show-settings':'')} style={{
         display:'grid',
-        gridTemplateColumns:'200px 360px 1fr',
         gap:'var(--gutter)',
         height:'calc(100vh - 180px)',
         minHeight:520,
@@ -312,12 +341,12 @@ const Webmail = () => {
             </button>
           </div>
           <div style={{flex:1,overflowY:'auto',padding:'8px 6px'}}>
-            {FOLDERS.map(f => {
+            {folders.map(f => {
               const unread = counts[f.id] || 0;
               const active = folder === f.id;
               return (
                 <div key={f.id}
-                  onClick={() => handleFolderChange(f.id)}
+                  role="button" tabIndex={0} aria-disabled={actionBusy||!f.selectable} onKeyDown={e=>{if(e.key==='Enter'&&f.selectable)handleFolderChange(f.id)}} onClick={() => f.selectable&&handleFolderChange(f.id)}
                   style={{
                     display:'flex',alignItems:'center',gap:10,
                     padding:'8px 10px',borderRadius:6,cursor:'pointer',
@@ -340,6 +369,7 @@ const Webmail = () => {
                 </div>
               );
             })}
+            <button className="btn wm-settings-button" disabled={actionBusy} aria-pressed={settings} onClick={()=>setSettings(true)}><Icon name="settings" size={16}/> Ustawienia</button>
             <hr className="div" style={{margin:'10px 4px'}}/>
             {user.quota && (
               <div style={{padding:'0 10px 10px'}}>
@@ -361,12 +391,13 @@ const Webmail = () => {
               <div style={{fontSize:'var(--fs-xs)',fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{user.email}</div>
               <div style={{fontSize:9,color:'var(--ok)'}}><span className="dot" style={{display:'inline-block',marginRight:4}}/>IMAP połączony</div>
             </div>
-            <button className="icon-btn" onClick={()=>{ setUser(null); setMessages([]); }} title="Wyloguj">
+            <button className="icon-btn" disabled={actionBusy} onClick={()=>{ ++folderRequest.current;++bodyRequest.current;userRef.current=null;setUser(null);setMessages([]);setChecked([]);setFolders([]);setComposing(null); }} title="Wyloguj">
               <Icon name="close" size={12}/>
             </button>
           </div>
         </div>
 
+        {settings?<WebmailSettings user={user} folders={folders} onFolders={async()=>{await loadFolders();setFolder('INBOX');await loadFolder('INBOX')}} onBack={()=>setSettings(false)} onPassword={password=>{if(userRef.current!==user)return;const next={...user,password};userRef.current=next;setUser(next);++folderRequest.current;++bodyRequest.current;setValidity(0);setChecked([]);setMessages([]);setFolder('INBOX');loadFolder('INBOX',next);}}/>:<>
         {/* Lista wiadomości */}
         <div className="card" style={{display:'flex',flexDirection:'column',padding:0,overflow:'hidden'}}>
           <div style={{padding:'10px 12px',borderBottom:'1px solid var(--line)',display:'flex',alignItems:'center',gap:8}}>
@@ -374,7 +405,7 @@ const Webmail = () => {
             <input value={search} onChange={e=>setSearch(e.target.value)}
               placeholder="Szukaj w folderze…"
               style={{flex:1,background:'transparent',border:'none',outline:'none',color:'var(--fg)',fontSize:'var(--fs-sm)'}}/>
-            <button className="icon-btn" onClick={refresh} title="Odśwież">
+            <button className="icon-btn" onClick={refresh} disabled={actionBusy||loading} title="Odśwież">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
                 style={{animation:syncing?'spin 0.9s linear infinite':'none',transformOrigin:'center'}}>
                 <path d="M3 12a9 9 0 019-9 9 9 0 016.4 2.6L21 8M21 3v5h-5"/>
@@ -383,6 +414,7 @@ const Webmail = () => {
             </button>
             <style>{`@keyframes spin { from{transform:rotate(0)} to{transform:rotate(360deg)} }`}</style>
           </div>
+          <div className="wm-bulk"><label><input type="checkbox" aria-label="Zaznacz widoczne wiadomości" disabled={actionBusy||loading||!validity||!visible.length} checked={visible.length>0&&visible.every(m=>checked.includes(m.uid))} onChange={e=>setChecked(e.target.checked?visible.map(m=>m.uid):[])}/> Zaznacz widoczne ({visible.length})</label><span>{checked.length} zaznaczonych · {total} w folderze</span><div className="paper-actions"><button className="btn sm danger" disabled={actionBusy||!checked.length||!validity} onClick={()=>messageAction(checked)}>{actionBusy?'Przetwarzanie…':folder===(folders.find(f=>f.trash)?.name||'Trash')?'Usuń trwale':'Do Kosza'}</button><select aria-label="Folder docelowy wiadomości" value={destination} disabled={actionBusy} onChange={e=>setDestination(e.target.value)}><option value="">Przenieś do…</option>{folders.filter(f=>f.selectable&&f.name!==folder).map(f=><option key={f.name} value={f.name}>{f.label}</option>)}</select><button className="btn sm" disabled={actionBusy||!checked.length||!destination||!validity} onClick={()=>messageAction(checked,destination)}>Przenieś</button></div></div>
           <div style={{flex:1,overflowY:'auto'}}>
             {loading ? (
               <div style={{padding:40,textAlign:'center',color:'var(--fg-dim)'}}>
@@ -398,7 +430,7 @@ const Webmail = () => {
               const active = selected === m.uid;
               return (
                 <div key={m.uid}
-                  onClick={() => openMessage(m)}
+                  onClick={() => !actionBusy&&openMessage(m)}
                   style={{
                     padding:'10px 14px',
                     borderBottom:'1px solid var(--line)',
@@ -409,6 +441,7 @@ const Webmail = () => {
                   }}
                 >
                   <div style={{display:'flex',alignItems:'center',gap:6,marginBottom:3}}>
+                    <input type="checkbox" aria-label={'Zaznacz wiadomość: '+(m.subject||'(bez tematu)')} disabled={actionBusy||!validity} checked={checked.includes(m.uid)} onClick={e=>e.stopPropagation()} onChange={e=>setChecked(ids=>e.target.checked?[...ids,m.uid]:ids.filter(id=>id!==m.uid))}/>
                     {!m.read && <span style={{width:7,height:7,borderRadius:'50%',background:'var(--accent)',flexShrink:0}}/>}
                     <span style={{fontWeight:m.read?500:700,fontSize:'var(--fs-sm)',flex:1,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>
                       {folder==='Sent'||folder==='Drafts' ? `do: ${m.to}` : (m.from_name || m.from)}
@@ -466,13 +499,13 @@ const Webmail = () => {
                 })}>
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M15 17l5-5-5-5M20 12H9a5 5 0 00-5 5v3"/></svg> Przekaż
                 </button>
-                <button className="btn sm" onClick={()=>moveMsg(selectedMsg.uid, folder==='Junk'?'INBOX':'Junk')}>
+                <button className="btn sm" disabled={actionBusy||!validity} onClick={()=>moveMsg(selectedMsg.uid, folder==='Junk'?'INBOX':'Junk')}>
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2L2 22h20L12 2zm0 7v6m0 3v.5"/></svg>
                   {folder==='Junk'?'Nie spam':'Spam'}
                 </button>
                 <div style={{flex:1}}/>
-                <button className="btn sm" onClick={()=>deleteMsg(selectedMsg.uid)}>
-                  <Icon name="trash" size={11}/> {folder==='Trash'?'Usuń trwale':'Usuń'}
+                <button className="btn sm" disabled={actionBusy||!validity} onClick={()=>deleteMsg(selectedMsg.uid)}>
+                  <Icon name="trash" size={11}/> {folder===(folders.find(f=>f.trash)?.name||'Trash')?'Usuń trwale':'Usuń'}
                 </button>
               </div>
               <div style={{flex:1,overflowY:'auto',padding:'20px 22px',fontSize:'var(--fs-base)',lineHeight:1.7,whiteSpace:'pre-wrap',color:'var(--fg)',fontFamily:'inherit'}}>
@@ -496,6 +529,7 @@ const Webmail = () => {
             </div>
           )}
         </div>
+        </>}
       </div>
 
       {composing && (
@@ -504,7 +538,7 @@ const Webmail = () => {
           prefill={composing}
           onClose={() => setComposing(null)}
           onSent={msg => {
-            setMessages(ms => [{ uid: Date.now(), folder:'Sent', from:user.email, to:msg.to, subject:msg.subject, date:new Date().toISOString().slice(0,16).replace('T',' '), read:true, preview:msg.body.slice(0,80) }, ...ms]);
+            setOperation({text:'Wiadomość przekazana do wysłania.'});refresh();
           }}
         />
       )}
