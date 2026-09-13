@@ -1511,3 +1511,5 @@ hr.div { border: 0; border-top: 1px solid var(--line); margin: 0; }
 .nimbus-desktop .desktop-window{z-index:10}
 .desktop-resize{position:absolute;z-index:45;touch-action:none}.desktop-resize-w{left:0;top:47px;bottom:16px;width:7px;cursor:ew-resize}.desktop-resize-e{right:0;top:47px;bottom:16px;width:7px;cursor:ew-resize}.desktop-resize-se{right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;border-right:3px solid var(--fg-dim);border-bottom:3px solid var(--fg-dim);border-radius:0 0 10px 0}.desktop-resize-sw{left:0;bottom:0;width:18px;height:18px;cursor:nesw-resize}
 @media(max-width:650px){.nimbus-desktop .desktop-shortcuts>*{flex-basis:84px}.desktop-resize{display:none}}
+
+.nd-alert-dismiss{display:grid;place-items:center;flex-shrink:0;width:30px;height:30px;border:1px solid var(--line-strong);border-radius:7px;background:var(--bg-1);color:var(--fg);font-size:21px;cursor:pointer}.nd-alert-dismiss:hover{background:var(--bg-3)}.nd-alert-hidden{display:flex;justify-content:flex-end}.nd-alert-hidden .btn{color:var(--fg-muted)}

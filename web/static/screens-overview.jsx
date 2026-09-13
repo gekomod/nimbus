@@ -52,6 +52,18 @@ function DashChart({points,keys,colors,percent=false}){
  return <div className="nd-chart"><svg role="img" aria-label={'Historia pomiarów od '+time(start)+' do '+time(end)} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">{[.25,.5,.75,1].map(n=><line key={n} x1="0" x2={width} y1={height*n} y2={height*n}/>)}{paths.map((d,i)=><path key={i} d={d} fill="none" stroke={colors[i]} strokeWidth="2" vectorEffect="non-scaling-stroke"/>)}</svg><div className="nd-chart-times"><span>{time(start)}</span><span>{percent?'0–100%':dashFmt(max,' MB/s',1)}</span><span>{time(end)}</span></div></div>;
 }
 const DashPanel=({title,icon,to,children,className='',storageTab})=><section className={'nd-panel '+className}><div className="nd-panel-head"><h2><window.Icon name={icon} size={18}/>{title}</h2>{to&&<DashLink to={to} storageTab={storageTab}>Szczegóły →</DashLink>}</div>{children}</section>;
+const DashboardAlerts=({alarms,overview})=>{
+ const user=window.useStore('LOGGED_USER')?.username||'user';
+ const storageKey='nimbus_dashboard_hidden_alerts:'+user;
+ const [dismissed,setDismissed]=React.useState(()=>{try{return localStorage.getItem(storageKey)||'';}catch{return '';}});
+ const signature=JSON.stringify(alarms.map(a=>a.key||[a.to,a.storageTab,a.text]).sort());
+ const hidden=alarms.length>0&&dismissed===signature;
+ const remember=value=>{setDismissed(value);try{localStorage.setItem(storageKey,value);}catch{}};
+ const n=alarms.length,ending=n===1?'zdarzenie wymaga uwagi':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'zdarzenia wymagają uwagi':'zdarzeń wymaga uwagi';
+ if(hidden)return <div className="nd-alert-hidden"><button className="btn ghost sm" onClick={()=>remember('')}>Pokaż alerty ({n})</button></div>;
+ const ov=overview.data;
+ return <><div className={'nd-alert '+(n?'warn':'neutral')} role="status"><window.Icon name={n?'bell':'hdd'} size={21}/><div><strong>{n?n+' '+ending:'Stan Twojego serwera'}</strong><span>{n?alarms[0].text:!ov?'Pobieranie stanu systemu…':overview.error?'Utracono odczyt systemu':`Ostatni odczyt: ${new Date(overview.at).toLocaleTimeString('pl-PL')} · ${ov.hostname}`}</span></div><DashLink to={alarms[0]?.to||'logs'} storageTab={alarms[0]?.storageTab}>Szczegóły →</DashLink>{n>0&&<button className="nd-alert-dismiss" aria-label="Ukryj komunikat o zdarzeniach" title="Ukryj te alerty" onClick={()=>remember(signature)}>×</button>}</div>{n>1&&<div className="nd-alert-more">{alarms.slice(1,5).map((a,i)=><DashLink key={i} to={a.to} storageTab={a.storageTab}>{a.text} →</DashLink>)}</div>}</>;
+};
 function Dashboard(){
  const overview=useDashboardResource('/api/overview',5000),metrics=useDashboardResource('/api/metrics?range=1h',15000),io=useDashboardResource('/api/dashboard/io',5000);
  const bays=useDashboardResource('/api/bays',300000),ipmi=useDashboardResource('/api/ipmi',60000),ups=useDashboardResource('/api/ups/status',15000);
@@ -66,19 +78,18 @@ function Dashboard(){
  const poolList=dashList(pools.data,'pools').filter(p=>p.kind!=='mount'),mounts=dashList(pools.data,'pools').filter(p=>p.kind==='mount');
  const apps=dashList(containers.data,'containers'),machines=dashList(vms.data,'vms'),taskList=dashList(jobs.data,'jobs');
  const alarms=[];
- sensors.filter(s=>dashSensorTone(s)==='warn').forEach(s=>alarms.push({text:s.name+': '+(s.unavailable?s.raw_status:dashFmt(s.val,' '+s.unit)),to:'ipmi'}));
+ sensors.filter(s=>dashSensorTone(s)==='warn').forEach(s=>alarms.push({key:'sensor:'+s.name+':'+s.raw_status,text:s.name+': '+(s.unavailable?s.raw_status:dashFmt(s.val,' '+s.unit)),to:'ipmi'}));
  [power.psu1,power.psu2].forEach((p,i)=>{if(p?.status&&p.status!=='—'&&p.status!=='OK')alarms.push({text:'PSU '+(i+1)+': '+p.status,to:'ipmi'})});
  if(u.fault||uBattery)alarms.push({text:u.fault?'UPS zgłasza alarm':'UPS pracuje na baterii',to:'ups'});
  poolList.filter(p=>dashTone(p.health)==='warn').forEach(p=>alarms.push({text:'Pula '+p.name+': '+p.health,to:'disks',storageTab:'pools'}));
- taskList.filter(j=>['failed','interrupted'].includes(j.state)).slice(0,2).forEach(j=>alarms.push({text:(j.target||j.operation)+': '+(j.result?.error||j.stage||j.state),to:'disks',storageTab:'jobs'}));
+ taskList.filter(j=>['failed','interrupted'].includes(j.state)).slice(0,2).forEach(j=>alarms.push({key:'job:'+j.id+':'+j.state,text:(j.target||j.operation)+': '+(j.result?.error||j.stage||j.state),to:'disks',storageTab:'jobs'}));
  logs.filter(l=>['ERROR','ERR','WARN'].includes(l.lvl)).slice(0,2).forEach(l=>alarms.push({text:l.msg,to:'logs'}));
  const history=(metrics.error?[]:metrics.data?.samples||[]).map(s=>({...s,t:s.t*1000}));
  const last=io.error?{}:traffic[traffic.length-1]||{};
  const stateName=s=>({running:'Działa',stopped:'Wyłączona',exited:'Zatrzymany',paused:'Wstrzymana',restarting:'Restartowanie',queued:'Oczekuje',completed:'Ukończono',succeeded:'Ukończono',failed:'Błąd',interrupted:'Przerwano'})[s]||s||'Nieznany';
  const graphColors=['#58adff','#64d994'];
  return <div className="nd-dashboard">
-  <div className={'nd-alert '+(alarms.length?'warn':'neutral')} role="status"><window.Icon name={alarms.length?'bell':'hdd'} size={21}/><div><strong>{alarms.length?alarms.length+' zdarzeń wymaga uwagi':'Stan Twojego serwera'}</strong><span>{alarms.length?alarms[0].text:!ov?'Pobieranie stanu systemu…':overview.error?'Utracono odczyt systemu':`Ostatni odczyt: ${new Date(overview.at).toLocaleTimeString('pl-PL')} · ${ov.hostname}`}</span></div><DashLink to={alarms[0]?.to||'logs'} storageTab={alarms[0]?.storageTab}>Szczegóły →</DashLink></div>
-  {alarms.length>1&&<div className="nd-alert-more">{alarms.slice(1,5).map((a,i)=><DashLink key={i} to={a.to} storageTab={a.storageTab}>{a.text} →</DashLink>)}</div>}
+  <DashboardAlerts alarms={alarms} overview={overview}/>
   <div className="nd-hero-grid">
    <section className="nd-panel nd-server"><div className="nd-server-heading"><div><h2>HP ProLiant SE326M1R2</h2><p>{ov?.hostname||'Serwer NAS'} · 2U · 25 × 2,5″</p></div><div><DashState state={ov&&dashNumber(cpu.percent)!==null&&!overview.error?'online':'unknown'} label={overview.error?'Brak połączenia':ov?'Serwer online':'Odczyt…'}/><p>Czas pracy {ov?Math.floor(ov.uptime_secs/86400)+' dni '+Math.floor(ov.uptime_secs%86400/3600)+' godz.':'—'}</p></div></div>
     <div className="nd-chassis"><div className="nd-rack-ear"><b>hp</b><i/><i/></div><div className="nd-rack-center"><div className="nd-rack-caption"><span>PROLIANT · STORAGE SERVER</span><span>25 SFF</span></div><div className="nd-bays" aria-label="25 zatok serwera">{Array.from({length:25},(_,i)=>{const b=mapped?slots.find(s=>Number(s.slot)===i+1):null;const known=b&&!bays.error;return <button key={i} className={'nd-bay '+(known&&b.occupied?'occupied ':'')+(known?dashTone(b.smart):'unknown')+(selectedBay===i+1?' selected':'')} onClick={()=>setSelectedBay(i+1)} aria-pressed={selectedBay===i+1} aria-label={'Zatoka '+(i+1)+': '+(!known?'brak danych':b.occupied?b.model||'dysk':'pusta')}><span>{String(i+1).padStart(2,'0')}</span><i className="nd-drive-grille"/><i className={'nd-led '+(known&&b.occupied?'lit':'')}/></button>})}</div></div><div className="nd-rack-ear right"><i/><span>ProLiant</span></div></div>
