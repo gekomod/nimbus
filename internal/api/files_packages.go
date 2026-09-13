@@ -144,9 +144,10 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if json.NewDecoder(r.Body).Decode(&req) != nil || !filepath.IsAbs(req.Path) || filepath.Clean(req.Path)=="/" { jsonErr(w,"Podaj pełną ścieżkę nowego folderu",400); return }
 	clean := filepath.Clean(req.Path)
-	if err := os.MkdirAll(clean, 0755); err != nil {
+	if err := os.Mkdir(clean, 0755); err != nil {
+        if os.IsExist(err) { jsonErr(w,"Plik lub folder o tej nazwie już istnieje",409); return }
 		jsonErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -162,18 +163,21 @@ func (s *Server) handleFilesDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Paths []string `json:"paths"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
-	var errs []string
-	for _, p := range req.Paths {
-		if err := os.RemoveAll(filepath.Clean(p)); err != nil {
-			errs = append(errs, err.Error())
-		}
-	}
-	if len(errs) > 0 {
-		jsonErr(w, strings.Join(errs, "; "), http.StatusInternalServerError)
-		return
-	}
-	jsonOK(w, map[string]any{"ok": true, "deleted": len(req.Paths)})
+ if json.NewDecoder(r.Body).Decode(&req)!=nil || len(req.Paths)==0 {jsonErr(w,"Wybierz pliki lub foldery",400);return}
+ // Validate the entire batch before deleting anything, including aliases of root.
+ for _,p:=range req.Paths {
+  if !filepath.IsAbs(p) || filepath.Clean(p)=="/" {jsonErr(w,"Nieprawidłowa ścieżka usuwania",400);return}
+  parent,err:=filepath.EvalSymlinks(filepath.Dir(filepath.Clean(p)))
+  if err!=nil {jsonErr(w,err.Error(),400);return}
+  if filepath.Join(parent,filepath.Base(filepath.Clean(p)))=="/" {jsonErr(w,"Nie można usunąć katalogu głównego",400);return}
+ }
+ results:=[]map[string]any{};deleted:=0
+ for _,p:=range req.Paths {
+  clean:=filepath.Clean(p);entry:=map[string]any{"path":clean,"ok":true}
+  if err:=os.RemoveAll(clean);err!=nil {entry["ok"]=false;entry["error"]=err.Error()}else{deleted++}
+  results=append(results,entry)
+ }
+ jsonOK(w,map[string]any{"ok":deleted==len(req.Paths),"deleted":deleted,"results":results})
 }
 
 // POST /api/files/rename  body: {"from":"/mnt/tank/old","to":"/mnt/tank/new"}

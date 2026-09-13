@@ -89,7 +89,7 @@ const NewFolderDialog = ({ dir, onClose, onCreated }) => {
   const [name,setName] = React.useState('nowy-folder');
   const [busy,setBusy] = React.useState(false);
   const [err,setErr]   = React.useState('');
-  const create = async () => { if(!name.trim())return; setBusy(true); setErr(''); const res=await apiPost('/api/files/mkdir',{path:dir+'/'+name.trim()}); setBusy(false); if(res.error){setErr(res.error);return;} onCreated(); onClose(); };
+  const create = async () => { if(busy)return; if(!name.trim()||['.','..'].includes(name.trim())||/[\/\\]/.test(name)){setErr('Wpisz nazwę folderu bez ukośników.');return;} setBusy(true); setErr(''); const res=await apiPost('/api/files/mkdir',{path:(dir==='/'?'':dir)+'/'+name.trim()}); setBusy(false); if(res.error){setErr(res.error);return;} onCreated(); onClose(); };
   return (
     <Modal title="Nowy folder" sub={dir} onClose={onClose} width={400}
       footer={<div className="row gap-sm" style={{marginLeft:'auto'}}><button className="btn sm" onClick={onClose}>Anuluj</button><button className="btn sm primary" onClick={create} disabled={busy}><Icon name="folder" size={11}/> {busy?'Tworzę…':'Utwórz'}</button></div>}>
@@ -165,6 +165,8 @@ const FileManager = () => {
   const requestID = React.useRef(0);
   const [transfer,setTransfer] = React.useState(null);
   const [poolError,setPoolError] = React.useState('');
+  const [fileAction,setFileAction]=React.useState(null);
+  const deletingRef=React.useRef(false);
 
   // ── Load ZFS pools from /api/storage/mounts ───────────────────────────
   React.useEffect(() => {
@@ -232,11 +234,17 @@ const FileManager = () => {
 
   // ── Actions ────────────────────────────────────────────────────────────
   const handleDelete = async (names) => {
-    if (!names.length) return;
-    if (!confirm(`Usunąć ${names.length===1?names[0]:names.length+' elementów'}?`)) return;
-    const res = await apiPost('/api/files/delete', { paths: names.map(n => (path==='/'?'':path)+'/'+n) });
-    if (res.error) alert('Błąd: '+res.error);
-    loadFiles(path);
+    if (!names.length||deletingRef.current) return;
+    const includesFolders=entries.some(f=>names.includes(f.name)&&f.is_dir);
+    if (!confirm(`Usunąć ${names.length===1?names[0]:names.length+' elementów'}?${includesFolders?' Foldery zostaną usunięte razem z zawartością.':''} Tej operacji nie można cofnąć.`)) return;
+    deletingRef.current=true;setFileAction({text:'Usuwanie…'});
+    try {
+      const res=await apiPost('/api/files/delete',{paths:names.map(n=>(path==='/'?'':path)+'/'+n)});
+      const failures=(res.results||[]).filter(r=>!r.ok);
+      setFileAction({error:!!res.error||failures.length>0,text:res.error|| (failures.length?failures.map(r=>r.path+': '+r.error).join(' · '):'Usunięto elementów: '+res.deleted)});
+      await loadFiles(path);
+    } finally {deletingRef.current=false;}
+
   };
 
   const handleUpload = (file) => {
@@ -270,6 +278,7 @@ const FileManager = () => {
     {previewFor&&<PreviewDialog file={previewFor} dir={path} onClose={()=>setPreviewFor(null)}/>}
     {renameFor&&<RenameDialog file={renameFor} dir={path} onClose={()=>setRenameFor(null)} onRenamed={()=>loadFiles(path)}/>}
     {newFolderDlg&&<NewFolderDialog dir={path} onClose={()=>setNewFolderDlg(false)} onCreated={()=>loadFiles(path)}/>}
+    {fileAction&&<div className={fileAction.error?"mw-error":"mw-result"} role={fileAction.error?"alert":"status"}>{fileAction.text}</div>}
     <header className="paper-heading"><div><span>TWOJA PRZESTRZEŃ</span><h2>Pliki</h2><p>Foldery, dokumenty i wszystko, co przechowujesz.</p></div><div className="paper-actions"><button className="btn" onClick={()=>setNewFolderDlg(true)}><Icon name="folder" size={16}/> Nowy folder</button><button className="btn primary" disabled={uploading} onClick={()=>fileInputRef.current?.click()}><Icon name="upload" size={16}/> Prześlij plik</button><input ref={fileInputRef} type="file" hidden onChange={e=>handleUpload(e.target.files[0])}/></div></header>
     <div className="fm-layout"><nav className="fm-locations" aria-label="Lokalizacje"><h3>Lokalizacje</h3><button className={path==='/'?'active':''} onClick={()=>navigateTo('/',null)}><Icon name="disk" size={18}/> System plików</button><h3>Pule ZFS</h3>{poolError&&<p role="alert">{poolError}</p>}{poolsLoading?<p>Ładowanie…</p>:!pools.length?<p>Brak zamontowanych pul ZFS</p>:pools.map(pool=><button key={pool.mount} className={isPoolActive(pool)?'active':''} onClick={()=>navigateTo(pool.mount,pool)}><Icon name="disk" size={18}/><span><strong>{pool.device}</strong><small>{pool.mount}</small>{Number.isFinite(pool.percent)&&fmtPercent(pool.percent)}</span></button>)}<div className="fm-location-note"><Icon name="folder" size={24}/><p>Wybierz lokalizację, a następnie folder lub plik.</p></div></nav>
     <main className="fm-content"><div className="fm-path"><button onClick={()=>navigateToBreadcrumb(-1)}>System plików</button>{crumbs.map((part,i)=><React.Fragment key={i}><span>›</span><button onClick={()=>navigateToBreadcrumb(i)}>{part}</button></React.Fragment>)}</div>

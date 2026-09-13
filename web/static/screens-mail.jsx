@@ -103,13 +103,14 @@ const MailServer = () => {
   const [loading,  setLoading]  = React.useState(true);
   const [busy, setBusy] = React.useState('');
   const [installing, setInstalling] = React.useState(false);
+  const [pageError,setPageError]=React.useState('');
 
   const load = async () => {
     try {
       const r = await fetch('/api/mail/status', { credentials:'include' });
-      if (!r.ok) return;
-      setData(await r.json());
-    } catch(e) {}
+      if (!r.ok) throw Error('Odczyt stanu poczty: HTTP '+r.status);
+      setData(await r.json());setPageError('');
+    } catch(e) {setPageError(e.message);}
     finally { setLoading(false); }
   };
 
@@ -201,8 +202,10 @@ const MailServer = () => {
   const deferred = queue.filter(q=>q.status==='deferred').length;
 
   return (
-    <div className="col" style={{gap:'var(--gutter)'}}>
-
+    <div className="col mail-workspace" style={{gap:'var(--gutter)'}}>
+      {pageError&&<p className="mw-error" role="alert">{pageError}</p>}
+      <header className="paper-heading"><div><span>TWOJA KOMUNIKACJA</span><h2>Serwer poczty</h2><p>Skrzynki, dostarczanie wiadomości i diagnostyka połączeń.</p></div><button className="btn primary" onClick={()=>setTab('accounts')}>Zarządzaj kontami →</button></header>
+      <section className="mail-overview-hero"><div className="mail-envelope-art" aria-hidden="true"><Icon name="mail" size={52}/></div><div><h3>Poczta pod Twoją kontrolą</h3><p>Postfix wysyła i przyjmuje wiadomości. Dovecot odpowiada za logowanie i dostęp do skrzynek.</p><div className="paper-actions"><span className={'mw-state '+(data?.postfix?'online':'')}>SMTP · {data?.postfix?'Usługa działa':'Zatrzymana'}</span><span className={'mw-state '+(data?.dovecot?'online':'')}>IMAP · {data?.dovecot?'Usługa działa':'Zatrzymana'}</span></div></div><button className="btn" onClick={()=>setTab('config')}>Konfiguracja →</button></section>
       {/* KPI */}
       <div className="grid grid-4">
         <div className="kpi">
@@ -763,7 +766,7 @@ const MailDomainsTab = ({ domains, onReload }) => {
     try {
       await fetch(`/api/mail/domains/${name}`, { method:'DELETE', credentials:'include' });
       onReload();
-    } finally { setDeleting(''); }
+    } catch(e){setErr(e.message);} finally { setDeleting(''); }
   };
 
   return (
@@ -851,6 +854,22 @@ const MailDomainsTab = ({ domains, onReload }) => {
 };
 
 // ── MailAccountsTab ───────────────────────────────────────────────────────────
+const MailCredentialDialog = ({addr,mode,onClose}) => {
+ const [password,setPassword]=React.useState(''),[busy,setBusy]=React.useState(false),[result,setResult]=React.useState(null);
+ const submit=async()=>{
+  if(busy||!password)return;setBusy(true);setResult(null);
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
+  try{
+   const testing=mode==='test';
+   const r=await fetch(testing?'/api/webmail/login':'/api/mail/accounts/password',{method:'POST',credentials:'include',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(testing?{email:addr,password}:{addr,password})});
+   const d=await r.json();if(!r.ok||d.error||testing&&!d.ok)throw Error(d.error||'HTTP '+r.status);
+   setResult({text:testing?'Logowanie i otwarcie INBOX powiodły się.':'Hasło zostało zmienione.'});setPassword('');
+  }catch(e){setResult({error:true,text:e.name==='AbortError'?'Serwer nie odpowiedział w ciągu 45 sekund. Wynik operacji jest nieznany.':e.message});}
+  finally{clearTimeout(timer);setBusy(false);}
+ };
+ return <window.Modal title={mode==='test'?'Sprawdź logowanie':'Zmień hasło'} onClose={()=>!busy&&onClose()} footer={<><button className="btn" disabled={busy} onClick={onClose}>Zamknij</button><button className="btn primary" disabled={busy||!password} onClick={submit}>{busy?'Sprawdzanie…':mode==='test'?'Testuj IMAP':'Zapisz hasło'}</button></>}><div className="mw-form"><p>Login: <strong>{addr}</strong></p><label>{mode==='test'?'Hasło skrzynki':'Nowe hasło'}<input type="password" autoComplete={mode==='test'?'current-password':'new-password'} value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} onKeyDown={e=>e.key==='Enter'&&submit()}/></label>{result&&<div className={result.error?'mw-error':'mw-result'} role={result.error?'alert':'status'}>{result.text}</div>}</div></window.Modal>;
+};
+
 const MailAccountsTab = ({ accounts, onReload }) => {
   const [showForm,  setShowForm]  = React.useState(false);
   const [addr,      setAddr]      = React.useState('');
@@ -861,6 +880,7 @@ const MailAccountsTab = ({ accounts, onReload }) => {
   const [err,       setErr]       = React.useState('');
   const [setupMsg,  setSetupMsg]  = React.useState('');
   const [settingUp, setSettingUp] = React.useState(false);
+  const [credential,setCredential]=React.useState(null);
 
   const setupDovecot = async () => {
     setSettingUp(true); setSetupMsg('');
@@ -899,15 +919,20 @@ const MailAccountsTab = ({ accounts, onReload }) => {
   };
 
   const deleteAccount = async (a) => {
-    setDeleting(a);
+    if(deleting||!window.confirm('Usunąć konto '+a+'? Wiadomości pozostaną na dysku.'))return;
+    setDeleting(a);setErr('');
     try {
-      await fetch(`/api/mail/accounts/${encodeURIComponent(a)}`, { method:'DELETE', credentials:'include' });
+      const r=await fetch(`/api/mail/accounts/${encodeURIComponent(a)}`, { method:'DELETE', credentials:'include' });
+      const d=await r.json();if(!r.ok||d.error)throw Error(d.error||'HTTP '+r.status);
       onReload();
-    } finally { setDeleting(''); }
+    } catch(e){setErr(e.message);} finally { setDeleting(''); }
   };
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {credential&&<MailCredentialDialog {...credential} onClose={()=>setCredential(null)}/>}
+      {err&&!showForm&&<p className="mw-error" role="alert">{err}</p>}
+      <div className="mail-account-note"><Icon name="mail" size={24}/><div><strong>Każda skrzynka ma własny login</strong><p>Użyj pełnego adresu e-mail i hasła skrzynki. Przycisk „Test logowania” sprawdza hasło oraz dostęp do INBOX.</p></div></div>
       {showForm ? (
         <div className="card" style={{padding:'16px var(--pad-card)'}}>
           <div style={{fontWeight:600,fontSize:'var(--fs-sm)',marginBottom:12}}>Dodaj konto pocztowe</div>
@@ -970,7 +995,7 @@ const MailAccountsTab = ({ accounts, onReload }) => {
           <div className="card-actions">
             <button className="btn sm" onClick={setupDovecot} disabled={settingUp}
               title="Skonfiguruj Dovecot żeby używał /etc/dovecot/users (naprawia błąd Authentication failed)">
-              {settingUp ? '…' : '⚙ Skonfiguruj Dovecot auth'}
+              {settingUp ? '…' : '⚙ Napraw konfigurację logowania'}
             </button>
           </div>
         </div>
@@ -1004,21 +1029,8 @@ const MailAccountsTab = ({ accounts, onReload }) => {
                     <td style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>{a.last || '—'}</td>
                     <td>
                       <div className="row gap-sm">
-                        <button className="btn sm" title="Zmień hasło"
-                          onClick={async () => {
-                            const newPass = window.prompt(`Nowe hasło dla ${a.addr}:`);
-                            if (!newPass || newPass.length < 6) return;
-                            const r = await fetch('/api/mail/accounts/password', {
-                              method:'POST', credentials:'include',
-                              headers:{'Content-Type':'application/json'},
-                              body: JSON.stringify({ addr: a.addr, password: newPass }),
-                            });
-                            const d = await r.json();
-                            if (d.status === 'ok') alert('Hasło zmienione (' + d.hash_prefix + '...)');
-                            else alert('Błąd: ' + (d.error || 'nieznany'));
-                          }}>
-                          Hasło
-                        </button>
+                        <button className="btn sm" onClick={()=>setCredential({addr:a.addr,mode:'test'})}>Test logowania</button>
+                        <button className="btn sm" onClick={()=>setCredential({addr:a.addr,mode:'password'})}>Hasło</button>
                         <button className="icon-btn"
                           disabled={deleting === a.addr}
                           onClick={() => deleteAccount(a.addr)}

@@ -1,6 +1,7 @@
 // ===== UPS / NUT — design by Claude Design, API by Nimbus =====
 
 const UPS_STATUS_META = {
+  unknown: {label:"BRAK ODCZYTU",color:"var(--fg-dim)",blurb:"Status zasilania nie jest dostępny"},
   "on-line":     { label: "ON-LINE",     color: "var(--ok)",   blurb: "Zasilanie z sieci · akumulator w gotowości" },
   "online":      { label: "ON-LINE",     color: "var(--ok)",   blurb: "Zasilanie z sieci · akumulator w gotowości" },
   "on-battery":  { label: "ON BATTERY",  color: "var(--err)",  blurb: "Brak zasilania sieciowego · praca z akumulatora" },
@@ -19,9 +20,9 @@ const UPS_EVT_META = {
 
 const UpsArcGauge = ({ value, max=100, label, sub, color="var(--accent)", size=220, thickness=14, suffix="%" }) => {
   const r=(size-thickness)/2, cx=size/2, cy=size-thickness, len=Math.PI*r;
-  const pct=Math.max(0,Math.min(1,value/max)), offset=len*(1-pct);
+  const pct=Number.isFinite(value)?Math.max(0,Math.min(1,value/max)):0, offset=len*(1-pct);
   return (
-    <svg width={size} height={size*0.6+8} viewBox={`0 0 ${size} ${size*0.6+8}`} style={{overflow:"visible"}}>
+    <svg width={size} height={size*0.6+8} viewBox={`0 0 ${size} ${size*0.6+8}`} style={{overflow:"visible",maxWidth:"100%",height:"auto"}}>
       <defs>
         <linearGradient id={`gx-${label}`} x1="0" x2="1" y1="0" y2="0">
           <stop offset="0%" stopColor={color} stopOpacity="0.6"/>
@@ -31,7 +32,7 @@ const UpsArcGauge = ({ value, max=100, label, sub, color="var(--accent)", size=2
       <path d={`M ${thickness/2} ${cy} A ${r} ${r} 0 0 1 ${size-thickness/2} ${cy}`} fill="none" stroke="var(--bg-3)" strokeWidth={thickness} strokeLinecap="round"/>
       <path d={`M ${thickness/2} ${cy} A ${r} ${r} 0 0 1 ${size-thickness/2} ${cy}`} fill="none" stroke={`url(#gx-${label})`} strokeWidth={thickness} strokeLinecap="round" strokeDasharray={len} strokeDashoffset={offset} style={{transition:"stroke-dashoffset 0.5s ease"}}/>
       {[0,0.25,0.5,0.75,1].map(t=>{const a=Math.PI-t*Math.PI,x1=cx+(r-thickness/2-2)*Math.cos(a),y1=cy-(r-thickness/2-2)*Math.sin(a),x2=cx+(r+thickness/2+4)*Math.cos(a),y2=cy-(r+thickness/2+4)*Math.sin(a);return <line key={t} x1={x1} y1={y1} x2={x2} y2={y2} stroke="var(--fg-dim)" strokeWidth="1" opacity={0.4}/>;})}
-      <text x={cx} y={cy-24} textAnchor="middle" fontSize="38" fontWeight="600" fontFamily="var(--font-mono)" fill="var(--fg)" letterSpacing="-0.02em">{Math.round(value)}<tspan fontSize="18" fill="var(--fg-dim)" dx="2">{suffix}</tspan></text>
+      <text x={cx} y={cy-24} textAnchor="middle" fontSize="38" fontWeight="600" fontFamily="var(--font-mono)" fill="var(--fg)" letterSpacing="-0.02em">{Number.isFinite(value)?Math.round(value):"—"}<tspan fontSize="18" fill="var(--fg-dim)" dx="2">{suffix}</tspan></text>
       <text x={cx} y={cy-6} textAnchor="middle" fontSize="11" fill="var(--fg-dim)" fontFamily="var(--font-mono)" letterSpacing="0.08em">{label}</text>
       {sub && <text x={cx} y={cy+16} textAnchor="middle" fontSize="11" fill="var(--fg-muted)" fontFamily="var(--font-mono)">{sub}</text>}
     </svg>
@@ -39,12 +40,12 @@ const UpsArcGauge = ({ value, max=100, label, sub, color="var(--accent)", size=2
 };
 
 const VStrip = ({ label, value, unit, min, max, ideal, warn }) => {
-  const v=value||0, pct=Math.max(0,Math.min(1,(v-min)/(max-min))), idealPct=(ideal-min)/(max-min), inWarn=v<warn[0]||v>warn[1];
+  const v=value??0, pct=Math.max(0,Math.min(1,(v-min)/(max-min))), idealPct=(ideal-min)/(max-min), inWarn=v<warn[0]||v>warn[1];
   return (
     <div className="col" style={{gap:6}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline"}}>
         <span style={{fontSize:10,color:"var(--fg-dim)",textTransform:"uppercase",letterSpacing:"0.08em",fontWeight:600}}>{label}</span>
-        <span className="mono" style={{fontSize:16,fontWeight:600,color:inWarn?"var(--warn)":"var(--fg)"}}>{v.toFixed(2)} <span style={{color:"var(--fg-dim)",fontSize:11,fontWeight:400}}>{unit}</span></span>
+        <span className="mono" style={{fontSize:16,fontWeight:600,color:inWarn?"var(--warn)":"var(--fg)"}}>{Number.isFinite(value)?v.toFixed(2):"—"} <span style={{color:"var(--fg-dim)",fontSize:11,fontWeight:400}}>{unit}</span></span>
       </div>
       <div style={{height:6,background:"var(--bg-3)",borderRadius:3,position:"relative",overflow:"hidden"}}>
         <div style={{position:"absolute",top:0,bottom:0,left:0,width:`${pct*100}%`,background:inWarn?"var(--warn)":"var(--ok)",transition:"width 0.4s"}}/>
@@ -58,7 +59,8 @@ const VStrip = ({ label, value, unit, min, max, ideal, warn }) => {
 };
 
 const PowerFlow = ({ status, inputVoltage, outputVoltage, loadW, ratedVA, battPct }) => {
-  const onBattery = status==="on-battery"||status==="on_battery";
+  const onBattery = ["on-battery","on_battery","low_battery"].includes(status);
+  if(!["on-line","online","on-battery","on_battery","low_battery"].includes(status))return <p className="mw-note">Przepływ zasilania niepotwierdzony — {UPS_STATUS_META[status]?.label||"brak odczytu"}.</p>;
   return (
     <svg viewBox="0 0 520 110" style={{width:"100%",height:110,display:"block"}}>
       <g>
@@ -71,46 +73,41 @@ const PowerFlow = ({ status, inputVoltage, outputVoltage, loadW, ratedVA, battPc
       <g>
         <rect x="206" y="20" width="108" height="70" rx="10" fill="var(--bg-2)" stroke="var(--accent)" strokeWidth="1.5"/>
         <text x="260" y="40" textAnchor="middle" fontSize="10" fill="var(--fg-dim)" fontFamily="var(--font-mono)" letterSpacing="0.06em">UPS</text>
-        <text x="260" y="62" textAnchor="middle" fontSize="20" fill="var(--accent)" fontWeight="600" fontFamily="var(--font-mono)">{ratedVA||600}VA</text>
-        <text x="260" y="80" textAnchor="middle" fontSize="9" fill="var(--fg-muted)" fontFamily="var(--font-mono)">blazer_usb · NUT</text>
+        <text x="260" y="62" textAnchor="middle" fontSize="20" fill="var(--accent)" fontWeight="600" fontFamily="var(--font-mono)">{ratedVA??"—"}VA</text>
+        <text x="260" y="80" textAnchor="middle" fontSize="9" fill="var(--fg-muted)" fontFamily="var(--font-mono)">NUT</text>
       </g>
       <g>
         <rect x="222" y="92" width="78" height="14" rx="3" fill="var(--bg)" stroke={onBattery?"var(--warn)":"var(--ok)"}/>
         <rect x="224" y="94" width={Math.max(2,Math.round(74*(battPct||0)/100))} height="10" rx="2" fill={onBattery?"var(--warn)":"var(--ok)"} opacity="0.7"/>
-        <text x="261" y="103" textAnchor="middle" fontSize="9" fill="var(--bg)" fontFamily="var(--font-mono)" fontWeight="600">BATTERY {Math.round(battPct||0)}%</text>
+        <text x="261" y="103" textAnchor="middle" fontSize="9" fill="var(--bg)" fontFamily="var(--font-mono)" fontWeight="600">BATERIA {Number.isFinite(battPct)?Math.round(battPct):"—"}%</text>
       </g>
       <line x1="314" y1="55" x2="412" y2="55" stroke="var(--ok)" strokeWidth="2"/>
       <circle r="3" fill="var(--ok)"><animateMotion dur="1.4s" repeatCount="indefinite" path="M 314 55 L 412 55"/></circle>
       <g>
         <rect x="412" y="32" width="100" height="46" rx="8" fill="var(--bg-2)" stroke="var(--line)"/>
-        <text x="462" y="50" textAnchor="middle" fontSize="10" fill="var(--fg-dim)" fontFamily="var(--font-mono)" letterSpacing="0.06em">SERWER</text>
-        <text x="462" y="68" textAnchor="middle" fontSize="14" fill="var(--ok)" fontWeight="600" fontFamily="var(--font-mono)">{Math.round(loadW||0)} W</text>
+        <text x="462" y="50" textAnchor="middle" fontSize="10" fill="var(--fg-dim)" fontFamily="var(--font-mono)" letterSpacing="0.06em">ODBIORNIKI</text>
+        <text x="462" y="68" textAnchor="middle" fontSize="14" fill="var(--ok)" fontWeight="600" fontFamily="var(--font-mono)">{Number.isFinite(loadW)?Math.round(loadW):"—"} W</text>
       </g>
     </svg>
   );
 };
 
 const VoltageHistory = ({ inputVoltage }) => {
-  const [pts, setPts] = React.useState([inputVoltage||230]);
+  const [pts, setPts] = React.useState([]);
 
   React.useEffect(() => {
     const load = async () => {
       try {
         const r = await fetch('/api/ups/voltage-history', { credentials:'include' });
         const d = await r.json();
-        if (d.history && d.history.length > 1) {
-          setPts(d.history);
-        } else if (inputVoltage > 0) {
-          setPts(prev => [...prev.slice(-359), inputVoltage]);
-        }
-      } catch(e) {
-        if (inputVoltage > 0) setPts(prev => [...prev.slice(-359), inputVoltage]);
-      }
+        if(!r.ok)throw Error('Nie odczytano historii');
+        setPts((d.history||[]).filter(v=>Number.isFinite(v)));
+      } catch(e) {setPts([]);}
     };
     load();
     const id = setInterval(load, 10000);
     return () => clearInterval(id);
-  }, [inputVoltage]);
+  }, []);
 
   if (pts.length < 2) return (
     <div style={{height:140,display:'flex',alignItems:'center',justifyContent:'center',color:'var(--fg-dim)',fontSize:'var(--fs-xs)'}}>
@@ -150,7 +147,7 @@ const VoltageHistory = ({ inputVoltage }) => {
 };
 
 const UpsKpi = ({ status }) => {
-  const meta = UPS_STATUS_META[status] || UPS_STATUS_META["on-line"];
+  const meta = UPS_STATUS_META[status] || UPS_STATUS_META.unknown;
   return (
     <div className="kpi" style={{borderColor:`color-mix(in oklch, ${meta.color} 35%, var(--line))`,background:`linear-gradient(180deg, color-mix(in oklch, ${meta.color} 10%, var(--bg-1)), var(--bg-1))`}}>
       <div className="kpi-label">STATUS</div>
@@ -395,10 +392,11 @@ const UPSScreen = () => {
   const [loading,  setLoading] = React.useState(true);
   const [cmdMsg,   setCmdMsg]  = React.useState("");
   const [running,  setRunning] = React.useState("");
+  const [statusError,setStatusError]=React.useState("");
 
   const loadStatus = async () => {
-    try { const r=await fetch("/api/ups/status",{credentials:"include"}); setData(await r.json()); }
-    catch(e){}
+    try { const r=await fetch("/api/ups/status",{credentials:"include"}); const d=await r.json();if(!r.ok)throw Error(d.error||"HTTP "+r.status);setData(d);setStatusError(""); }
+    catch(e){setStatusError(e.message);setData(null);}
     finally { setLoading(false); }
   };
   const loadInfo = async () => {
@@ -525,7 +523,7 @@ const UPSScreen = () => {
     <div className="card" style={{padding:40,textAlign:"center"}}>
       <div style={{fontSize:48,marginBottom:16,opacity:0.3}}>🔌</div>
       <div style={{fontWeight:600,fontSize:"var(--fs-lg)",marginBottom:8}}>Brak połączenia z UPS</div>
-      <div style={{color:"var(--err)",fontFamily:"var(--font-mono)",fontSize:"var(--fs-sm)",marginBottom:12}}>{data?.error}</div>
+      <div style={{color:"var(--err)",fontFamily:"var(--font-mono)",fontSize:"var(--fs-sm)",marginBottom:12}}>{statusError||data?.error}</div>
       <div style={{fontSize:"var(--fs-xs)",color:"var(--fg-dim)",marginBottom:20}}>
         Sprawdź: <code>systemctl status nut-server nut-driver</code>
       </div>
@@ -534,56 +532,37 @@ const UPSScreen = () => {
   );
 
   const s=data.status||{}, cfg=data.config||{}, nut=data.nut_raw||{};
-  const status    = s.status||"on-line";
-  const meta      = UPS_STATUS_META[status]||UPS_STATUS_META["on-line"];
-  const battPct   = Math.round(s.battery_charge||s.battery_pct||0);
-  const loadPct   = Math.round(s.ups_load||s.output_current_pct||0);
-  const loadW     = Math.round(s.load_watts||0);
-  const battV     = (s.battery_voltage||0).toFixed(2);
-  const inputV    = s.input_voltage||0;
-  const outputV   = s.output_voltage||0;
-  const inputFreq = s.input_freq||0;
-  const outputFreq= parseFloat(nut["output.frequency"]||inputFreq||0);
+  const status    = s.status||"unknown";
+  const meta      = UPS_STATUS_META[status]||UPS_STATUS_META.unknown;
+  const number=key=>nut[key]!==undefined&&nut[key]!==""&&Number.isFinite(Number(nut[key]))?Number(nut[key]):null;
+  const battPct=number("battery.charge");
+  const loadPct=number("ups.load");
+  const loadW=number("ups.realpower");
+  const battV=number("battery.voltage")?.toFixed(2)??"—";
+  const inputV=number("input.voltage");
+  const outputV=number("output.voltage");
+  const inputFreq=number("input.frequency");
+  const outputFreq=number("output.frequency");
   const temp      = s.temperature||0;
-  const runtime   = s.runtime_min||0;
-  const ratedVA   = cfg.rated_va||600;
+  const runtime=number("battery.runtime")===null?null:Math.round(number("battery.runtime")/60);
+  const ratedVA=number("ups.power.nominal")??cfg.rated_va??"—";
   const upsName   = cfg.ups_name||"moj_ups";
   const host      = cfg.host||"localhost";
-  const drvName   = info?.driver_name||nut["driver.name"]||"blazer_usb";
+  const drvName   = info?.driver_name||nut["driver.name"]||"—";
   const drvVer    = info?.driver_ver||nut["driver.version"]||"";
-  const topology  = nut["ups.type"]||s.ups_type||"line-interactive";
-  const vendor    = nut["device.mfr"]||"PowerWalker";
+  const topology  = nut["ups.type"]||s.ups_type||"—";
+  const vendor    = nut["device.mfr"]||nut["ups.mfr"]||"UPS";
   const model     = nut["device.model"]||info?.model||"UPS";
   const serial    = nut["device.serial"]||"—";
   const firmware  = nut["ups.firmware"]||"—";
-  const port      = nut["driver.parameter.port"]||cfg.port||"/dev/hidraw0";
-  const battType  = (nut["battery.voltage.nominal"]||"24")+"V · "+( nut["battery.type"]||"PbAc");
-  const capacityW = Math.round(ratedVA*0.8);
+  const port      = nut["driver.parameter.port"]||cfg.port||"—";
+  const battType=(nut["battery.voltage.nominal"]||"—")+"V · "+(nut["battery.type"]||"—");
+  const capacityW=number("ups.realpower.nominal")??"—";
 
   // Dane statyczne / konfiguracyjne
-  const UPS_SHUTDOWN_SEQ = [
-    {id:1,icon:"bell",   cls:"info",at:"T + 0 s",  what:"Alert — praca na akumulatorze",     detail:"upsmon ONBATT → powiadomienia"},
-    {id:2,icon:"server", cls:"warn",at:"T + 60 s", what:"Graceful shutdown — serwery slave",  detail:"FSD do klientów upsmon secondary"},
-    {id:3,icon:"server", cls:"warn",at:"T + 120 s",what:"Zamknięcie usług na hoście",         detail:"systemctl stop docker nimbus"},
-    {id:4,icon:"power",  cls:"err", at:"T + 180 s",what:"Shutdown systemu hosta",             detail:"shutdown -h +0"},
-    {id:5,icon:"bolt",   cls:"err", at:"T + 210 s",what:"UPS odcina zasilanie",               detail:"ups.delay.shutdown = 30s po FSD"},
-  ];
-
-  const UPS_RULES = [
-    {id:1,on:true, trigger:"on-battery",   after:"natychmiast",action:"Powiadomienie e-mail", target:"admin@nasserver.pl"},
-    {id:2,on:true, trigger:"battery < 25%",after:"60s",        action:"Shutdown slave",        target:"192.168.1.101"},
-    {id:3,on:true, trigger:"battery < 15%",after:"30s",        action:"Shutdown host",         target:"nimbus.local"},
-    {id:4,on:false,trigger:"load > 80%",   after:"300s",       action:"Powiadomienie e-mail",  target:"admin@nasserver.pl"},
-  ];
-
-  const UPS_SELFTESTS = [
-    {date:"2026-05-19 03:00",mode:"Quick",duration:"12s",result:"ok",  batPct:battPct,runtimeEst:runtime+" min"},
-    {date:"2026-05-12 03:00",mode:"Quick",duration:"12s",result:"ok",  batPct:battPct,runtimeEst:runtime+" min"},
-    {date:"2026-05-05 03:00",mode:"Quick",duration:"11s",result:"ok",  batPct:battPct-1,runtimeEst:runtime+" min"},
-    {date:"2026-05-01 03:00",mode:"Deep", duration:"9m", result:"ok",  batPct:battPct-2,runtimeEst:Math.max(0,runtime-2)+" min"},
-    {date:"2026-04-28 03:00",mode:"Quick",duration:"12s",result:"warn",batPct:battPct-3,runtimeEst:Math.max(0,runtime-5)+" min"},
-  ];
-
+  const UPS_SHUTDOWN_SEQ = [];
+  const UPS_RULES = rules;
+  const UPS_SELFTESTS = selftests;
   const UPS_CONFIG = {
     mode:"standalone", upsName, driver:drvName, port,
     listenAddr:"127.0.0.1", listenPort:"3493",
@@ -600,53 +579,28 @@ const UPSScreen = () => {
   const UPS_SLAVES = [];
 
   return (
-    <div className="col" style={{gap:"var(--gutter)"}}>
+    <div className="col ups-workspace" style={{gap:"var(--gutter)"}}>
 
-      {/* Header */}
-      <div className="card" style={{padding:"18px 22px",display:"flex",alignItems:"center",gap:18}}>
-        <PowerWalkerLogo/>
-        <div style={{flex:1,minWidth:0}}>
-          <div style={{display:"flex",alignItems:"baseline",gap:12,flexWrap:"wrap"}}>
-            <span style={{fontSize:18,fontWeight:600,letterSpacing:"-0.015em"}}>{vendor} {model}</span>
-            <span className="mono" style={{fontSize:11,color:"var(--fg-dim)"}}>fw {firmware} · S/N {serial}</span>
-          </div>
-          <div style={{display:"flex",gap:14,marginTop:6,fontSize:12,color:"var(--fg-muted)",flexWrap:"wrap"}}>
-            <span><span style={{color:"var(--fg-dim)"}}>topologia:</span> {topology}</span>
-            <span><span style={{color:"var(--fg-dim)"}}>moc:</span> {ratedVA} VA / {capacityW} W</span>
-            <span><span style={{color:"var(--fg-dim)"}}>port:</span> <span className="mono">{port}</span></span>
-            <span><span style={{color:"var(--fg-dim)"}}>driver:</span> <span className="mono">{drvName}</span></span>
-          </div>
-        </div>
-        <div style={{textAlign:"right"}}>
-          <div className="mono" style={{fontSize:11,color:"var(--fg-dim)",letterSpacing:"0.06em",textTransform:"uppercase"}}>Ostatni self-test</div>
-          <div className="mono" style={{fontSize:13,color:"var(--fg)",marginTop:2}}>{UPS_SELFTESTS[0].date}</div>
-          <div style={{display:"flex",gap:4,alignItems:"center",justifyContent:"flex-end",marginTop:4}}>
-            <span className="badge ok" style={{fontSize:10}}>PASS</span>
-            <span className="mono" style={{fontSize:10,color:"var(--fg-dim)"}}>następny: {UPS_SELFTESTS[1].date.split(" ")[0]} 03:00</span>
-          </div>
-        </div>
-        <button className="btn" style={{flexShrink:0}} onClick={()=>{ loadStatus(); loadInfo(); loadEvents(); }}>
-          <Icon name="refresh" size={12}/> Odśwież
-        </button>
-      </div>
+      <header className="paper-heading"><div><span>OCHRONA TWOICH DANYCH</span><h2>Zasilanie i UPS</h2><p>Bateria, obciążenie i historia zasilania w jednym miejscu.</p></div><button className="btn" onClick={()=>{loadStatus();loadInfo();loadEvents();loadSelftests();}}><Icon name="refresh" size={16}/> Odśwież</button></header>
+      <section className="ups-hero"><div className="ups-device-art" aria-hidden="true"><div className="ups-device-led" style={{background:meta.color}}/><Icon name="bolt" size={46}/><span>UPS</span><i/><i/><i/></div><div><span className="mw-state" style={{color:meta.color}}>{meta.label}</span><h3>{vendor} {model}</h3><p>{meta.blurb}</p><div className="ups-specs"><span>Moc znamionowa <strong>{ratedVA} VA / {capacityW} W</strong></span><span>Połączenie <strong>{drvName} · {port}</strong></span><span>Numer seryjny <strong>{serial}</strong></span></div></div><aside><span>OSTATNI TEST BATERII</span><strong>{selftests[0]?.date||"Brak historii"}</strong><p>{selftests[0]?({ok:"Zakończony poprawnie",err:"Wykryto błąd",unknown:"Wynik niepotwierdzony"}[selftests[0].result]||"Wynik niepotwierdzony"):"Uruchom test w zakładce Self-testy."}</p><button className="btn" onClick={()=>setTab("selftest")}>Testy baterii →</button></aside></section>
 
       {/* KPIs */}
       <div className="grid grid-4">
         <UpsKpi status={status}/>
         <div className="kpi">
           <div className="kpi-label">AKUMULATOR</div>
-          <div className="kpi-value">{battPct}<span style={{fontSize:14,color:"var(--fg-dim)",fontWeight:400}}>%</span></div>
+          <div className="kpi-value">{battPct??"—"}<span style={{fontSize:14,color:"var(--fg-dim)",fontWeight:400}}>%</span></div>
           <div className="kpi-foot"><span>{battV} V · {battType.split(" · ")[0]}</span></div>
         </div>
         <div className="kpi">
           <div className="kpi-label">RUNTIME</div>
-          <div className="kpi-value">{runtime}<span style={{fontSize:14,color:"var(--fg-dim)",fontWeight:400}}> min</span></div>
-          <div className="kpi-foot"><span>przy obecnym obciążeniu {loadPct}%</span></div>
+          <div className="kpi-value">{runtime??"—"}<span style={{fontSize:14,color:"var(--fg-dim)",fontWeight:400}}> min</span></div>
+          <div className="kpi-foot"><span>przy obecnym obciążeniu {loadPct??"—"}%</span></div>
         </div>
         <div className="kpi">
           <div className="kpi-label">OBCIĄŻENIE</div>
-          <div className="kpi-value">{loadW}<span style={{fontSize:14,color:"var(--fg-dim)",fontWeight:400}}> W</span></div>
-          <div className="kpi-foot"><span>{loadPct}% pojemności{temp>0?` · temp ${temp.toFixed(1)} °C`:""}</span></div>
+          <div className="kpi-value">{loadW??"—"}<span style={{fontSize:14,color:"var(--fg-dim)",fontWeight:400}}> W</span></div>
+          <div className="kpi-foot"><span>{loadPct??"—"}% pojemności{temp>0?` · temp ${temp.toFixed(1)} °C`:""}</span></div>
         </div>
       </div>
 
@@ -657,9 +611,9 @@ const UPSScreen = () => {
             <div><div className="card-title">Stan w czasie rzeczywistym</div><div className="card-sub">aktualizacja co 10 s · NUT poll</div></div>
           </div>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,alignItems:"center"}}>
-            <UpsArcGauge value={battPct} label="AKUMULATOR" sub={`${runtime} min`}
+            <UpsArcGauge value={battPct} label="AKUMULATOR" sub={runtime===null?"Brak odczytu czasu":`${runtime} min`}
               color={battPct>50?"var(--ok)":battPct>20?"var(--warn)":"var(--err)"}/>
-            <UpsArcGauge value={loadPct} label="OBCIĄŻENIE" sub={`${loadW} W`}
+            <UpsArcGauge value={loadPct} label="OBCIĄŻENIE" sub={loadW===null?"Brak odczytu mocy":`${loadW} W`}
               color={loadPct>80?"var(--err)":loadPct>60?"var(--warn)":"var(--accent)"}/>
           </div>
         </div>
@@ -693,7 +647,7 @@ const UPSScreen = () => {
 
       {/* Tabs */}
       <div className="segmented">
-        {[["overview","Szczegóły urządzenia"],["config","Konfiguracja"],["shutdown","Sekwencja wyłączenia · "+UPS_SHUTDOWN_SEQ.length],["events","Zdarzenia · "+events.length],["rules","Reguły · "+UPS_RULES.length],["selftest","Self-testy"],["raw","Surowe odczyty"]].map(([id,l])=>(
+        {[["overview","Szczegóły urządzenia"],["config","Konfiguracja"],["shutdown","Sekwencja wyłączenia · "+(shutdownSteps||UPS_SHUTDOWN_SEQ).length],["events","Zdarzenia · "+events.length],["rules","Reguły · "+UPS_RULES.length],["selftest","Self-testy"],["raw","Surowe odczyty"]].map(([id,l])=>(
           <button key={id} className={tab===id?"active":""} onClick={()=>setTab(id)}>{l}</button>
         ))}
       </div>
@@ -819,9 +773,7 @@ const UPSScreen = () => {
           <div className="card">
             <div className="card-head"><div><div className="card-title">Harmonogram testów</div></div></div>
             <div className="card-body col" style={{gap:12,fontSize:"var(--fs-sm)"}}>
-              {[["Quick (12 s)","co tydzień · niedz 03:00"],["Deep (12 min)","co miesiąc · 1. niedz 03:00"],["Auto-anulowanie","load > 70%"],["Powiadomienia","tylko po fail"]].map(([k,v])=>(
-                <div key={k} style={{display:"flex",justifyContent:"space-between"}}><span style={{color:"var(--fg-dim)"}}>{k}</span><span className="mono">{v}</span></div>
-              ))}
+              <p style={{color:"var(--fg-muted)",lineHeight:1.6}}>Test na żądanie. Nimbus nie ma ustawionego automatycznego harmonogramu testów. Wynik pojawi się, jeśli urządzenie zapisze go w dzienniku NUT.</p>
               <button className="btn primary" style={{marginTop:8}} disabled={!!running} onClick={()=>sendCmd("test")}><Icon name="play" size={12}/> Uruchom teraz (10s)</button>
             </div>
           </div>
@@ -833,8 +785,8 @@ const UPSScreen = () => {
                 {(selftests.length>0?selftests:UPS_SELFTESTS).map((t,i)=>(
                   <tr key={i}>
                     <td className="mono">{t.date}</td><td>{t.mode}</td><td className="mono dim">{t.duration}</td>
-                    <td><span className={"badge "+(t.result==="ok"?"ok":t.result==="warn"?"warn":"err")}>{t.result.toUpperCase()}</span></td>
-                    <td className="mono">{t.batPct}%</td><td className="mono dim">{t.runtimeEst}</td>
+                    <td><span className={"badge "+(t.result==="ok"?"ok":t.result==="err"?"err":"warn")}>{t.result==="ok"?"OK":t.result==="err"?"BŁĄD":"BRAK WYNIKU"}</span></td>
+                    <td className="mono">{t.batPct??"—"}%</td><td className="mono dim">{t.runtimeEst||"—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -988,7 +940,7 @@ const UPSScreen = () => {
         <div className="grid" style={{gridTemplateColumns:"1.7fr 1fr",gap:"var(--gutter)"}}>
           <div className="card">
             <div className="card-head">
-              <div><div className="card-title">Kaskada wyłączania po utracie zasilania</div><div className="card-sub">etapy sekwencyjne · T = moment przejścia na akumulator</div></div>
+              <div><div className="card-title">Kaskada wyłączania po utracie zasilania</div><div className="card-sub">Plan roboczy w tym oknie — nie jest zapisywany ani wykonywany przez NUT</div></div>
               <div className="card-actions">
                 <button className="btn" onClick={()=>simulate("onbattery")}><Icon name="play" size={12}/> Symuluj awarię</button>
                 <button className="btn primary" onClick={()=>setShutdownDialog({})}><Icon name="plus" size={12}/> Dodaj etap</button>

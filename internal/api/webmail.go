@@ -233,10 +233,12 @@ func getIMAPCreds(r *http.Request) (email, password string) {
 }
 
 func connectIMAP(email, password string) (*imapConn, error) {
+ if strings.ContainsAny(email+password,"\r\n\x00") {return nil,fmt.Errorf("Niedozwolone znaki w danych logowania")}
+ email=strings.ToLower(strings.TrimSpace(email))
 	// Próbuj różne porty i konfiguracje
 	attempts := []struct{ port string; tls bool }{
-		{"143", false},
 		{"993", true},
+		{"143", false},
 	}
 
 	var lastErr error
@@ -246,6 +248,18 @@ func connectIMAP(email, password string) (*imapConn, error) {
 			lastErr = err
 			continue
 		}
+
+        if !a.tls {
+         caps,e:=c.cmd("CAPABILITY")
+         if e!=nil{c.conn.Close();lastErr=e;continue}
+         if strings.Contains(strings.ToUpper(strings.Join(caps," ")),"STARTTLS"){
+          lines,e:=c.cmd("STARTTLS")
+          if e!=nil||!c.ok(lines){c.conn.Close();lastErr=fmt.Errorf("Dovecot odmówił STARTTLS");continue}
+          secure:=tls.Client(c.conn,&tls.Config{InsecureSkipVerify:true,ServerName:"localhost",MinVersion:tls.VersionTLS12})
+          if e=secure.Handshake();e!=nil{c.conn.Close();lastErr=e;continue}
+          c.conn=secure;c.reader=bufio.NewReader(secure)
+         }
+        }
 
 		// LOGIN z cudzysłowami IMAP (nie Go %q który escape'uje inaczej)
 		loginCmd := fmt.Sprintf("LOGIN %s %s", imapQuote(email), imapQuote(password))
@@ -277,16 +291,7 @@ func connectIMAP(email, password string) (*imapConn, error) {
 
 // imapQuote tworzy quoted string zgodny z RFC 3501
 func imapQuote(s string) string {
-	needsQuote := false
-	for _, ch := range s {
-		if ch == 32 || ch == 34 || ch == 92 || ch == 13 || ch == 10 || ch > 126 {
-			needsQuote = true
-			break
-		}
-	}
-	if !needsQuote {
-		return s
-	}
+
 	s = strings.ReplaceAll(s, "\\", "\\\\")
 	s = strings.ReplaceAll(s, "\"", "\\\"")
 	return "\"" + s + "\""
@@ -314,11 +319,15 @@ func (s *Server) handleWebmailLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.close()
 
+ // Verify mailbox access too: authentication alone does not validate Maildir ownership.
+ if lines,err:=c.cmd("SELECT INBOX");err!=nil||!c.ok(lines) {
+  jsonOK(w,map[string]any{"ok":false,"error":"Hasło zaakceptowane, ale nie można otworzyć INBOX. Sprawdź ścieżkę Maildir i uprawnienia Dovecot."});return
+ }
 	// Pobierz quota jeśli dostępne
 	var quotaUsed, quotaMax int64
 	if lines, err := c.cmd("GETQUOTAROOT INBOX"); err == nil && c.ok(lines) {
 		for _, line := range lines {
-			if strings.HasPrefix(line, "* QUOTA") {
+			if strings.HasPrefix(line, "* QUOTA") && strings.Contains(line,"STORAGE") {
 				fmt.Sscanf(line[strings.Index(line, "STORAGE"):], "STORAGE %d %d", &quotaUsed, &quotaMax)
 			}
 		}

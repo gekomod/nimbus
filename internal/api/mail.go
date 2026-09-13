@@ -560,6 +560,7 @@ func hashDovecotPassword(password string) (string, error) {
 
 // handleMailAccountPassword — zmienia hasło istniejącego konta
 func (s *Server) handleMailAccountPassword(w http.ResponseWriter, r *http.Request) {
+ mailAccountMu.Lock();defer mailAccountMu.Unlock()
 	if r.Method != http.MethodPost {
 		jsonErr(w, "method not allowed", 405)
 		return
@@ -570,7 +571,7 @@ func (s *Server) handleMailAccountPassword(w http.ResponseWriter, r *http.Reques
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	req.Addr = strings.ToLower(strings.TrimSpace(req.Addr))
-	if req.Addr == "" || req.Password == "" {
+	if req.Addr == "" || req.Password == "" || strings.ContainsAny(req.Password,"\r\n\x00") {
 		jsonErr(w, "addr and password required", 400)
 		return
 	}
@@ -591,7 +592,8 @@ func (s *Server) handleMailAccountPassword(w http.ResponseWriter, r *http.Reques
 	for _, line := range strings.Split(string(data), "\n") {
 		parts := strings.SplitN(strings.TrimSpace(line), ":", 2)
 		if len(parts) >= 1 && strings.EqualFold(parts[0], req.Addr) {
-			newLines = append(newLines, req.Addr+":"+hash)
+			fields:=strings.Split(strings.TrimSpace(line),":");if len(fields)<2{jsonErr(w,"Uszkodzony wpis konta",500);return};fields[0]=req.Addr;fields[1]=hash
+            newLines = append(newLines, strings.Join(fields,":"))
 			found = true
 		} else if line != "" {
 			newLines = append(newLines, line)
@@ -601,11 +603,13 @@ func (s *Server) handleMailAccountPassword(w http.ResponseWriter, r *http.Reques
 		jsonErr(w, "account not found", 404)
 		return
 	}
-	os.WriteFile(usersFile, []byte(strings.Join(newLines, "\n")+"\n"), 0640)
-	jsonOK(w, map[string]string{"status": "ok", "hash_prefix": hash[:14]})
+	if err:=writeMailUsers([]byte(strings.Join(newLines,"\n")+"\n"));err!=nil{jsonErr(w,err.Error(),500);return}
+ mailRun("doveadm","auth","cache","flush",req.Addr)
+ jsonOK(w,map[string]string{"status":"ok"})
 }
 
 func (s *Server) handleMailAccounts(w http.ResponseWriter, r *http.Request) {
+ mailAccountMu.Lock();defer mailAccountMu.Unlock()
 	switch r.Method {
 	case http.MethodGet:
 		jsonOK(w, map[string]any{"accounts": readMailAccounts()})
@@ -617,11 +621,11 @@ func (s *Server) handleMailAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		req.Addr = strings.ToLower(strings.TrimSpace(req.Addr))
-		if req.Addr == "" || req.Password == "" {
+		if req.Addr == "" || req.Password == "" || strings.ContainsAny(req.Password,"\r\n\x00") {
 			jsonErr(w, "addr and password required", http.StatusBadRequest)
 			return
 		}
-		if !strings.Contains(req.Addr, "@") {
+		if !mailboxAddress.MatchString(req.Addr) || strings.Contains(req.Addr,"..") {
 			jsonErr(w, "invalid email address", http.StatusBadRequest)
 			return
 		}
@@ -635,7 +639,8 @@ func (s *Server) handleMailAccounts(w http.ResponseWriter, r *http.Request) {
 
 		// Sprawdź czy konto już istnieje
 		usersFile := "/etc/dovecot/users"
-		existing, _ := os.ReadFile(usersFile)
+		existing, readErr := os.ReadFile(usersFile)
+        if readErr!=nil&&!os.IsNotExist(readErr){jsonErr(w,readErr.Error(),500);return}
 		for _, line := range strings.Split(string(existing), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
@@ -648,22 +653,14 @@ func (s *Server) handleMailAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		f, err := os.OpenFile(usersFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
-		if err != nil {
-			jsonErr(w, "cannot open users file: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		fmt.Fprintf(f, "%s:%s\n", req.Addr, hash)
-		f.Close()
-
-		// Utwórz katalog skrzynki
-		parts := strings.Split(req.Addr, "@")
-		if len(parts) == 2 {
-			maildir := fmt.Sprintf("%s/%s/%s", virtualMailboxBase(), parts[1], parts[0])
-			os.MkdirAll(maildir+"/cur", 0700)
-			os.MkdirAll(maildir+"/new", 0700)
-			os.MkdirAll(maildir+"/tmp", 0700)
-		}
+        config,_:=os.ReadFile("/etc/dovecot/conf.d/auth-passwdfile.conf.ext")
+        if !strings.Contains(string(config),"# Nimbus managed mail v2") {
+         if err:=setupNimbusMail();err!=nil {jsonErr(w,"Nie skonfigurowano logowania: "+err.Error(),500);return}
+        }
+        if err:=prepareNimbusMailbox(req.Addr);err!=nil{jsonErr(w,"Nie przygotowano skrzynki: "+err.Error(),500);return}
+        next:=strings.TrimRight(string(existing),"\n")+"\n"+req.Addr+":"+hash+"\n"
+        if err:=writeMailUsers([]byte(next));err!=nil{jsonErr(w,err.Error(),500);return}
+        mailRun("doveadm","auth","cache","flush",req.Addr)
 
 		jsonOK(w, map[string]string{"status": "ok", "addr": req.Addr})
 	default:
@@ -672,6 +669,7 @@ func (s *Server) handleMailAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMailAccountDelete(w http.ResponseWriter, r *http.Request) {
+ mailAccountMu.Lock();defer mailAccountMu.Unlock()
 	if r.Method != http.MethodDelete {
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -693,7 +691,8 @@ func (s *Server) handleMailAccountDelete(w http.ResponseWriter, r *http.Request)
 			newLines = append(newLines, line)
 		}
 	}
-	os.WriteFile(usersFile, []byte(strings.Join(newLines, "\n")), 0640)
+	if err:=writeMailUsers([]byte(strings.Join(newLines,"\n")));err!=nil{jsonErr(w,err.Error(),500);return}
+ mailRun("doveadm","auth","cache","flush",addr)
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -1177,115 +1176,4 @@ func (s *Server) handleMailAccountsDebug(w http.ResponseWriter, r *http.Request)
 		"accounts":    readMailAccounts(),
 	})
 }
-
-// handleDovecotSetupPassdb — konfiguruje Dovecot 2.4 dla /etc/dovecot/users
-func (s *Server) handleDovecotSetupPassdb(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		jsonErr(w, "method not allowed", 405)
-		return
-	}
-
-	usersFile := "/etc/dovecot/users"
-	fixed := []string{}
-
-	// 1. Odkomentuj auth-passwdfile w 10-auth.conf
-	authConf := "/etc/dovecot/conf.d/10-auth.conf"
-	data, _ := os.ReadFile(authConf)
-	updated := strings.ReplaceAll(string(data),
-		"#!include auth-passwdfile.conf.ext",
-		"!include auth-passwdfile.conf.ext")
-	if updated != string(data) {
-		os.WriteFile(authConf, []byte(updated), 0644)
-		fixed = append(fixed, "odkomentowano auth-passwdfile w 10-auth.conf")
-	}
-
-	// 2. Zakomentuj userdb passwd w auth-system.conf.ext (przeszkadza)
-	systemConf := "/etc/dovecot/conf.d/auth-system.conf.ext"
-	sysData, _ := os.ReadFile(systemConf)
-	sysUpdated := strings.ReplaceAll(string(sysData),
-		"userdb passwd {",
-		"#userdb passwd {")
-	if sysUpdated != string(sysData) {
-		os.WriteFile(systemConf, []byte(sysUpdated), 0644)
-		fixed = append(fixed, "zakomentowano userdb passwd w auth-system.conf.ext")
-	}
-
-	// 3. Zapisz auth-passwdfile.conf.ext — składnia Dovecot 2.4
-	// Używamy uid/gid użytkownika dovecot
-	dovecotUID := "111"
-	dovecotGID := "115"
-	if out, err := runCmd("id", "-u", "dovecot"); err == nil {
-		dovecotUID = strings.TrimSpace(out)
-	}
-	if out, err := runCmd("id", "-g", "dovecot"); err == nil {
-		dovecotGID = strings.TrimSpace(out)
-	}
-
-	passwdFileConf := "/etc/dovecot/conf.d/auth-passwdfile.conf.ext"
-	passwdContent := "passdb passwd-file {\n" +
-		"  default_password_scheme = SHA512-CRYPT\n" +
-		"  auth_username_format = %{user}\n" +
-		"  passwd_file_path = " + usersFile + "\n" +
-		"}\n\n" +
-		"userdb static {\n" +
-		"  fields {\n" +
-		"    uid = " + dovecotUID + "\n" +
-		"    gid = " + dovecotGID + "\n" +
-		"  }\n" +
-		"}\n"
-	os.WriteFile(passwdFileConf, []byte(passwdContent), 0644)
-	fixed = append(fixed, "zapisano auth-passwdfile.conf.ext (uid="+dovecotUID+" gid="+dovecotGID+")")
-
-	// 4. Ustaw mail_path i mail_inbox_path w 10-mail.conf
-	mailConf := "/etc/dovecot/conf.d/10-mail.conf"
-	mailData, _ := os.ReadFile(mailConf)
-	mailStr := string(mailData)
-	nimbusMarker := "# Nimbus NAS mail_path"
-	if !strings.Contains(mailStr, nimbusMarker) {
-		mailStr += "\n" + nimbusMarker + "\n" +
-			"mail_driver = maildir\n" +
-			"mail_path = /var/mail/vhosts/%{user | domain}/%{user | username}/Maildir\n" +
-			"mail_inbox_path = /var/mail/vhosts/%{user | domain}/%{user | username}/Maildir\n" +
-			"first_valid_uid = 100\n"
-		os.WriteFile(mailConf, []byte(mailStr), 0644)
-		fixed = append(fixed, "dodano mail_path do 10-mail.conf")
-	}
-
-	// 5. Usuń stary plik 99-nimbus jeśli istnieje
-	os.Remove("/etc/dovecot/conf.d/99-nimbus-auth.conf")
-
-	// 6. Uprawnienia
-	runCmd("chmod", "0640", usersFile)
-	runCmd("chown", "root:dovecot", usersFile)
-
-	// 7. Utwórz katalogi maildir
-	mailBase := "/var/mail/vhosts"
-	os.MkdirAll(mailBase, 0755)
-	usersData, _ := os.ReadFile(usersFile)
-	for _, line := range strings.Split(string(usersData), "\n") {
-		parts := strings.SplitN(strings.TrimSpace(line), ":", 2)
-		if len(parts) > 0 && strings.Contains(parts[0], "@") {
-			ep := strings.SplitN(parts[0], "@", 2)
-			if len(ep) == 2 {
-				maildir := mailBase + "/" + ep[1] + "/" + ep[0] + "/Maildir"
-				os.MkdirAll(maildir+"/cur", 0700)
-				os.MkdirAll(maildir+"/new", 0700)
-				os.MkdirAll(maildir+"/tmp", 0700)
-				runCmd("chown", "-R", dovecotUID+":"+dovecotGID, mailBase)
-			}
-		}
-	}
-	fixed = append(fixed, "katalogi maildir utworzone")
-
-	// 8. Walidacja i restart
-	if out, err := runCmd("doveconf", "-n"); err != nil || strings.Contains(out, "Fatal") {
-		jsonErr(w, "błąd konfiguracji: "+out, 500)
-		return
-	}
-	runCmd("systemctl", "restart", "dovecot")
-	fixed = append(fixed, "dovecot zrestartowany")
-
-	jsonOK(w, map[string]any{"status": "ok", "fixed": fixed})
-}
-
 

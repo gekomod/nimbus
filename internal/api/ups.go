@@ -127,8 +127,12 @@ func nutStatusToStatus(upsStatus string) (string, bool, bool) {
 		status = "low_battery"
 	case onBattery:
 		status = "on_battery"
+ case strings.Contains(upsStatus,"BYPASS"):
+  status="bypass"
+ case strings.Contains(upsStatus,"OL"):
+  status="online"
 	default:
-		status = "online"
+		status = "unknown"
 	}
 	return status, onBattery, lowBattery
 }
@@ -561,9 +565,10 @@ func (s *Server) handleUPSSelftests(w http.ResponseWriter, r *http.Request) {
 		}
 		mode := "Quick"
 		if strings.Contains(line, "deep") { mode = "Deep" }
-		result := "ok"
+		result := "unknown"
+        if strings.Contains(strings.ToLower(line),"passed") || strings.Contains(strings.ToLower(line),"successful") {result="ok"}
 		if strings.Contains(line, "fail") || strings.Contains(line, "error") { result = "err" }
-		tests = append(tests, SelfTest{Date: t, Mode: mode, Duration: "12s", Result: result})
+		tests = append(tests, SelfTest{Date: t, Mode: mode, Duration: "—", Result: result})
 	}
 	if tests == nil { tests = []SelfTest{} }
 	jsonOK(w, map[string]any{"tests": tests})
