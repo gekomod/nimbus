@@ -101,6 +101,15 @@ func updateServerInConfig(id string, updater func(*MediaServer)) error {
  mediaConfig.mu.Lock(); mediaConfig.Servers = servers; mediaConfig.mu.Unlock()
  return nil
 }
+func removeMediaServer(id string) error {
+ mediaWriteMu.Lock(); defer mediaWriteMu.Unlock()
+ servers:=mediaSnapshot(); next:=make([]MediaServer,0,len(servers))
+ for _,server:=range servers {if server.ID!=id {next=append(next,server)}}
+ if len(next)==len(servers){return fmt.Errorf("Nie znaleziono połączenia: %s",id)}
+ if err:=writeMediaConfig(next);err!=nil{return err}
+ mediaConfig.mu.Lock();mediaConfig.Servers=next;mediaConfig.mu.Unlock()
+ return nil
+}
 func mediaSystemctl(args ...string) (string,error) {
  ctx,cancel := context.WithTimeout(context.Background(),20*time.Second); defer cancel()
  out,err := exec.CommandContext(ctx,"systemctl",args...).CombinedOutput()
@@ -430,6 +439,9 @@ func (s *Server) handleMediaItem(w http.ResponseWriter, r *http.Request) {
 
 	case "config":
 		switch r.Method {
+        case http.MethodDelete:
+            if err:=removeMediaServer(svcID);err!=nil{jsonErr(w,err.Error(),500);return}
+            jsonOK(w,map[string]string{"status":"deleted","id":svcID})
 		case http.MethodGet:
 			jsonOK(w, server)
 		case http.MethodPost:

@@ -3157,6 +3157,7 @@ const MediaEditModal=({server,onClose,onSave,onLibraries})=>{
  return <Modal title={'Konfiguracja · '+server.name} onClose={()=>!saving&&onClose()} footer={<><button className="btn" disabled={saving} onClick={onClose}>Anuluj</button><button className="btn primary" disabled={saving} onClick={async()=>{setSaving(true);await onSave(form);setSaving(false);}}>{saving?'Zapisywanie…':'Zapisz'}</button></>}><div className="mw-form">{[['name','Nazwa','text'],['url','Adres serwera','url'],['port','Port','number'],['api_key','Klucz API','password']].map(([key,label,type])=><label key={key}>{label}<input type={type} value={form[key]??''} onChange={e=>setForm({...form,[key]:key==='port'?Number(e.target.value):e.target.value})}/></label>)}<p>Adres localhost oznacza usługę na serwerze Nimbus. Foldery i uprawnienia biblioteki ustawisz w panelu aplikacji.</p></div></Modal>;
 };
 const Media = () => {
+  const [confirmEl,confirmFn]=useConfirm();
   const [configLoaded,setConfigLoaded]=React.useState(false);
   const [selected,setSelected]=React.useState(null),[catalog,setCatalog]=React.useState(false),[statuses,setStatuses]=React.useState({}),[pageError,setPageError]=React.useState(''),[busy,setBusy]=React.useState(''),[result,setResult]=React.useState(null);
   const currentServers=React.useRef([]),refreshLock=React.useRef(false);
@@ -3426,10 +3427,12 @@ if (['jellyfin','emby'].includes(detectMediaType(server)) && Array.isArray(data)
 
   // Usuń serwer
   const removeServer = async (id) => {
-    if (!await confirmFn(`Usunąć połączenie ${id} z Nimbusa?`, 'Nie odinstaluje to aplikacji ani nie usunie bibliotek.', true)) return;
-    const updated = servers.filter(s => s.id !== id);
-    try{await saveMediaConfig(updated);}catch(e){window.toast?.error(e.message);setResult({error:true,text:e.message});return;}
-    setServers(updated);
+    if(busy)return;
+    if(!await confirmFn(`Usunąć połączenie ${id} z Nimbusa?`, 'Aplikacja i jej biblioteki pozostaną na serwerze.',true))return;
+    setBusy(id+':remove');setResult(null);
+    try{await request('/api/media/'+encodeURIComponent(id)+'/config',{method:'DELETE'});setServers(prev=>prev.filter(s=>s.id!==id));setSelected(prev=>prev===id?null:prev);setResult({text:'Połączenie zostało usunięte z Nimbusa.'});}
+    catch(e){setResult({error:true,text:'Nie usunięto połączenia: '+e.message});}
+    finally{setBusy('');}
   };
 
   // Zatrzymaj strumień (tylko Jellyfin/Emby)
@@ -3582,6 +3585,7 @@ const refreshLibrary = async (server, libraryId) => {
 
   return (
     <div className="col" style={{ gap: 'var(--gutter)' }}>
+      {confirmEl}
       <window.MediaWorkspace servers={servers} statuses={statuses} selected={selected} onSelect={setSelected} catalog={catalog} onCatalog={setCatalog} onEdit={setEditingServer} onAdd={()=>setShowAddDialog(true)} onRemove={removeServer} onAction={doAction} busy={busy} result={result} error={pageError} onRefresh={refreshAllStatus} refreshing={refreshing} onLibraries={fetchLibraries} onLibraryRefresh={refreshLibrary} onInstalled={async app=>{let list=currentServers.current;if(!list.some(s=>s.id===app.id))list=[...list,{id:app.id,name:app.name,port:app.port,url:'http://localhost:'+app.port,api_key:'',libraries:[]}];await saveMediaConfig(list);setServers(list);setSelected(app.id);await refreshAllStatus();}}/>
       {sessionError&&<div className="mw-error" role="status">{sessionError}</div>}
       <div className="card">

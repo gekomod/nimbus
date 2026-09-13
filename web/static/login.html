@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('nimbus_desktop_theme')==='dark'?'dark':'light';}catch(e){document.documentElement.dataset.theme='light';}</script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -344,9 +345,21 @@ body {
   color: var(--fg-d);
   font-family: var(--mono);
 }
+
+/* Nimbus desktop sign-in */
+:root{--ui:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;--accent:#2289ef;--accent-g:#176ccd;--fg-d:#9baec6;--line-str:#8cadd53b}
+[data-theme=light]{color-scheme:light;--bg:#b0d7f2;--bg-1:#f6faffd9;--bg-2:#ffffff9c;--bg-3:#e5effb;--fg:#193450;--fg-m:#536a82;--fg-d:#627c97;--line-str:#9ab5d259;--err:#b53748;--ok:#14815a}
+[data-theme=dark]{color-scheme:dark;--bg-1:#13253bde;--bg-2:#102238ad;--bg-3:#263b53;--fg:#edf5ff;--fg-m:#b5c8de;--fg-d:#91aac5}
+body{overflow:auto;min-height:100dvh;padding:52px 16px;background:var(--bg)}
+.bg-canvas{background:url('desktop-mountains.webp') center/cover no-repeat}.bg-canvas:after{content:'';position:absolute;inset:0;background:#82b4db29;backdrop-filter:blur(5px)}[data-theme=dark] .bg-canvas:after{background:#031d4899;backdrop-filter:blur(5px) brightness(.7)}.bg-grid,.bg-glow,.bg-glow-2{display:none}
+.card-wrap{max-width:430px;padding:0;animation:none}.logo-row{margin-bottom:25px;color:var(--fg)}.logo-icon{width:46px;height:46px;background:none;box-shadow:none;color:#238cf0}.logo-icon svg{width:43px;height:43px;filter:drop-shadow(0 3px 8px #147be22c)}.logo-name{font-size:28px;font-weight:650;letter-spacing:-1px}.logo-sub{font-family:var(--ui);font-size:12px;color:var(--fg-m);margin-top:4px}
+.card{padding:34px;border:1px solid #c6def064;border-radius:22px;background:var(--bg-1);backdrop-filter:blur(25px);box-shadow:0 25px 80px #062c5d35}.card-title{font-size:25px;font-weight:650;letter-spacing:-.75px;margin-bottom:8px}.card-hint{font-family:var(--ui);line-height:1.7;margin-bottom:28px;color:var(--fg-m)}.field{margin-bottom:20px}.field-label{text-transform:none;letter-spacing:0;color:var(--fg);font-size:12px;margin-bottom:8px}.field-input{height:47px;background:var(--bg-2);border-radius:10px}.field-input#inp-pass{padding-right:45px}.btn-primary{height:47px;box-shadow:0 5px 16px #117cea24;background:linear-gradient(135deg,#2c98fb,#1774de)}.pw-toggle{width:32px;height:32px;display:grid;place-items:center}.status-bar{color:var(--fg-m);margin-top:24px}.footer{color:var(--fg-m);font-family:var(--ui)}.twofa-digit{min-width:0}.err-msg{line-height:1.5}.login-theme{position:fixed;top:18px;right:20px;z-index:3;border:1px solid #b9dafa80;border-radius:10px;background:var(--bg-1);color:var(--fg);backdrop-filter:blur(15px);padding:9px 13px;font:12px var(--ui);cursor:pointer}button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+@media(max-width:480px){body{padding:65px 16px 24px}.card{padding:25px 22px;border-radius:18px}.logo-name{font-size:25px}.twofa-row{gap:5px}.twofa-digit{font-size:19px}.status-bar{font-size:10px;flex-wrap:wrap;line-height:1.7}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
+<button class="login-theme" id="login-theme" type="button" onclick="toggleTheme()">Zmień motyw</button>
 
 <div class="bg-canvas">
   <div class="bg-grid"></div>
@@ -356,17 +369,17 @@ body {
 
 <div class="card-wrap">
   <div class="logo-row">
-    <div class="logo-icon">N</div>
+    <div class="logo-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M5 25V8a3 3 0 0 1 5-2l12 14V7" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M27 7v18" fill="none" stroke="#73dfff" stroke-width="5" stroke-linecap="round"/></svg></div>
     <div class="logo-text">
-      <div class="logo-name">Nimbus NAS</div>
-      <div class="logo-sub">v3.4.2 · nimbus.lan</div>
+      <div class="logo-name">Nimbus</div>
+      <div class="logo-sub">Twoje dane. Twoja przestrzeń.</div>
     </div>
   </div>
 
   <!-- Step 1: credentials -->
   <div class="card" id="step-creds">
     <div class="card-title">Zaloguj się</div>
-    <div class="card-hint">nimbus.lan · sesja administracyjna</div>
+    <div class="card-hint">Witaj ponownie. Zaloguj się do swojego serwera.</div>
 
     <div id="err-msg" class="err-msg" style="display:none">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -376,19 +389,19 @@ body {
     </div>
 
     <div class="field">
-      <label class="field-label">Użytkownik</label>
+      <label class="field-label" for="inp-user">Użytkownik</label>
       <div class="field-input-wrap">
         <span class="field-icon">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/>
           </svg>
         </span>
-        <input class="field-input" id="inp-user" type="text" placeholder="kuba" autocomplete="username" autofocus/>
+        <input class="field-input" id="inp-user" type="text" placeholder="Nazwa użytkownika" autocomplete="username" autofocus/>
       </div>
     </div>
 
     <div class="field">
-      <label class="field-label">Hasło</label>
+      <label class="field-label" for="inp-pass">Hasło</label>
       <div class="field-input-wrap">
         <span class="field-icon">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -396,7 +409,7 @@ body {
           </svg>
         </span>
         <input class="field-input" id="inp-pass" type="password" placeholder="••••••••" autocomplete="current-password"/>
-        <button class="pw-toggle" id="pw-toggle" onclick="togglePw()" title="Pokaż/ukryj hasło">
+        <button class="pw-toggle" id="pw-toggle" aria-label="Pokaż hasło" onclick="togglePw()" title="Pokaż/ukryj hasło">
           <svg id="eye-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
             <circle cx="12" cy="12" r="3"/>
@@ -409,16 +422,6 @@ body {
       <span id="btn-login-text">Zaloguj się</span>
     </button>
 
-    <div class="divider">lub</div>
-
-    <button class="btn-secondary" onclick="doYubikey()">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-        <rect x="4" y="8" width="16" height="12" rx="2"/>
-        <path d="M8 8V6a4 4 0 018 0v2"/>
-        <circle cx="12" cy="14" r="2" fill="currentColor" stroke="none"/>
-      </svg>
-      Klucz sprzętowy (YubiKey / FIDO2)
-    </button>
   </div>
 
   <!-- Step 2: 2FA -->
@@ -430,7 +433,7 @@ body {
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>
       </svg>
-      Nieprawidłowy kod. Pozostało prób: <span id="tries-left">2</span>
+      <span id="twofa-error-text">Nieprawidłowy kod — spróbuj ponownie.</span>
     </div>
 
     <div class="twofa-row" id="digits-row"></div>
@@ -466,6 +469,7 @@ body {
 </div>
 
 <script>
+function toggleTheme(){const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;try{localStorage.setItem('nimbus_desktop_theme',theme);}catch{}document.getElementById('login-theme').textContent=theme==='dark'?'Jasny motyw':'Ciemny motyw';}
 // ---- state ----
 let pwVisible  = false;
 let tries2FA   = 3;
@@ -489,9 +493,10 @@ async function fetchSystemStatus() {
       hostname + (kernel ? ' · ' + kernel : '') + ' · sesja wygaśnie po 24h';
 
   } catch {
-    document.getElementById('status-text').textContent = 'Serwer online';
+    document.getElementById('status-text').textContent = 'Nie udało się odczytać stanu serwera';
     document.getElementById('status-dot').style.background = 'var(--ok)';
-    document.getElementById('footer-text').textContent = 'Nimbus NAS · sesja wygaśnie po 24h';
+    document.getElementById('status-dot').style.background = 'var(--fg-d)';
+    document.getElementById('footer-text').textContent = 'Nimbus NAS';
   }
 }
 fetchSystemStatus();
@@ -500,6 +505,7 @@ fetchSystemStatus();
 function togglePw() {
   pwVisible = !pwVisible;
   document.getElementById('inp-pass').type = pwVisible ? 'text' : 'password';
+  document.getElementById('pw-toggle').setAttribute('aria-label',pwVisible?'Ukryj hasło':'Pokaż hasło');
 }
 
 function showErr(id, msg) {
@@ -526,6 +532,7 @@ function build2FA() {
     const inp = document.createElement('input');
     inp.type = 'text'; inp.maxLength = 1;
     inp.inputMode = 'numeric'; inp.pattern = '[0-9]';
+    inp.setAttribute('aria-label','Cyfra kodu '+(i+1));
     inp.className = 'twofa-digit'; inp.id = 'digit-' + i;
     inp.addEventListener('input', e => {
       e.target.value = e.target.value.replace(/\D/, '');
@@ -557,6 +564,7 @@ function getCode() {
 
 // ---- login flow — prawdziwe API ----
 async function doLogin() {
+  if(document.getElementById('btn-login').disabled)return;
   const user = document.getElementById('inp-user').value.trim();
   const pass = document.getElementById('inp-pass').value;
   hideErr('err-msg');
@@ -617,6 +625,7 @@ async function doLogin() {
 
 // 2FA — weryfikacja kodu TOTP
 async function do2FA() {
+  if(document.getElementById('btn-2fa').disabled)return;
   const code = getCode();
   if (code.length < 6) return;
   hideErr('err-msg-2fa');
@@ -641,8 +650,8 @@ async function do2FA() {
     } else {
       showErr('err-msg-2fa', 'Nieprawidłowy kod — spróbuj ponownie.');
       // Wyczyść pola kodu
-      document.querySelectorAll('.digit-input').forEach(el => { el.value = ''; });
-      const first = document.querySelector('.digit-input');
+      document.querySelectorAll('.twofa-digit').forEach(el => { el.value = ''; });
+      const first = document.querySelector('.twofa-digit');
       if (first) first.focus();
     }
   } catch(e) {
@@ -678,17 +687,6 @@ function backToLogin() {
   document.getElementById('inp-user').focus();
 }
 
-function doYubikey() {
-  const btn = document.querySelector('.btn-secondary');
-  btn.disabled = true;
-  btn.textContent = 'Dotknij klucza…';
-  setTimeout(() => {
-    btn.disabled = false;
-    btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M8 8V6a4 4 0 018 0v2"/><circle cx="12" cy="14" r="2" fill="currentColor" stroke="none"/></svg> Klucz sprzętowy (YubiKey / FIDO2)`;
-    showErr('err-msg', 'Klucz FIDO2 nie wykryty. Upewnij się, że jest podłączony.');
-  }, 2500);
-}
-
 // ---- sprawdź sesję przy ładowaniu ----
 // Jeśli użytkownik ma ważne ciasteczko — od razu do panelu
 (async () => {
@@ -702,7 +700,7 @@ function doYubikey() {
 
 // ---- keyboard ----
 document.addEventListener('keydown', e => {
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') {
     if (document.getElementById('step-creds').style.display !== 'none') doLogin();
     else if (document.getElementById('step-2fa') && document.getElementById('step-2fa').style.display !== 'none') do2FA();
   }
