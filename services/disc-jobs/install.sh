@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# Keep this installer POSIX-shell compatible as some upgrade paths invoke it via /bin/sh.
+set -eu
 [ "$(id -u)" = 0 ] || { echo 'Uruchom jako root' >&2; exit 1; }
-DISC_SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DISC_SOURCE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 command -v python3 >/dev/null || { echo 'Zainstaluj python3 przed uruchomieniem instalatora' >&2; exit 1; }
 # Refuse to kill an active mkfs during an ordinary upgrade.
 if systemctl is-active --quiet nimbus-disc-jobs; then
