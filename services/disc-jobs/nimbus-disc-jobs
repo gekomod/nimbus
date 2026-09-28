@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler
 
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin:/opt/smartstorageadmin/ssacli/bin", "LC_ALL": "C"}
 FILESYSTEMS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "fat32", "vfat", "exfat", "ntfs"}
-OPERATIONS = {"format", "partition.create", "partition.delete", "mount", "unmount", "fstab.toggle", "fstab.save", "zfs.create", "zfs.scrub", "zfs.export", "zfs.snapshot", "zfs.snapshot.delete", "zfs.rollback", "zfs.clone", "rescan", "smart.test", "raid.create", "lvm.scan", "raid.scan"}
+OPERATIONS = {"format", "partition.create", "partition.delete", "mount", "unmount", "fstab.toggle", "fstab.save", "zfs.create", "zfs.scrub", "zfs.export", "zfs.clear", "zfs.snapshot", "zfs.snapshot.delete", "zfs.rollback", "zfs.clone", "rescan", "smart.test", "raid.create", "lvm.scan", "raid.scan"}
 PROTECTED = {"/", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/home", "/tmp", "/opt"}
 
 
@@ -430,6 +430,21 @@ class Engine:
             if r.get("dedup"):
                 argv += ["-O", "dedup=on"]
             return {"ok": True, "status": "ok", "output": run(argv + [pool] + ([] if raid == "stripe" else [raid]) + paths, 180)}
+        if op == "zfs.clear":
+            pool = name(r["name"])
+            if "/" in pool:
+                raise ValueError("Wymagana nazwa puli")
+            status = run(["zpool", "status", "-P", pool], 30)
+            suspended = "state: SUSPENDED" in status.upper()
+            if not suspended:
+                for line in status.splitlines():
+                    fields = line.split()
+                    if len(fields) >= 2 and fields[1].upper() == "SUSPENDED" and fields[0].startswith("/dev/"):
+                        suspended = True
+                        break
+            if not suspended:
+                raise ValueError("Pula nie ma zawieszonego vdevu — zpool clear nie został wykonany")
+            return {"ok": True, "status": "cleared", "pool": pool, "output": run(["zpool", "clear", pool], 180)}
         if op in {"zfs.scrub", "zfs.export"}:
             pool = name(r["name"])
             if "/" in pool:
