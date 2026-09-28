@@ -202,7 +202,7 @@ type mailLogEvent struct {
 	Msg  string
 }
 
-var mailQueueIDRe = regexp.MustCompile(`\\b([A-Za-z0-9]{5,20}):`)
+var mailQueueIDRe = regexp.MustCompile(`\b([A-Za-z0-9]{5,20}):`)
 
 func mailQueueID(msg string) string {
 	if m := mailQueueIDRe.FindStringSubmatch(msg); len(m) == 2 {
@@ -362,7 +362,7 @@ func parseMailStats() MailStats {
 				stats.Received++
 				stats.Hourly[idx].In++
 			}
-		case (strings.Contains(lower, "postfix/smtp") || strings.Contains(lower, "postfix/lmtp")) &&
+		case (strings.Contains(lower, "postfix/smtp[") || strings.Contains(lower, "postfix/lmtp[")) &&
 			strings.Contains(lower, "status=sent"):
 			if !sentIDs[id] {
 				sentIDs[id] = true
