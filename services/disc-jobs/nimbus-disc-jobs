@@ -321,14 +321,14 @@ class Engine:
         current_dev = ""
         for line in lds.splitlines():
             line = line.strip()
-            if re.match(r"^Logical Drive\\s*:", line, re.I):
+            if re.match(r"^Logical Drive\s*:", line, re.I):
                 current_dev = ""
-            m = re.match(r"^Disk Name:\\s*(/dev/\\S+)", line, re.I)
+            m = re.match(r"^Disk Name:\s*(/dev/\S+)", line, re.I)
             if m and os.path.basename(m.group(1)) == dev:
                 current_dev = dev
                 continue
             if current_dev:
-                m = re.search(r"physicaldrive\\s+([0-9A-Za-z]+:[0-9A-Za-z]+:[0-9]+)\\b", line, re.I)
+                m = re.search(r"physicaldrive\s+([0-9A-Za-z]+:[0-9A-Za-z]+:[0-9]+)\b", line, re.I)
                 if m:
                     return m.group(1)
         raise ValueError("Nie znaleziono fizycznej zatoki HP dla /dev/" + dev)
