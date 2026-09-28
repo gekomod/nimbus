@@ -15,6 +15,23 @@ import (
 	"time"
 )
 
+type zfsPoolDiskState struct { Health string; Suspended bool; SuspendedDevices map[string]bool }
+
+func getZFSPoolDiskStates() map[string]zfsPoolDiskState {
+	result:=make(map[string]zfsPoolDiskState)
+	pools,err:=discReadCommand("zpool","list","-H","-o","name"); if err!=nil{return result}
+	for _,raw:=range strings.Split(strings.TrimSpace(pools),"\n") {
+		pool:=strings.TrimSpace(raw); if pool==""{continue}; st:=zfsPoolDiskState{Health:"UNKNOWN",SuspendedDevices:map[string]bool{}}
+		out,_:=discReadCommand("zpool","status","-P",pool)
+		for _,rawLine:=range strings.Split(out,"\n") { line:=strings.TrimSpace(rawLine); if line==""{continue}; f:=strings.Fields(line)
+			if len(f)==2&&strings.EqualFold(f[0],"state:"){st.Health=strings.ToUpper(f[1]);st.Suspended=st.Health=="SUSPENDED";continue}
+			if len(f)>=2&&strings.EqualFold(f[1],"SUSPENDED")&&strings.HasPrefix(f[0],"/dev/"){st.Suspended=true;if d:=resolveBlockDiskName(f[0]);d!=""{st.SuspendedDevices[d]=true}}
+		}
+		result[pool]=st
+	}
+	return result
+}
+
 func (s *Server) handleStorageDevices(w http.ResponseWriter, r *http.Request) {
 	out, listErr := storageReadCommand("lsblk", "-J", "-o", "NAME,SIZE,TYPE,MOUNTPOINT,FSTYPE,MODEL,SERIAL,VENDOR,TRAN,ROTA,RM,RO")
 	if listErr != nil { jsonErr(w, "lsblk: "+out+listErr.Error(), 503); return }
@@ -39,6 +56,7 @@ func (s *Server) handleStorageDevices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	poolMap := getZFSPoolDiskMapping()
+	poolStates := getZFSPoolDiskStates()
 	zfsPoolMountpoints := getZFSPoolMountpoints()
 	ioStats := parseDiskIOStats()
 
@@ -97,8 +115,20 @@ func (s *Server) handleStorageDevices(w http.ResponseWriter, r *http.Request) {
 		// ZFS pool mapping
 		if poolName, exists := poolMap[name]; exists {
 			device["pool"] = poolName
+			if st, ok := poolStates[poolName]; ok {
+				device["pool_health"] = st.Health
+				device["pool_suspended"] = st.Suspended
+				device["pool_suspended_disk"] = st.SuspendedDevices[name]
+			} else {
+				device["pool_health"] = "UNKNOWN"
+				device["pool_suspended"] = false
+				device["pool_suspended_disk"] = false
+			}
 		} else {
 			device["pool"] = nil
+			device["pool_health"] = ""
+			device["pool_suspended"] = false
+			device["pool_suspended_disk"] = false
 		}
 
 		// Ma zamontowane partycje (dysk systemowy, dane itp.) — front użyje tego do klasyfikacji

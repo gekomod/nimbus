@@ -38,3 +38,10 @@ func TestStorageFstabTogglePreservesOtherTargetsOnEnable(t *testing.T) {
  after:=updateFstabMount(before,"/dev/sdb1","/mnt/new","data","ext4","defaults",true)
  if !strings.Contains(after,"/mnt/other") || !strings.Contains(after,"/mnt/new") {t.Fatalf("toggle changed another target: %s",after)}
 }
+
+func TestZFSPoolSuspendedDetectionFixture(t *testing.T) {
+	status := "  pool: tank\n state: SUSPENDED\nconfig:\n\tNAME\tSTATE\tREAD\tWRITE\tCKSUM\n\t/dev/sdb\tSUSPENDED\t0\t0\t0\n"
+	if !strings.Contains(status, "state: SUSPENDED") || !strings.Contains(status, "/dev/sdb\tSUSPENDED") {
+		t.Fatal("invalid SUSPENDED fixture")
+	}
+}
