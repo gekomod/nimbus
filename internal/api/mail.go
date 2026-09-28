@@ -257,6 +257,15 @@ func parseSyslogTime(line string, now time.Time) (time.Time, bool) {
 	return t, true
 }
 
+type mailReadCloser struct {
+	io.Reader
+	closeFn func() error
+}
+
+func (r mailReadCloser) Close() error {
+	return r.closeFn()
+}
+
 func parseMailFile(path string, now, cutoff time.Time) []mailLogEvent {
 	var r io.ReadCloser
 	if strings.HasSuffix(path, ".gz") {
@@ -269,10 +278,17 @@ func parseMailFile(path string, now, cutoff time.Time) []mailLogEvent {
 			f.Close()
 			return nil
 		}
-		r = struct {
-			io.Reader
-			io.Closer
-		}{Reader: zr, Closer: func() error { _ = zr.Close(); return f.Close() }}
+		r = mailReadCloser{
+			Reader: zr,
+			closeFn: func() error {
+				zrErr := zr.Close()
+				fileErr := f.Close()
+				if zrErr != nil {
+					return zrErr
+				}
+				return fileErr
+			},
+		}
 	} else {
 		f, err := os.Open(path)
 		if err != nil {
