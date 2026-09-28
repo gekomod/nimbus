@@ -59,6 +59,7 @@ func (s *Server) handleStorageDevices(w http.ResponseWriter, r *http.Request) {
 	poolStates := getZFSPoolDiskStates()
 	zfsPoolMountpoints := getZFSPoolMountpoints()
 	ioStats := parseDiskIOStats()
+	hpDiskMap := getCachedSSACLIDiskMap()
 
 	var result []map[string]interface{}
 	for _, dev := range lsblkData.Blockdevices {
@@ -82,6 +83,14 @@ func (s *Server) handleStorageDevices(w http.ResponseWriter, r *http.Request) {
 			"rota":   getBool(dev, "rota"),
 			"rm":     getBool(dev, "rm"),
 			"ro":     getBool(dev, "ro"),
+		}
+		// HP Smart Array: expose the physical controller address separately from
+		// the Linux device name (e.g. /dev/sde -> 1I:1:21). The controller address
+		// is the only valid target for ssacli physical-drive diagnostics.
+		if pd, ok := hpDiskMap["/dev/"+name]; ok {
+			if id, ok := pd["id"].(string); ok && strings.HasPrefix(id, "1I:") {
+				device["controller_bay"] = id
+			}
 		}
 		// Dysk może mieć system plików na całym urządzeniu albo na partycji.
 		// Zwróć frontendowi dokładne urządzenie do montowania zamiast zgadywać "sdX1".
