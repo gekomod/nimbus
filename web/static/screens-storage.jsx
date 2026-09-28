@@ -79,6 +79,8 @@ const Storage = () => {
   const [unmountTarget, setUnmountTarget] = React.useState(null);
 
   const [showCreatePool,setShowCreatePool]=React.useState(false);
+  const [ssacliDisk,setSsacliDisk]=React.useState(null);
+  React.useEffect(()=>{const h=e=>setSsacliDisk(e.detail);window.addEventListener('nimbus-ssacli-open',h);return()=>window.removeEventListener('nimbus-ssacli-open',h)},[]);
 
   // Ładuj dane przy mount i co 10s
   const [devices, setDevices] = React.useState([]);
@@ -187,7 +189,8 @@ const Storage = () => {
       {mountTarget   && <MountModal    disk={mountTarget}    onClose={()=>setMountTarget(null)}/>}
       {showFstab     && <FstabModal                          onClose={()=>setShowFstab(false)}/>}
       {showAddMount  && <AddMountModal                       onClose={()=>setShowAddMount(false)}/>}
-      {unmountTarget && <UnmountConfirm mount={unmountTarget} onClose={()=>setUnmountTarget(null)}/>}
+      {unmountTarget && <UnmountConfirm mount={unmountTarget} onClose={()=>setUnmountTarget(null)}/>} 
+      {ssacliDisk && <SsacliDialog disk={ssacliDisk} onClose={()=>setSsacliDisk(null)}/>} 
     </div>
   );
 };
@@ -471,7 +474,7 @@ const SsacliDialog = ({disk,onClose}) => {
     if(!confirm('Wykonać nieinwazyjne przywrócenie Logical Drive dla '+(data?.bay||disk.bay)+'? Zostaną użyte wyłącznie ssacli modify reenable oraz udevadm trigger. Dane nie będą formatowane ani usuwane.')) return;
     setBusy(true);setError('');
     try{
-      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.reenable',bay:disk.controller_bay||disk.bay})});
+      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.reenable',bay:disk.bay})});
       const x=await r.json();
       if(!r.ok) throw new Error(x.error||'Nie udało się przywrócić Logical Drive');
       setData(x.result||x);
