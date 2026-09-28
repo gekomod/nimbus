@@ -4,6 +4,8 @@ package api
 
 import (
 	"bufio"
+	"compress/gzip"
+	"io"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -50,6 +52,7 @@ type MailStats struct {
 	Virus        int     `json:"virus"`
 	Bounce       int     `json:"bounce"`
 	Deferred     int     `json:"deferred"`
+	Hourly       []MailHourly `json:"hourly"`
 	DeliveryRate float64 `json:"delivery_rate"`
 }
 
@@ -187,79 +190,214 @@ func parseMailQueue() []MailQueueItem {
 	return items
 }
 
-func parseMailStats() MailStats {
-	stats := MailStats{}
-	if isInstalled("pflogsumm") {
-		out, err := runCmd("pflogsumm", "--no-bounce-detail", "--no-deferral-detail",
-			"--no-reject-detail", "--no-smtpd-warnings", "-d", "today", "/var/log/mail.log")
-		if err == nil {
-			for _, line := range strings.Split(out, "\n") {
-				line = strings.TrimSpace(line)
-				fields := strings.Fields(line)
-				if len(fields) < 2 {
-					continue
-				}
-				n, _ := strconv.Atoi(strings.ReplaceAll(fields[0], ",", ""))
-				switch {
-				case strings.Contains(line, "received"):
-					stats.Received = n
-				case strings.Contains(line, "delivered"):
-					stats.Sent = n
-				case strings.Contains(line, "rejected"):
-					stats.Rejected = n
-				case strings.Contains(line, "bounced"):
-					stats.Bounce = n
-				case strings.Contains(line, "deferred"):
-					stats.Deferred = n
-				}
-			}
-			if stats.Sent > 0 {
-				total := stats.Sent + stats.Bounce + stats.Deferred
-				if total > 0 {
-					stats.DeliveryRate = float64(int(float64(stats.Sent)/float64(total)*1000)) / 10
-				}
-			}
-			return stats
+type MailHourly struct {
+	Hr   int `json:"hr"`
+	In   int `json:"in"`
+	Out  int `json:"out"`
+	Spam int `json:"spam"`
+}
+
+type mailLogEvent struct {
+	Time time.Time
+	Msg  string
+}
+
+var mailQueueIDRe = regexp.MustCompile(`\b([A-Za-z0-9]{5,20}):`)
+
+func mailQueueID(msg string) string {
+	if m := mailQueueIDRe.FindStringSubmatch(msg); len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+func parseMailJournal() []mailLogEvent {
+	out, err := runCmd("journalctl", "--since=-24h", "--no-pager", "-o", "json", "--facility=mail")
+	if err != nil || strings.TrimSpace(out) == "" {
+		return nil
+	}
+
+	var events []mailLogEvent
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
 		}
-	}
-	logFiles := []string{"/var/log/mail.log", "/var/log/maillog"}
-	var logFile string
-	for _, f := range logFiles {
-		if _, err := os.Stat(f); err == nil {
-			logFile = f
-			break
+		var entry struct {
+			Realtime string `json:"__REALTIME_TIMESTAMP"`
+			Message  string `json:"MESSAGE"`
 		}
+		if json.Unmarshal([]byte(line), &entry) != nil || entry.Message == "" {
+			continue
+		}
+		us, err := strconv.ParseInt(entry.Realtime, 10, 64)
+		if err != nil || us <= 0 {
+			continue
+		}
+		events = append(events, mailLogEvent{Time: time.UnixMicro(us), Msg: entry.Message})
 	}
-	if logFile == "" {
-		return stats
+	return events
+}
+
+func parseSyslogTime(line string, now time.Time) (time.Time, bool) {
+	if len(line) < 15 {
+		return time.Time{}, false
 	}
-	f, err := os.Open(logFile)
+	t, err := time.ParseInLocation("Jan  2 15:04:05", line[:15], now.Location())
 	if err != nil {
-		return stats
+		t, err = time.ParseInLocation("Jan _2 15:04:05", line[:15], now.Location())
+		if err != nil {
+			return time.Time{}, false
+		}
 	}
-	defer f.Close()
-	buf := make([]byte, 1024*1024)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(buf, len(buf))
+	t = time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, now.Location())
+	if t.After(now.Add(2 * time.Hour)) {
+		t = t.AddDate(-1, 0, 0)
+	}
+	return t, true
+}
+
+func parseMailFile(path string, now, cutoff time.Time) []mailLogEvent {
+	var r io.ReadCloser
+	if strings.HasSuffix(path, ".gz") {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		zr, err := gzip.NewReader(f)
+		if err != nil {
+			f.Close()
+			return nil
+		}
+		r = struct {
+			io.Reader
+			io.Closer
+		}{Reader: zr, Closer: func() error { _ = zr.Close(); return f.Close() }}
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		r = f
+	}
+	defer r.Close()
+
+	var events []mailLogEvent
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
+		ts, ok := parseSyslogTime(line, now)
+		if !ok || ts.Before(cutoff) || ts.After(now.Add(2*time.Second)) {
+			continue
+		}
+		events = append(events, mailLogEvent{Time: ts, Msg: line})
+	}
+	return events
+}
+
+func loadMailLogEvents() []mailLogEvent {
+	now := time.Now()
+	cutoff := now.Add(-24 * time.Hour)
+
+	if events := parseMailJournal(); len(events) > 0 {
+		filtered := events[:0]
+		for _, e := range events {
+			if !e.Time.Before(cutoff) && !e.Time.After(now.Add(2*time.Second)) {
+				filtered = append(filtered, e)
+			}
+		}
+		return filtered
+	}
+
+	var events []mailLogEvent
+	for _, path := range []string{
+		"/var/log/mail.log",
+		"/var/log/mail.log.1",
+		"/var/log/mail.log.2.gz",
+		"/var/log/mail.log.1.gz",
+		"/var/log/maillog",
+		"/var/log/maillog.1",
+		"/var/log/maillog.2.gz",
+		"/var/log/maillog.1.gz",
+	} {
+		events = append(events, parseMailFile(path, now, cutoff)...)
+	}
+	return events
+}
+
+func parseMailStats() MailStats {
+	stats := MailStats{}
+	now := time.Now()
+	base := now.Truncate(time.Hour).Add(-23 * time.Hour)
+	stats.Hourly = make([]MailHourly, 24)
+	for i := range stats.Hourly {
+		stats.Hourly[i].Hr = base.Add(time.Duration(i) * time.Hour).Hour()
+	}
+
+	events := loadMailLogEvents()
+	receivedIDs := map[string]bool{}
+	sentIDs := map[string]bool{}
+	bounceIDs := map[string]bool{}
+	deferredIDs := map[string]bool{}
+
+	for _, e := range events {
+		msg := e.Msg
+		lower := strings.ToLower(msg)
+		id := mailQueueID(msg)
+		if id == "" {
+			id = fmt.Sprintf("%d:%s", e.Time.UnixNano(), msg)
+		}
+		idx := int(e.Time.Truncate(time.Hour).Sub(base) / time.Hour)
+		if idx < 0 || idx >= len(stats.Hourly) {
+			continue
+		}
+
 		switch {
-		case strings.Contains(line, "postfix/smtp") && strings.Contains(line, "status=sent"):
-			stats.Sent++
-		case strings.Contains(line, "postfix/qmgr") && strings.Contains(line, "from="):
-			stats.Received++
-		case strings.Contains(line, "status=bounced"):
-			stats.Bounce++
-		case strings.Contains(line, "status=deferred"):
-			stats.Deferred++
-		case strings.Contains(line, "NOQUEUE: reject"):
+		case strings.Contains(lower, "postfix/smtpd") &&
+			strings.Contains(lower, "from=<") &&
+			!strings.Contains(lower, "noqueue: reject"):
+			if !receivedIDs[id] {
+				receivedIDs[id] = true
+				stats.Received++
+				stats.Hourly[idx].In++
+			}
+		case (strings.Contains(lower, "postfix/smtp[") || strings.Contains(lower, "postfix/lmtp[")) &&
+			strings.Contains(lower, "status=sent"):
+			if !sentIDs[id] {
+				sentIDs[id] = true
+				stats.Sent++
+				stats.Hourly[idx].Out++
+			}
+		case strings.Contains(lower, "status=bounced"):
+			if !bounceIDs[id] {
+				bounceIDs[id] = true
+				stats.Bounce++
+			}
+		case strings.Contains(lower, "status=deferred"):
+			if !deferredIDs[id] {
+				deferredIDs[id] = true
+				stats.Deferred++
+			}
+		}
+
+		if strings.Contains(lower, "noqueue: reject") {
 			stats.Rejected++
-		case strings.Contains(line, "spam") || strings.Contains(line, "SPAM"):
+		}
+		if strings.Contains(lower, "identified spam") ||
+			strings.Contains(lower, "x-spam-status: yes") ||
+			strings.Contains(lower, "is spam") {
 			stats.Spam++
-		case strings.Contains(line, "VIRUS") || strings.Contains(line, "virus"):
+			stats.Hourly[idx].Spam++
+		}
+		if strings.Contains(lower, " virus ") ||
+			strings.Contains(lower, "virus found") ||
+			strings.Contains(lower, "infected") ||
+			(strings.Contains(lower, "clamd") && strings.Contains(lower, "found")) {
 			stats.Virus++
 		}
 	}
+
 	stats.Clean = stats.Received - stats.Spam - stats.Virus
 	if stats.Clean < 0 {
 		stats.Clean = 0

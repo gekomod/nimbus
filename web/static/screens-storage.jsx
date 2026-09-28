@@ -468,10 +468,10 @@ const SsacliDialog = ({disk,onClose}) => {
   },[disk.bay]);
   React.useEffect(()=>{load()},[load]);
   const repair=async()=>{
-    if(!confirm('Wykonać nieinwazyjne przywrócenie Logical Drive dla '+disk.bay+'? Zostaną użyte wyłącznie ssacli modify reenable oraz udevadm trigger. Dane nie będą formatowane ani usuwane.')) return;
+    if(!confirm('Wykonać nieinwazyjne przywrócenie Logical Drive dla '+(data?.bay||disk.bay)+'? Zostaną użyte wyłącznie ssacli modify reenable oraz udevadm trigger. Dane nie będą formatowane ani usuwane.')) return;
     setBusy(true);setError('');
     try{
-      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.reenable',bay:disk.bay})});
+      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.reenable',bay:disk.controller_bay||disk.bay})});
       const x=await r.json();
       if(!r.ok) throw new Error(x.error||'Nie udało się przywrócić Logical Drive');
       setData(x.result||x);
@@ -481,7 +481,7 @@ const SsacliDialog = ({disk,onClose}) => {
   return <div role="dialog" aria-modal="true" aria-labelledby="ssacli-dialog-title" style={{position:'fixed',inset:0,zIndex:1000,background:'color-mix(in oklch,var(--bg) 70%,transparent)',display:'grid',placeItems:'center',padding:24}}>
     <div className="card" style={{width:'min(1000px,96vw)',maxHeight:'90vh',overflow:'auto'}}>
       <div className="card-head">
-        <div><div className="card-title" id="ssacli-dialog-title">Diagnostyka kontrolera HP — {disk.bay}</div><div className="card-sub">Odczyt bez zmian na dysku. Wykonano: ssacli ctrl slot=2 pd {disk.bay} show detail oraz ssacli ctrl slot=2 ld all show detail.</div></div>
+        <div><div className="card-title" id="ssacli-dialog-title">Diagnostyka kontrolera HP — {data?.bay||disk.bay}</div><div className="card-sub">Odczyt bez zmian na dysku. Wykonano: ssacli ctrl slot=2 pd {disk.bay} show detail oraz ssacli ctrl slot=2 ld all show detail.</div></div>
         <button className="btn sm" onClick={onClose}>Zamknij</button>
       </div>
       {error&&<div className="storage-alert" role="alert">{error}</div>}
@@ -491,7 +491,7 @@ const SsacliDialog = ({disk,onClose}) => {
             <span className="badge info">Logical Drive: {(data.logical_drives||[]).join(', ')||'nie wykryto'}</span>
             <span className="badge">Tryb: tylko odczyt</span>
           </div>
-          <div className="card" style={{marginBottom:12}}><div className="card-head"><div><div className="card-title">Physical Drive {disk.bay}</div><div className="card-sub">Pełny wynik ssacli</div></div></div><pre style={{whiteSpace:'pre-wrap',fontSize:12,overflow:'auto',maxHeight:300,padding:16}}>{data.physical||'brak danych'}</pre></div>
+          <div className="card" style={{marginBottom:12}}><div className="card-head"><div><div className="card-title">Physical Drive {disk.controller_bay||disk.bay}</div><div className="card-sub">Pełny wynik ssacli</div></div></div><pre style={{whiteSpace:'pre-wrap',fontSize:12,overflow:'auto',maxHeight:300,padding:16}}>{data.physical||'brak danych'}</pre></div>
           <div className="card"><div className="card-head"><div><div className="card-title">Logical Drives</div><div className="card-sub">Pełny wynik ssacli ctrl slot=2 ld all show detail</div></div></div><pre style={{whiteSpace:'pre-wrap',fontSize:12,overflow:'auto',maxHeight:380,padding:16}}>{data.logical_detail||'brak danych'}</pre></div>
         </div>}
         <div className="card-foot" style={{display:'flex',justifyContent:'space-between',gap:8,padding:16,borderTop:'1px solid var(--line)'}}>
