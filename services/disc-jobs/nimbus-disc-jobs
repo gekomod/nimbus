@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler
 
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin:/opt/smartstorageadmin/ssacli/bin", "LC_ALL": "C"}
 FILESYSTEMS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "fat32", "vfat", "exfat", "ntfs"}
-OPERATIONS = {"format", "partition.create", "partition.delete", "mount", "unmount", "fstab.toggle", "fstab.save", "zfs.create", "zfs.scrub", "zfs.export", "zfs.clear", "zfs.snapshot", "zfs.snapshot.delete", "zfs.rollback", "zfs.clone", "rescan", "smart.test", "raid.create", "lvm.scan", "raid.scan"}
+OPERATIONS = {"format", "partition.create", "partition.delete", "mount", "unmount", "fstab.toggle", "fstab.save", "zfs.create", "zfs.scrub", "zfs.export", "zfs.clear", "zfs.snapshot", "zfs.snapshot.delete", "zfs.rollback", "zfs.clone", "rescan", "smart.test", "raid.create", "lvm.scan", "raid.scan", "ssacli.inspect", "ssacli.reenable"}
 PROTECTED = {"/", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/home", "/tmp", "/opt"}
 
 
@@ -306,8 +306,54 @@ class Engine:
         self.save_fstab(updated, content)
         return {"status": "ok", "in_fstab": enabled}
 
+    def ssacli_inspect(self, bay):
+        if not isinstance(bay, str) or not re.fullmatch(r"1I:1:[0-9]{1,3}", bay):
+            raise ValueError("Nieprawidłowy adres zatoki; oczekiwano np. 1I:1:21")
+        pd = run(["ssacli", "ctrl", "slot=2", "pd", bay, "show", "detail"], 30)
+        lds = run(["ssacli", "ctrl", "slot=2", "ld", "all", "show", "detail"], 30)
+        logical = []
+        current = None
+        for line in lds.splitlines():
+            m = re.search(r"\blogicaldrive\s+(\d+)\b", line, re.I)
+            if m:
+                current = m.group(1)
+            if current and re.search(r"physicaldrive\s+" + re.escape(bay) + r"\b", line, re.I):
+                if current not in logical:
+                    logical.append(current)
+        return {"bay": bay, "physical": pd, "logical_drives": logical, "logical_detail": lds}
+
+    def ssacli_reenable(self, bay):
+        inspection = self.ssacli_inspect(bay)
+        logical = inspection["logical_drives"]
+        if not logical:
+            raise ValueError("Nie znaleziono Logical Drive powiązanego z tym dyskiem — niczego nie zmieniono")
+        results = []
+        for ld in logical:
+            results.append({
+                "logical_drive": ld,
+                "output": run(["ssacli", "ctrl", "slot=2", "ld", ld, "modify", "reenable"], 60)
+            })
+        # This only asks udev to rediscover devices. It does not partition, format,
+        # remove, initialize, or overwrite data.
+        udev = run(["udevadm", "trigger"], 60)
+        after = self.ssacli_inspect(bay)
+        return {
+            "status": "reenabled",
+            "bay": bay,
+            "logical_drives": logical,
+            "reenable": results,
+            "udevadm": udev,
+            "after": after,
+        }
+
     def execute(self, r, paths):
         op = r["operation"]
+        if op == "ssacli.inspect":
+            return self.ssacli_inspect(r.get("bay"))
+
+        if op == "ssacli.reenable":
+            return self.ssacli_reenable(r.get("bay"))
+
         if op == "smart.test":
             kind, mode = r.get("type"), r.get("mode", "")
             if kind not in {"short", "long"} or (mode and not re.fullmatch(r"(?:sat|scsi|nvme|cciss,[0-9]{1,3})", mode)):
