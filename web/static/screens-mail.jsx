@@ -279,7 +279,7 @@ const MailServer = () => {
               {data?.hourly
                 ? <MailVolumeChart hourly={data.hourly}/>
                 : <div style={{height:180,display:'grid',placeItems:'center',color:'var(--fg-dim)',fontSize:'var(--fs-sm)'}}>
-                    Dane godzinowe niedostępne (wymaga pflogsumm)
+                    Brak danych godzinowych z logów pocztowych
                   </div>
               }
             </div>
