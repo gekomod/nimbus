@@ -453,6 +453,56 @@ const PART_LABELS = { zfs:'ZFS', ext4:'EXT4', xfs:'XFS', btrfs:'Btrfs', ntfs:'NT
 
 const DiskGparted = ({disk,onClose}) => <window.StorageDiskDetail disk={disk} onBack={onClose}/>;
 
+const SsacliDialog = ({disk,onClose}) => {
+  const [busy,setBusy]=React.useState(true);
+  const [data,setData]=React.useState(null);
+  const [error,setError]=React.useState('');
+  const load=React.useCallback(async()=>{
+    setBusy(true);setError('');
+    try{
+      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.inspect',bay:disk.bay})});
+      const x=await r.json();
+      if(!r.ok) throw new Error(x.error||'Nie udało się odczytać stanu kontrolera');
+      setData(x.result||x);
+    }catch(e){setError(e.message)}finally{setBusy(false)}
+  },[disk.bay]);
+  React.useEffect(()=>{load()},[load]);
+  const repair=async()=>{
+    if(!confirm('Wykonać nieinwazyjne przywrócenie Logical Drive dla '+disk.bay+'? Zostaną użyte wyłącznie ssacli modify reenable oraz udevadm trigger. Dane nie będą formatowane ani usuwane.')) return;
+    setBusy(true);setError('');
+    try{
+      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.reenable',bay:disk.bay})});
+      const x=await r.json();
+      if(!r.ok) throw new Error(x.error||'Nie udało się przywrócić Logical Drive');
+      setData(x.result||x);
+      window.dispatchEvent(new Event('nimbus-storage-changed'));
+    }catch(e){setError(e.message)}finally{setBusy(false)}
+  };
+  return <div role="dialog" aria-modal="true" aria-labelledby="ssacli-dialog-title" style={{position:'fixed',inset:0,zIndex:1000,background:'color-mix(in oklch,var(--bg) 70%,transparent)',display:'grid',placeItems:'center',padding:24}}>
+    <div className="card" style={{width:'min(1000px,96vw)',maxHeight:'90vh',overflow:'auto'}}>
+      <div className="card-head">
+        <div><div className="card-title" id="ssacli-dialog-title">Diagnostyka kontrolera HP — {disk.bay}</div><div className="card-sub">Odczyt bez zmian na dysku. Wykonano: ssacli ctrl slot=2 pd {disk.bay} show detail oraz ssacli ctrl slot=2 ld all show detail.</div></div>
+        <button className="btn sm" onClick={onClose}>Zamknij</button>
+      </div>
+      {error&&<div className="storage-alert" role="alert">{error}</div>}
+      {busy&&!data?<div style={{padding:24}}>Odczytywanie stanu kontrolera…</div>:<>
+        {data&&<div style={{padding:'0 16px 16px'}}>
+          <div className="row gap-sm" style={{marginBottom:12}}>
+            <span className="badge info">Logical Drive: {(data.logical_drives||[]).join(', ')||'nie wykryto'}</span>
+            <span className="badge">Tryb: tylko odczyt</span>
+          </div>
+          <div className="card" style={{marginBottom:12}}><div className="card-head"><div><div className="card-title">Physical Drive {disk.bay}</div><div className="card-sub">Pełny wynik ssacli</div></div></div><pre style={{whiteSpace:'pre-wrap',fontSize:12,overflow:'auto',maxHeight:300,padding:16}}>{data.physical||'brak danych'}</pre></div>
+          <div className="card"><div className="card-head"><div><div className="card-title">Logical Drives</div><div className="card-sub">Pełny wynik ssacli ctrl slot=2 ld all show detail</div></div></div><pre style={{whiteSpace:'pre-wrap',fontSize:12,overflow:'auto',maxHeight:380,padding:16}}>{data.logical_detail||'brak danych'}</pre></div>
+        </div>}
+        <div className="card-foot" style={{display:'flex',justifyContent:'space-between',gap:8,padding:16,borderTop:'1px solid var(--line)'}}>
+          <button className="btn sm" disabled={busy} onClick={load}>Odśwież</button>
+          <button className="btn sm primary" disabled={busy||!data||(data.logical_drives||[]).length===0} onClick={repair}>Przywróć dostępność dysku</button>
+        </div>
+      </>}
+    </div>
+  </div>
+};
+
 // ── Disks list ────────────────────────────────────────────────────────────────
 const useStorageRescan=()=>{
   const [scanError,setScanError]=React.useState(''),[scanning,setScanning]=React.useState(false);
@@ -460,6 +510,8 @@ const useStorageRescan=()=>{
   return {scanError,scanning,rescan};
 };
 const DisksList = ({ onSelect, selected }) => {
+  const [ssacliDisk,setSsacliDisk]=React.useState(null);
+  React.useEffect(()=>{const h=e=>setSsacliDisk(e.detail);window.addEventListener('nimbus-ssacli-open',h);return()=>window.removeEventListener('nimbus-ssacli-open',h)},[]);
   const {scanError,scanning,rescan}=useStorageRescan();
   const DISKS = useStore('DISKS') || [];
   const [filter, setFilter] = React.useState('');
@@ -522,7 +574,7 @@ const DisksList = ({ onSelect, selected }) => {
                     }}>zpool clear</button> : <span className="dim">—</span>}
                   </td>
                   <td style={{width:90}}><div className="bar"><i style={{width:Math.min(100,d.io||0)+'%'}}/></div></td>
-                  <td><Icon name="chevron" size={15}/></td>
+                  <td><button className="btn ghost sm" onClick={e=>{e.stopPropagation();window.dispatchEvent(new CustomEvent("nimbus-ssacli-open",{detail:d}))}}>Sprawdź</button></td>
                 </tr>
               ))}
             </tbody>
@@ -530,6 +582,7 @@ const DisksList = ({ onSelect, selected }) => {
         </div>
       </div>
       </>{selDisk && <DiskGparted disk={selDisk} onClose={()=>onSelect(null)}/>}
+      {ssacliDisk&&<SsacliDialog disk={ssacliDisk} onClose={()=>setSsacliDisk(null)}/>} 
     </div>
   );
 };
