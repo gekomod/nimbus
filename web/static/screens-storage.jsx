@@ -112,7 +112,6 @@ const Storage = () => {
           temp:   d.temp   || 0,
           hours:  d.hours  || 0,
           smart:  d.smart  || 'unknown',
-          controller_bay: d.controller_bay || '',
           io:     d.io     || 0,
           read:   d.read_mbps  || 0,
           write:  d.write_mbps || 0,
@@ -461,15 +460,15 @@ const SsacliDialog = ({disk,onClose}) => {
   const load=React.useCallback(async()=>{
     setBusy(true);setError('');
     try{
-      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.inspect',bay:disk.controller_bay||disk.bay})});
+      const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.inspect',bay:disk.bay})});
       const x=await r.json();
       if(!r.ok) throw new Error(x.error||'Nie udało się odczytać stanu kontrolera');
       setData(x.result||x);
     }catch(e){setError(e.message)}finally{setBusy(false)}
-  },[disk.controller_bay,disk.bay]);
+  },[disk.bay]);
   React.useEffect(()=>{load()},[load]);
   const repair=async()=>{
-    if(!confirm('Wykonać nieinwazyjne przywrócenie Logical Drive dla '+(disk.controller_bay||disk.bay)+'? Zostaną użyte wyłącznie ssacli modify reenable oraz udevadm trigger. Dane nie będą formatowane ani usuwane.')) return;
+    if(!confirm('Wykonać nieinwazyjne przywrócenie Logical Drive dla '+(data?.bay||disk.bay)+'? Zostaną użyte wyłącznie ssacli modify reenable oraz udevadm trigger. Dane nie będą formatowane ani usuwane.')) return;
     setBusy(true);setError('');
     try{
       const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'ssacli.reenable',bay:disk.controller_bay||disk.bay})});
@@ -482,7 +481,7 @@ const SsacliDialog = ({disk,onClose}) => {
   return <div role="dialog" aria-modal="true" aria-labelledby="ssacli-dialog-title" style={{position:'fixed',inset:0,zIndex:1000,background:'color-mix(in oklch,var(--bg) 70%,transparent)',display:'grid',placeItems:'center',padding:24}}>
     <div className="card" style={{width:'min(1000px,96vw)',maxHeight:'90vh',overflow:'auto'}}>
       <div className="card-head">
-        <div><div className="card-title" id="ssacli-dialog-title">Diagnostyka kontrolera HP — {disk.controller_bay||disk.bay}</div><div className="card-sub">Odczyt bez zmian na dysku. Wykonano: ssacli ctrl slot=2 pd {disk.bay} show detail oraz ssacli ctrl slot=2 ld all show detail.</div></div>
+        <div><div className="card-title" id="ssacli-dialog-title">Diagnostyka kontrolera HP — {data?.bay||disk.bay}</div><div className="card-sub">Odczyt bez zmian na dysku. Wykonano: ssacli ctrl slot=2 pd {disk.bay} show detail oraz ssacli ctrl slot=2 ld all show detail.</div></div>
         <button className="btn sm" onClick={onClose}>Zamknij</button>
       </div>
       {error&&<div className="storage-alert" role="alert">{error}</div>}
