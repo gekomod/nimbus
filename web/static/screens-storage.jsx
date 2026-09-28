@@ -486,7 +486,7 @@ const DisksList = ({ onSelect, selected }) => {
               <th style={{width:30}}><div className="checkbox"/></th>
               <th></th>
               <th>Zatoka</th><th>Typ</th><th>Model</th><th>S/N</th><th>Pojemność</th><th>Pula</th>
-              <th>Temp.</th><th>Pracy [h]</th><th>S.M.A.R.T.</th><th>I/O</th><th></th>
+              <th>Temp.</th><th>Pracy [h]</th><th>S.M.A.R.T.</th><th>ZFS</th><th>I/O</th><th></th>
             </tr></thead>
             <tbody>
               {visible.length === 0 && (
@@ -498,7 +498,7 @@ const DisksList = ({ onSelect, selected }) => {
                 <tr key={d.bay} className={selected===d.bay?'selected':''} onClick={()=>onSelect(selected===d.bay?null:d.bay)} style={{cursor:'pointer'}}>
                   <td><div className="checkbox"/></td>
                   <td style={{width:28,paddingRight:0}}><DiskIcon type={d.type} size={22}/></td>
-                  <td><span className="row gap-sm"><span className={"disk-led "+(d.smart==='warn'?'warn':'')}/><span className="mono">{d.bay}</span></span></td>
+                  <td><span className="row gap-sm"><span className={"disk-led "+(d.smart==='warn'?'warn':'')}/><span className="mono">{d.bay}</span>{d.pool_suspended_disk&&<span className="badge err" title="ZFS zgłosił SUSPENDED dla tego vdevu">SUSPENDED</span>}</span></td>
                   <td><span className="chip">{d.type}</span></td>
                   <td>{d.model}</td>
                   <td className="mono dim">{d.serial}</td>
@@ -507,6 +507,20 @@ const DisksList = ({ onSelect, selected }) => {
                   <td><span className="mono" style={d.temp>42?{color:'var(--warn)'}:{}}>{d.temp?d.temp+'°C':'—'}</span></td>
                   <td className="mono dim">{d.hours?d.hours.toLocaleString('pl'):'—'}</td>
                   <td><window.StorageHealth status={d.smart}/></td>
+                  <td>
+                    {d.pool_suspended ? <button className="btn sm" style={{color:'var(--err)',borderColor:'color-mix(in oklch,var(--err) 45%,var(--line))'}} onClick={async e=>{
+                      e.stopPropagation();
+                      const target=d.pool;
+                      if(!confirm("Pula "+target+" ma stan SUSPENDED. Wyczyścić go poleceniem zpool clear "+target+"? Operacja nie naprawia awarii sprzętu.")) return;
+                      try {
+                        const r=await (window.nimbusStorageFetch||fetch)('/api/storage/jobs',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'zfs.clear',name:target})});
+                        const x=await r.json();
+                        if(!r.ok) throw new Error(x.error||'Nie udało się zlecić zpool clear');
+                        alert(r.status===202?'zpool clear zlecone. Sprawdź zakładkę Zadania.':(x.output||'Operacja zlecona'));
+                        window.dispatchEvent(new Event('nimbus-storage-changed'));
+                      } catch(err) { alert(err.message); }
+                    }}>zpool clear</button> : <span className="dim">—</span>}
+                  </td>
                   <td style={{width:90}}><div className="bar"><i style={{width:Math.min(100,d.io||0)+'%'}}/></div></td>
                   <td><Icon name="chevron" size={15}/></td>
                 </tr>
