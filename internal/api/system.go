@@ -27,6 +27,19 @@ func validTimezone(name string) bool {
 	return false
 }
 
+func dmiValue(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil { return "" }
+	return strings.TrimSpace(string(b))
+}
+
+func dmiFirst(paths ...string) string {
+	for _, p := range paths {
+		if v := dmiValue(p); v != "" { return v }
+	}
+	return ""
+}
+
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	cpu := sys.CPUPercent()
 	mem := sys.Memory()
@@ -36,6 +49,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	used := mem.TotalKB - mem.AvailableKB
 	memPercent := 0.0
 	if mem.TotalKB > 0 { memPercent = round2(float64(used)/float64(mem.TotalKB)*100) }
+	manufacturer := dmiFirst("/sys/class/dmi/id/sys_vendor")
+	product := dmiFirst("/sys/class/dmi/id/product_name")
+	version := dmiFirst("/sys/class/dmi/id/product_version")
+	family := dmiFirst("/sys/class/dmi/id/product_family")
+	board := dmiFirst("/sys/class/dmi/id/board_name")
+	chassis := dmiFirst("/sys/class/dmi/id/chassis_type")
+	serial := dmiFirst("/sys/class/dmi/id/product_serial")
 	jsonOK(w, map[string]any{
 		"cpu": map[string]any{
 			"percent": round2(cpu), "model": ci["model"], "cores": ci["cores"],
@@ -50,6 +70,10 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"percent": memPercent,
 		},
 		"uptime_secs": int(up.Seconds()), "hostname": sys.Hostname(), "kernel": sys.KernelVersion(),
+		"hardware": map[string]any{
+			"manufacturer": manufacturer, "product": product, "version": version,
+			"family": family, "board": board, "chassis": chassis, "serial": serial,
+		},
 	})
 }
 
