@@ -986,6 +986,7 @@ func (s *Server) handleBaysScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBayLED(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(pathSuffix(r, "/api/bays/"), "/prepare-remove") { s.handleBayPrepareRemove(w, r); return }
 	if r.Method != http.MethodPost {
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
