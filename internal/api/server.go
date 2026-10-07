@@ -125,6 +125,7 @@ func (s *Server) routes() {
 	a("/api/bays/tools", s.handleBaysTools)
 	a("/api/bays/scan", s.handleBaysScan)
 	a("/api/bays/all-off", s.handleBaysAllOff)
+	a("/api/bays/", s.handleBayPrepareRemove)
 	a("/api/bays", s.handleBays)
 	a("/api/bays/", s.handleBayLED)
 
