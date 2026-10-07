@@ -47,6 +47,7 @@ type BaySlot struct {
 	Temp     float64 `json:"temp,omitempty"`
 	Hours    int     `json:"hours,omitempty"`
 	Smart    string  `json:"smart,omitempty"`
+	PlannedRemoval bool `json:"planned_removal,omitempty"`
 }
 
 type EnclosureInfo struct {
@@ -474,6 +475,7 @@ func scanViaSSACLI() []BaySlot {
 
 		if pd, ok := occupied[bayNum]; ok {
 			s.Occupied = true
+			s.PlannedRemoval = isPlannedDiskRemoval(bayNum, pd.devPath, pd.serial, pd.pdID)
 			s.PDID     = pd.pdID
 			s.Device   = pd.devPath
 			s.Bay      = strings.TrimPrefix(pd.devPath, "/dev/")
@@ -907,7 +909,10 @@ func (s *Server) handleBayPrepareRemove(w http.ResponseWriter, r *http.Request) 
 	for i := range slots { if slots[i].Slot == slotNum { target = &slots[i]; break } }
 	if target == nil { jsonErr(w, "zatoka nie istnieje", http.StatusNotFound); return }
 	res := BayRemovalResult{Slot: slotNum, Device: target.Device}
-	if !target.Occupied { res.OK, res.Ready, res.Message = true, true, "Zatoka jest już pusta."; jsonOK(w, res); return }
+	if !target.Occupied {
+		clearPlannedDiskRemoval(slotNum, "")
+		res.OK, res.Ready, res.Message = true, true, "Zatoka jest już pusta."; jsonOK(w, res); return
+	}
 	dev := strings.TrimSpace(target.Device)
 	if dev == "" {
 		res.Error = "Brak bezpośredniego /dev/sdX dla fizycznej zatoki."
@@ -945,6 +950,13 @@ func (s *Server) handleBayPrepareRemove(w http.ResponseWriter, r *http.Request) 
 			jsonOK(w, res); return
 		}
 	}
+	// Od tego momentu traktujemy zniknięcie tego konkretnego urządzenia jako
+	// planowany hot-swap. Stan wygasa po 30 minutach, więc nie maskujemy awarii
+	// bezterminowo.
+	planDiskRemoval(plannedDiskRemoval{
+		Slot: slotNum, Device: dev, PDID: target.PDID, Serial: target.Serial,
+	})
+
 	// Opróżnij bufory i poczekaj na zakończenie I/O przed usunięciem
 	// urządzenia logicznego hpsa. To jest kluczowe dla hot-swap na Debianie.
 	_ = exec.Command("sync").Run()
