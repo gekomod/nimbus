@@ -832,6 +832,118 @@ func mockLED(slot BaySlot, action string) LEDResult {
 	}
 }
 
+
+type BayRemovalResult struct {
+	OK bool `json:"ok"`
+	Ready bool `json:"ready"`
+	Slot int `json:"slot"`
+	Device string `json:"device,omitempty"`
+	Driver string `json:"driver,omitempty"`
+	Pool string `json:"pool,omitempty"`
+	Command string `json:"command,omitempty"`
+	Message string `json:"message"`
+	Error string `json:"error,omitempty"`
+}
+
+func deviceDriverName(dev string) string {
+	name := filepath.Base(dev)
+	link, err := filepath.EvalSymlinks("/sys/block/" + name + "/device/driver")
+	if err != nil { return "" }
+	return filepath.Base(link)
+}
+
+func mountedSources(dev string) []string {
+	out, err := exec.Command("findmnt", "-rn", "-S", dev, "-o", "TARGET").CombinedOutput()
+	if err != nil { return nil }
+	var targets []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if v := strings.TrimSpace(line); v != "" { targets = append(targets, v) }
+	}
+	return targets
+}
+
+func rootDeviceFor(dev string) bool {
+	out, err := exec.Command("findmnt", "-rn", "-o", "SOURCE", "/").CombinedOutput()
+	if err != nil { return false }
+	src := strings.TrimSpace(string(out))
+	return src == dev || strings.HasPrefix(src, dev)
+}
+
+func scsiDeleteDevice(dev string) error {
+	name := filepath.Base(dev)
+	deletePath := "/sys/block/" + name + "/device/delete"
+	if _, err := os.Stat(deletePath); err != nil { return fmt.Errorf("brak interfejsu SCSI delete dla %s", dev) }
+	if err := os.WriteFile(deletePath, []byte("1\n"), 0200); err != nil {
+		return fmt.Errorf("nie można odłączyć %s od kernela: %w", dev, err)
+	}
+	return nil
+}
+
+func (s *Server) handleBayPrepareRemove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	slotStr := strings.TrimSuffix(pathSuffix(r, "/api/bays/"), "/prepare-remove")
+	slotNum, err := strconv.Atoi(slotStr)
+	if err != nil || slotNum < 1 { jsonErr(w, "nieprawidłowy numer zatoki", http.StatusBadRequest); return }
+	slots := scanBays()
+	var target *BaySlot
+	for i := range slots { if slots[i].Slot == slotNum { target = &slots[i]; break } }
+	if target == nil { jsonErr(w, "zatoka nie istnieje", http.StatusNotFound); return }
+	res := BayRemovalResult{Slot: slotNum, Device: target.Device}
+	if !target.Occupied { res.OK, res.Ready, res.Message = true, true, "Zatoka jest już pusta."; jsonOK(w, res); return }
+	dev := strings.TrimSpace(target.Device)
+	if dev == "" {
+		res.Error = "Brak bezpośredniego /dev/sdX dla fizycznej zatoki."
+		res.Message = "Dysk jest obsługiwany przez Smart Array. Nie wykonuję sysfs delete na logical drive."
+		jsonOK(w, res); return
+	}
+	res.Driver = deviceDriverName(dev)
+	if rootDeviceFor(dev) {
+		res.Error = "To urządzenie zawiera system root."
+		res.Message = "Nie można bezpiecznie odłączyć go podczas pracy serwera."
+		jsonOK(w, res); return
+	}
+	if res.Driver == "hpsa" {
+		res.Error = "To jest logical drive kontrolera hpsa/Smart Array."
+		res.Message = "Nie usuwam go z sysfs, ponieważ oznaczałoby to odłączenie całego logical drive, a nie pojedynczej zatoki."
+		jsonOK(w, res); return
+	}
+	mounts := mountedSources(dev)
+	if len(mounts) > 0 {
+		res.Error = "Dysk jest nadal zamontowany."
+		res.Message = "Najpierw odmontuj: " + strings.Join(mounts, ", ")
+		jsonOK(w, res); return
+	}
+	poolMap := getZFSPoolDiskMapping()
+	if pool, ok := poolMap[strings.TrimPrefix(dev, "/dev/")]; ok {
+		res.Pool = pool
+		if out, err := discReadCommand("zpool", "status", "-x", pool); err != nil || strings.Contains(strings.ToLower(out), "faulted") {
+			res.Error = "Pula ZFS nie jest w stanie pozwalającym na bezpieczne odłączenie."
+			res.Message = strings.TrimSpace(out)
+			jsonOK(w, res); return
+		}
+		if out, err := discReadCommand("zpool", "offline", pool, dev); err != nil {
+			res.Error = "Nie udało się odłączyć dysku od ZFS: " + err.Error()
+			res.Message = strings.TrimSpace(out)
+			jsonOK(w, res); return
+		}
+	}
+	if _, err := exec.Command("blockdev", "--flushbufs", dev).CombinedOutput(); err != nil {
+		res.Error = "Nie udało się opróżnić buforów I/O: " + err.Error()
+		res.Message = "Dysk nie został odłączony od kernela — nie wyjmuj go jeszcze."
+		jsonOK(w, res); return
+	}
+	if err := scsiDeleteDevice(dev); err != nil {
+		res.Error = err.Error()
+		res.Message = "Dysk nie został odłączony od kernela — nie wyjmuj go jeszcze."
+		jsonOK(w, res); return
+	}
+	bayCacheMu.Lock(); bayLastScan = time.Time{}; bayCacheMu.Unlock()
+	res.OK, res.Ready = true, true
+	res.Command = "sysfs: /sys/block/" + filepath.Base(dev) + "/device/delete"
+	res.Message = "Urządzenie odłączone od systemu. Teraz można wyjąć ramkę hot-swap."
+	jsonOK(w, res)
+}
+
 // ── HTTP Handlers ─────────────────────────────────────────────────────────────
 
 func (s *Server) handleBaysInfo(w http.ResponseWriter, r *http.Request) {
