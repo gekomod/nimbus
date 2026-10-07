@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	"crypto/rand"\n\t"encoding/hex"\n\t"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -124,12 +124,83 @@ func (s *Server) handleLocalSync(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+
+func shellQuote(v string) string {
+    return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
+}
+
+func safeSyncPath(p string) bool {
+    p = strings.TrimSpace(p)
+    if !strings.HasPrefix(p, "/") || strings.Contains(p, "\x00") { return false }
+    clean := strings.TrimRight(p, "/")
+    switch clean {
+    case "", "/etc", "/boot", "/dev", "/proc", "/sys", "/run", "/usr", "/bin", "/sbin", "/lib", "/lib64":
+        return false
+    }
+    return true
+}
+
+func localSyncthing(args ...string) (string, error) {
+    out, err := exec.Command("syncthing", args...).CombinedOutput()
+    msg := strings.TrimSpace(string(out))
+    if err != nil { return msg, fmt.Errorf("syncthing: %w: %s", err, msg) }
+    return msg, nil
+}
+
+func newSyncFolderID() string {
+    buf := make([]byte, 10)
+    if _, err := rand.Read(buf); err != nil { return fmt.Sprintf("nimbus-%d", time.Now().UnixNano()) }
+    return "nimbus-" + hex.EncodeToString(buf)
+}
+
+func (s *Server) pairSyncthing(w http.ResponseWriter, r *http.Request, srv remoteServer) {
+    if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+    var req map[string]string
+    if json.NewDecoder(r.Body).Decode(&req) != nil || !safeSyncPath(req["local_path"]) || !safeSyncPath(req["remote_path"]) {
+        jsonErr(w, "prawidłowe ścieżki absolutne są wymagane", http.StatusBadRequest); return
+    }
+    if _, err := exec.LookPath("syncthing"); err != nil { jsonErr(w, "Syncthing nie jest zainstalowany na tym serwerze", http.StatusPreconditionFailed); return }
+    remote := remoteSyncStatus(srv)
+    if !remote.Installed || !remote.Running { jsonErr(w, "Syncthing na zdalnym serwerze nie jest gotowy", http.StatusPreconditionFailed); return }
+    localID, err := localSyncthing("--device-id")
+    if err != nil { jsonErr(w, err.Error(), http.StatusBadGateway); return }
+    remoteID, err := sshRun(srv, "syncthing --device-id")
+    if err != nil { jsonErr(w, err.Error(), http.StatusBadGateway); return }
+    localID, remoteID = strings.TrimSpace(localID), strings.TrimSpace(remoteID)
+    if localID == "" || remoteID == "" { jsonErr(w, "nie udało się pobrać Device ID", http.StatusBadGateway); return }
+    folderID := newSyncFolderID()
+    label := req["name"]
+    if label == "" { label = srv.Name + " · " + req["local_path"] }
+    localCmds := [][]string{
+        {"config","devices","add","--device-id",remoteID,"--name",srv.Name},
+        {"config","folders","add","--id",folderID,"--label",label,"--path",req["local_path"]},
+        {"config","folders",folderID,"devices","add","--device-id",remoteID},
+    }
+    for _, args := range localCmds {
+        if _, err := localSyncthing(args...); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already exists") { jsonErr(w, err.Error(), http.StatusBadGateway); return }
+    }
+    remoteCmds := []string{
+        "mkdir -p -- " + shellQuote(req["remote_path"]),
+        "syncthing cli config devices add --device-id " + shellQuote(localID) + " --name " + shellQuote("Nimbus · "+srv.Name),
+        "syncthing cli config folders add --id " + shellQuote(folderID) + " --label " + shellQuote(label) + " --path " + shellQuote(req["remote_path"]),
+        "syncthing cli config folders " + shellQuote(folderID) + " devices add --device-id " + shellQuote(localID),
+    }
+    for _, cmd := range remoteCmds {
+        if _, err := sshRun(srv, cmd); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already exists") { jsonErr(w, err.Error(), http.StatusBadGateway); return }
+    }
+    profile := syncProfile{ID:folderID, Name:label, LocalPath:req["local_path"], RemotePath:req["remote_path"], RemoteServerID:srv.ID, Mode:"sendreceive", Enabled:true}
+    syncProfilesMu.Lock(); syncProfiles[profile.ID] = profile; syncProfilesMu.Unlock()
+    if err := saveSyncProfiles(); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+    jsonOK(w, map[string]any{"status":"ok","profile":profile,"local_device_id":localID,"remote_device_id":remoteID})
+}
 func (s *Server) handleServerSync(w http.ResponseWriter, r *http.Request, srv remoteServer) {
 	action := strings.TrimPrefix(pathSuffix(r, "/api/servers/"+srv.ID+"/"), "sync")
 	action = strings.TrimPrefix(action, "/")
 	if action == "" { action = "status" }
 
 	switch action {
+	case "pair":
+		s.pairSyncthing(w, r, srv)
 	case "status":
 		if r.Method != http.MethodGet { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 		jsonOK(w, remoteSyncStatus(srv))
