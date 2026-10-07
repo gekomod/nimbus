@@ -3,7 +3,8 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"\n\t"os"
+	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
