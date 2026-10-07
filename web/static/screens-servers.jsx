@@ -515,6 +515,81 @@ const ServerDetail = ({ srv, onClose }) => {
   );
 };
 
+// ─── Syncthing — synchronizacja plików między serwerami ─────────────────────
+const SyncOverview = ({ servers }) => {
+  const [local, setLocal] = React.useState(null);
+  const [remote, setRemote] = React.useState({});
+  const [busy, setBusy] = React.useState('');
+  const refresh = async () => {
+    try {
+      const lr = await fetch('/api/sync', { credentials:'include' });
+      if (lr.ok) setLocal(await lr.json());
+    } catch {}
+    const next = {};
+    await Promise.all((servers || []).map(async srv => {
+      try {
+        const r = await fetch(`/api/servers/${srv.id}/sync/status`, { credentials:'include' });
+        if (r.ok) next[srv.id] = await r.json();
+      } catch {}
+    }));
+    setRemote(next);
+  };
+  React.useEffect(() => { refresh(); const t=setInterval(refresh,15000); return ()=>clearInterval(t); }, [servers.map(s=>s.id).join(',')]);
+
+  const action = async (url, key) => {
+    setBusy(key);
+    try { await fetch(url,{method:'POST',credentials:'include'}); } catch {}
+    await refresh();
+    setBusy('');
+  };
+  const badge = st => !st ? <span className="badge dim">BRAK DANYCH</span>
+    : st.healthy ? <span className="badge ok"><span className="dot pulse"/>SYNCHRONIZACJA GOTOWA</span>
+    : st.running ? <span className="badge warn"><span className="dot pulse"/>URUCHOMIONY</span>
+    : st.installed ? <span className="badge warn"><span className="dot"/>ZATRZYMANY</span>
+    : <span className="badge dim"><span className="dot"/>NIEZAINSTALOWANY</span>;
+
+  return (
+    <div className="card" style={{marginBottom:18}}>
+      <div style={{padding:'14px 16px',borderBottom:'1px solid var(--line)',display:'flex',alignItems:'center',gap:12}}>
+        <div style={{width:36,height:36,borderRadius:9,background:'var(--bg-3)',display:'grid',placeItems:'center'}}>
+          <Icon name="refresh" size={16}/>
+        </div>
+        <div style={{flex:1}}>
+          <div style={{fontWeight:600}}>Synchronizacja plików</div>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',marginTop:2}}>Syncthing · ciągła synchronizacja · wznowienie po przerwie</div>
+        </div>
+        <button className="btn" onClick={refresh}>Odśwież</button>
+      </div>
+      <div style={{padding:'14px 16px',display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(260px,1fr))',gap:10}}>
+        <div style={{padding:12,border:'1px solid var(--line)',borderRadius:9}}>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',textTransform:'uppercase'}}>Ten serwer</div>
+          <div style={{display:'flex',alignItems:'center',gap:8,marginTop:6}}>{badge(local)}</div>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontFamily:'var(--font-mono)',marginTop:7}}>
+            {local?.version || 'Syncthing nie jest zainstalowany'}
+          </div>
+          {!local?.installed && <button className="btn primary" style={{marginTop:10}} onClick={()=>action('/api/sync?action=install','local-install')} disabled={busy==='local-install'}>
+            {busy==='local-install'?'Instalowanie…':'Zainstaluj Syncthing'}
+          </button>}
+        </div>
+        {(servers || []).map(srv => {
+          const st=remote[srv.id];
+          return <div key={srv.id} style={{padding:12,border:'1px solid var(--line)',borderRadius:9}}>
+            <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',textTransform:'uppercase'}}>Zdalny serwer</div>
+            <div style={{fontWeight:600,marginTop:4}}>{srv.name}</div>
+            <div style={{display:'flex',alignItems:'center',gap:8,marginTop:6}}>{badge(st)}</div>
+            <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontFamily:'var(--font-mono)',marginTop:7}}>
+              {st?.version || 'Brak Syncthing'}
+            </div>
+            {st && !st.installed && <button className="btn primary" style={{marginTop:10}} onClick={()=>action(`/api/servers/${srv.id}/sync/install`,`remote-install-${srv.id}`)} disabled={busy===`remote-install-${srv.id}`}>
+              {busy===`remote-install-${srv.id}`?'Instalowanie…':'Zainstaluj na serwerze'}
+            </button>}
+          </div>;
+        })}
+      </div>
+    </div>
+  );
+};
+
 // ─── Główny ekran Serwery ────────────────────────────────────────────────────
 const Servers = () => {
   const [servers,  setServers]  = React.useState([]);
@@ -605,6 +680,8 @@ const Servers = () => {
         {servers.length} {servers.length===1?'serwer':'serwerów'} ·&nbsp;
         {Object.values(statuses).filter(s=>s==='online'||s==='connected').length} online
       </div>
+
+      <SyncOverview servers={servers}/>
 
       {/* Loading */}
       {loading && (
