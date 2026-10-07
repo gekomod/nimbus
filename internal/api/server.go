@@ -563,6 +563,8 @@ func (s *Server) routes() {
 	// servers (multi-host)
 	a("/api/servers", s.handleServers)
 	a("/api/servers/", s.handleServerItem)
+	a("/api/sync", s.handleLocalSync)
+	a("/api/sync/profiles", s.handleSyncProfiles)
 
 	// routers — Xiaomi MiWiFi, Cudy/OpenWrt ubus, MikroTik RouterOS
 	a("/api/routers/models", s.handleRouterModels)
