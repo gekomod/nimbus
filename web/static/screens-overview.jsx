@@ -75,10 +75,10 @@ function Dashboard(){
  const identity=ov?.hardware||{};
  const detectedProduct=[identity.manufacturer,identity.product].filter(Boolean).join(' ')||'Serwer NAS';
  const detectedVersion=identity.version&&identity.version!=='None'?' · '+identity.version:'';
- const bayCount=slots.length||null;
  const liveHW=!ipmi.error&&!hw.stale&&hw.bmc_present===true;
  const u=dashUPS(ups.data,ups.error),uOnline=u.online,uBattery=u.battery;
  const slots=bays.data?.slots||[],mapped=slots.some(s=>s.pd_id),slot=mapped?slots.find(s=>Number(s.slot)===selectedBay):null;
+ const bayCount=slots.length||null;
  const poolList=dashList(pools.data,'pools').filter(p=>p.kind!=='mount'),mounts=dashList(pools.data,'pools').filter(p=>p.kind==='mount');
  const apps=dashList(containers.data,'containers'),machines=dashList(vms.data,'vms'),taskList=dashList(jobs.data,'jobs');
  const alarms=[];
