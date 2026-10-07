@@ -1577,6 +1577,8 @@ const BayLedsView = () => {
   const [scanning,   setScanning]  = React.useState(false);
   const [ledBusy,    setLedBusy]   = React.useState(false);
   const [lastResult, setLastResult]= React.useState(null);    // wynik ostatniej komendy LED
+  const [removeBusy, setRemoveBusy] = React.useState(false);
+  const [removeResult, setRemoveResult] = React.useState(null);
 
   // ── Ładowanie ──────────────────────────────────────────────────────────────
   const loadAll = async () => {
@@ -1638,6 +1640,26 @@ const BayLedsView = () => {
   };
 
   // ── Wszystkie OFF ─────────────────────────────────────────────────────────
+  const prepareRemove = async () => {
+    if (!bay || !bay.occupied || removeBusy) return;
+    setRemoveBusy(true);
+    setRemoveResult(null);
+    try {
+      const r = await (window.nimbusStorageFetch||fetch)(`/api/bays/${bay.slot}/prepare-remove`, {
+        method:'POST', credentials:'include'
+      });
+      const res = await r.json();
+      setRemoveResult(res);
+      if (res.ready) {
+        setSlots(ss => ss.map(s => s.slot === bay.slot
+          ? {...s, occupied:false, device:'', bay:'', led:'off', led_color:'off'} : s));
+      }
+    } catch(e) {
+      setRemoveResult({ok:false,ready:false,error:e.message,message:'Nie udało się wykonać procedury odłączenia.'});
+    }
+    setRemoveBusy(false);
+  };
+
   const allOff = async () => {
     setLedBusy(true);
     try {
@@ -1861,6 +1883,9 @@ const BayLedsView = () => {
 
               {/* Przyciski sterowania */}
               <div className="row gap-sm" style={{ flexWrap: 'wrap' }}>
+                <button className="btn sm" disabled={!bay.occupied || removeBusy || ledBusy}
+                  style={{borderColor:'color-mix(in oklch,var(--warn) 45%,var(--line))'}}
+                  onClick={prepareRemove}>{removeBusy ? 'Odłączanie…' : 'Bezpiecznie wyjmij'}</button>
                 <button className="btn sm"
                   disabled={!bay.occupied || !tool || ledBusy}
                   style={!bay.occupied ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
@@ -1878,6 +1903,16 @@ const BayLedsView = () => {
                   style={(!bay.occupied || !faultOK) ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
                   onClick={() => applyLed('fault-off')}>Wyczyść fault</button>
               </div>
+
+              {removeResult && (
+                <div style={{padding:'10px 12px',border:'1px solid '+(removeResult.ready?'color-mix(in oklch,var(--ok) 40%,var(--line))':'color-mix(in oklch,var(--warn) 40%,var(--line))'),borderRadius:5,background:'var(--bg-1)'}}>
+                  <div style={{fontSize:'var(--fs-sm)',fontWeight:500,color:removeResult.ready?'var(--ok)':'var(--warn)'}}>
+                    {removeResult.ready ? '✓ Można wyjąć ramkę' : '⚠ Nie odłączono dysku'}
+                  </div>
+                  <div className="dim" style={{fontSize:'var(--fs-xs)',marginTop:4}}>{removeResult.message || removeResult.error}</div>
+                  {removeResult.error && <div style={{fontSize:'var(--fs-xs)',color:'var(--err)',marginTop:4}}>{removeResult.error}</div>}
+                </div>
+              )}
 
               {/* Wynik ostatniej komendy */}
               {lastResult && (
