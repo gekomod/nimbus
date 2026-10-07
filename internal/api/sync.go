@@ -172,9 +172,9 @@ func (s *Server) pairSyncthing(w http.ResponseWriter, r *http.Request, srv remot
     label := req["name"]
     if label == "" { label = srv.Name + " · " + req["local_path"] }
     localCmds := [][]string{
-        {"config","devices","add","--device-id",remoteID,"--name",srv.Name},
-        {"config","folders","add","--id",folderID,"--label",label,"--path",req["local_path"]},
-        {"config","folders",folderID,"devices","add","--device-id",remoteID},
+        {"cli","config","devices","add","--device-id",remoteID,"--name",srv.Name},
+        {"cli","config","folders","add","--id",folderID,"--label",label,"--path",req["local_path"]},
+        {"cli","config","folders",folderID,"devices","add","--device-id",remoteID},
     }
     for _, args := range localCmds {
         if _, err := localSyncthing(args...); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already exists") { jsonErr(w, err.Error(), http.StatusBadGateway); return }
