@@ -853,11 +853,29 @@ func deviceDriverName(dev string) string {
 }
 
 func mountedSources(dev string) []string {
-	out, err := exec.Command("findmnt", "-rn", "-S", dev, "-o", "TARGET").CombinedOutput()
-	if err != nil { return nil }
+	// findmnt na samym /dev/sdX nie zawsze pokaże partycję (/dev/sdX1),
+	// dlatego sprawdzamy urządzenie oraz wszystkie jego dzieci z lsblk.
+	devices := []string{dev}
+	if out, err := exec.Command("lsblk", "-nrpo", "NAME", dev).CombinedOutput(); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			v := strings.TrimSpace(line)
+			if v != "" && v != dev {
+				devices = append(devices, v)
+			}
+		}
+	}
+	seen := map[string]bool{}
 	var targets []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if v := strings.TrimSpace(line); v != "" { targets = append(targets, v) }
+	for _, source := range devices {
+		out, err := exec.Command("findmnt", "-rn", "-S", source, "-o", "TARGET").CombinedOutput()
+		if err != nil { continue }
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			v := strings.TrimSpace(line)
+			if v != "" && !seen[v] {
+				seen[v] = true
+				targets = append(targets, v)
+			}
+		}
 	}
 	return targets
 }
@@ -902,11 +920,11 @@ func (s *Server) handleBayPrepareRemove(w http.ResponseWriter, r *http.Request) 
 		res.Message = "Nie można bezpiecznie odłączyć go podczas pracy serwera."
 		jsonOK(w, res); return
 	}
-	if res.Driver == "hpsa" {
-		res.Error = "To jest logical drive kontrolera hpsa/Smart Array."
-		res.Message = "Nie usuwam go z sysfs, ponieważ oznaczałoby to odłączenie całego logical drive, a nie pojedynczej zatoki."
-		jsonOK(w, res); return
-	}
+	// Na DL380 G9 z hpsa / Smart Array / osobnym RAID 0 każdy /dev/sdX
+	// jest logical drive odpowiadającym jednemu physicaldrive. W tym układzie
+	// sysfs delete usuwa urządzenie logiczne z kernela, a nie "wyciąga" fizycznie
+	// inny dysk z macierzy. Nie wolno jednak robić tego, gdy urządzenie/partycje
+	// są używane.
 	mounts := mountedSources(dev)
 	if len(mounts) > 0 {
 		res.Error = "Dysk jest nadal zamontowany."
@@ -927,10 +945,24 @@ func (s *Server) handleBayPrepareRemove(w http.ResponseWriter, r *http.Request) 
 			jsonOK(w, res); return
 		}
 	}
+	// Opróżnij bufory i poczekaj na zakończenie I/O przed usunięciem
+	// urządzenia logicznego hpsa. To jest kluczowe dla hot-swap na Debianie.
+	_ = exec.Command("sync").Run()
 	if _, err := exec.Command("blockdev", "--flushbufs", dev).CombinedOutput(); err != nil {
 		res.Error = "Nie udało się opróżnić buforów I/O: " + err.Error()
 		res.Message = "Dysk nie został odłączony od kernela — nie wyjmuj go jeszcze."
 		jsonOK(w, res); return
+	}
+	// Dla Smart Array wyłączamy też locate LED przed usunięciem urządzenia
+	// z warstwy kernela. Nie kasujemy logical drive z kontrolera.
+	if res.Driver == "hpsa" && target.PDID != "" {
+		enc := detectEnclosure()
+		led := ssacliLED(*target, "locate-off", enc.CtrlSlot, enc.Tool)
+		if !led.OK && led.Error != "" {
+			res.Error = "Nie udało się przygotować LED kontrolera: " + led.Error
+			res.Message = "Dysk nie został odłączony — nie wyjmuj go jeszcze."
+			jsonOK(w, res); return
+		}
 	}
 	if err := scsiDeleteDevice(dev); err != nil {
 		res.Error = err.Error()
