@@ -214,6 +214,9 @@ func (s *Server) handleServerItem(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 
+	case "sync/status", "sync/install", "sync/restart":
+		s.handleServerSync(w, r, srv)
+
 	case "test":
 		out, err := run("echo ok")
 		jsonOK(w, map[string]any{"ok": err == nil, "output": out, "error": errStr(err)})
