@@ -221,7 +221,7 @@ func bestTool(tools []ToolInfo) string {
 	return ""
 }
 
-// ── Cache skanowania zatok (5 min) ────────────────────────────────────────────
+// ── Cache skanowania zatok (10 s) — hot-swap musi być widoczny szybko ─────────
 
 var (
 	bayCache    []BaySlot
@@ -233,7 +233,7 @@ func scanBays() []BaySlot {
 	bayCacheMu.Lock()
 	defer bayCacheMu.Unlock()
 
-	if time.Since(bayLastScan) < 5*time.Minute && len(bayCache) > 0 {
+	if time.Since(bayLastScan) < 10*time.Second && len(bayCache) > 0 {
 		return bayCache
 	}
 
