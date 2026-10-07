@@ -2,7 +2,8 @@ package api
 
 import (
 	"crypto/rand"
-	"encoding/hex"\n\t"encoding/json"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
