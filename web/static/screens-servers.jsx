@@ -520,6 +520,8 @@ const SyncOverview = ({ servers }) => {
   const [local, setLocal] = React.useState(null);
   const [remote, setRemote] = React.useState({});
   const [busy, setBusy] = React.useState('');
+  const [pairOpen, setPairOpen] = React.useState(false);
+  const [pair, setPair] = React.useState({serverId: servers?.[0]?.id || '', name:'', localPath:'/mnt/data', remotePath:'/mnt/data'});
   const refresh = async () => {
     try {
       const lr = await fetch('/api/sync', { credentials:'include' });
@@ -534,7 +536,30 @@ const SyncOverview = ({ servers }) => {
     }));
     setRemote(next);
   };
-  React.useEffect(() => { refresh(); const t=setInterval(refresh,15000); return ()=>clearInterval(t); }, [servers.map(s=>s.id).join(',')]);
+  React.useEffect(() => {
+    setPair(p => ({...p, serverId: p.serverId || servers?.[0]?.id || ''}));
+    refresh();
+    const t=setInterval(refresh,15000);
+    return ()=>clearInterval(t);
+  }, [servers.map(s=>s.id).join(',')]);
+
+  const createPair = async (e) => {
+    e.preventDefault();
+    if (!pair.serverId || !pair.localPath || !pair.remotePath) return;
+    setBusy('pair');
+    try {
+      const r = await fetch(`/api/servers/${pair.serverId}/sync/pair`, {
+        method:'POST', credentials:'include',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:pair.name,local_path:pair.localPath,remote_path:pair.remotePath}),
+      });
+      if (!r.ok) throw new Error(await r.text());
+      setPairOpen(false);
+      await refresh();
+    } catch (e) {
+      window.alert('Nie udało się skonfigurować synchronizacji: ' + e.message);
+    } finally { setBusy(''); }
+  };
 
   const action = async (url, key) => {
     setBusy(key);
@@ -558,8 +583,40 @@ const SyncOverview = ({ servers }) => {
           <div style={{fontWeight:600}}>Synchronizacja plików</div>
           <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',marginTop:2}}>Syncthing · ciągła synchronizacja · wznowienie po przerwie</div>
         </div>
-        <button className="btn" onClick={refresh}>Odśwież</button>
+        <div style={{display:'flex',gap:6}}>
+          <button className="btn" onClick={refresh}>Odśwież</button>
+          {(servers || []).length > 0 && <button className="btn primary" onClick={()=>setPairOpen(v=>!v)}>+ Dodaj synchronizację</button>}
+        </div>
       </div>
+      {pairOpen && (servers || []).length > 0 && (
+        <form onSubmit={createPair} style={{margin:'0 16px 14px',padding:14,border:'1px solid var(--line)',borderRadius:10,background:'var(--bg-2)'}}>
+          <div style={{fontWeight:600,marginBottom:10}}>Nowa synchronizacja</div>
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
+            <div>
+              <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Serwer zdalny</label>
+              <select value={pair.serverId} onChange={e=>setPair(p=>({...p,serverId:e.target.value}))} style={{width:'100%',height:36,marginTop:5,background:'var(--bg-1)',color:'var(--fg)',border:'1px solid var(--line-strong)',borderRadius:7}}>
+                {(servers || []).map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Nazwa</label>
+              <input value={pair.name} onChange={e=>setPair(p=>({...p,name:e.target.value}))} placeholder="np. Backup dokumentów" style={{width:'100%',height:36,marginTop:5,background:'var(--bg-1)',color:'var(--fg)',border:'1px solid var(--line-strong)',borderRadius:7,padding:'0 10px'}}/>
+            </div>
+            <div>
+              <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Katalog lokalny</label>
+              <input value={pair.localPath} onChange={e=>setPair(p=>({...p,localPath:e.target.value}))} placeholder="/mnt/data" style={{width:'100%',height:36,marginTop:5,background:'var(--bg-1)',color:'var(--fg)',border:'1px solid var(--line-strong)',borderRadius:7,padding:'0 10px',fontFamily:'var(--font-mono)'}}/>
+            </div>
+            <div>
+              <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Katalog na zdalnym</label>
+              <input value={pair.remotePath} onChange={e=>setPair(p=>({...p,remotePath:e.target.value}))} placeholder="/mnt/data" style={{width:'100%',height:36,marginTop:5,background:'var(--bg-1)',color:'var(--fg)',border:'1px solid var(--line-strong)',borderRadius:7,padding:'0 10px',fontFamily:'var(--font-mono)'}}/>
+            </div>
+          </div>
+          <div style={{display:'flex',justifyContent:'flex-end',gap:7,marginTop:12}}>
+            <button type="button" className="btn" onClick={()=>setPairOpen(false)}>Anuluj</button>
+            <button type="submit" className="btn primary" disabled={busy==='pair'}>{busy==='pair'?'Konfigurowanie…':'Połącz i synchronizuj'}</button>
+          </div>
+        </form>
+      )}
       <div style={{padding:'14px 16px',display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(260px,1fr))',gap:10}}>
         <div style={{padding:12,border:'1px solid var(--line)',borderRadius:9}}>
           <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',textTransform:'uppercase'}}>Ten serwer</div>
