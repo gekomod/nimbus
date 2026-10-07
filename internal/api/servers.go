@@ -214,7 +214,7 @@ func (s *Server) handleServerItem(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 
-	case "sync/status", "sync/install", "sync/restart":
+	case "sync/status", "sync/install", "sync/restart", "sync/pair":
 		s.handleServerSync(w, r, srv)
 
 	case "test":
