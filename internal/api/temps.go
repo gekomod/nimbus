@@ -809,7 +809,7 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 
 	// Krzywa automatyczna Nimbus zapisuje PWM przez hwmon/i8k, a nie przez iLO.
 	// Nie pozwól UI udawać trybu AUTO na serwerze HPE, gdy brakuje lokalnego PWM.
-	if len(discoverHwmonFans()) == 0 && isHPServer() {
+	if isHPServer() {
 		var probe struct { Enable *bool `json:"enable"` }
 		_ = json.NewDecoder(r.Body).Decode(&probe)
 		if probe.Enable == nil || *probe.Enable {
