@@ -561,21 +561,6 @@ func toFloat(v interface{}) (float64, bool) {
 // Polecenia OEM innych producentów nie są przenośnym interfejsem sterowania.
 // Wentylatory BMC mają Mode=-1; handleFanControl obsługuje osobno hwmon/i8k.
 
-func isHPServer() bool {
-	v := strings.ToLower(dmiSysVendor())
-	if strings.Contains(v, "hp") || strings.Contains(v, "hewlett") {
-		return true
-	}
-	// Fallback: sys_vendor bywa pusty/nietypowy (np. na niektórych OEM/rebranded
-	// płytach), ale nazwa modelu ("ProLiant", "Compaq") zwykle jednoznacznie
-	// zdradza HP nawet gdy pole producenta samo w sobie tego nie mówi.
-	p := strings.ToLower(dmiSystemProductName())
-	if strings.Contains(p, "proliant") || strings.Contains(p, "compaq") {
-		return true
-	}
-	return false
-}
-
 func dmiSystemProductName() string {
 	if d, err := os.ReadFile("/sys/class/dmi/id/product_name"); err == nil {
 		s := strings.TrimSpace(string(d))
@@ -670,6 +655,9 @@ func ilo4FanCommand(fan, percent int) error {
 	if _, err := runCmd("which", "ssh"); err != nil { return fmt.Errorf("brak klienta SSH") }
 	host := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_HOST"))
 	user := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_USER"))
+	if strings.ContainsAny(host, " \t\r\n/@") || strings.HasPrefix(host, "-") || strings.ContainsAny(user, " \t\r\n/@") || strings.HasPrefix(user, "-") {
+		return fmt.Errorf("nieprawidłowy host lub użytkownik iLO4")
+	}
 	remote := fmt.Sprintf("fan p %d lock %d", fan, percent)
 	out, err := runCmd("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4", user+"@"+host, remote)
 	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie: %s", strings.TrimSpace(out)) }
