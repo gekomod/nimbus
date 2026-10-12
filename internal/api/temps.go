@@ -248,6 +248,8 @@ func buildFanList() []FanInfo {
 			HwmonPath: hf.hwmonPath,
 			PWMFile:  hf.pwmFile,
 			I8kIdx:   -1,
+			ControlMethod: "hwmon",
+			Controllable: true,
 		})
 	}
 
@@ -259,14 +261,14 @@ func buildFanList() []FanInfo {
 		if f1s >= 0 {
 			fans = append(fans, FanInfo{
 				Index:1, Name:"fan0", Label:"Wentylator CPU", Loc:"Procesor",
-				RPM:f1r, PWM:f1s*85, PWMPct:f1s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:0,
+				RPM:f1r, PWM:f1s*85, PWMPct:f1s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:0, ControlMethod:"i8k", Controllable:true,
 			})
 			idx++
 		}
 		if f2s >= 0 {
 			fans = append(fans, FanInfo{
 				Index:idx, Name:"fan1", Label:"Wentylator MB", Loc:"Płyta główna",
-				RPM:f2r, PWM:f2s*85, PWMPct:f2s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:1,
+				RPM:f2r, PWM:f2s*85, PWMPct:f2s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:1, ControlMethod:"i8k", Controllable:true,
 			})
 		}
 	}
@@ -793,6 +795,19 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", 405); return }
+
+	// Krzywa automatyczna Nimbus zapisuje PWM przez hwmon/i8k, a nie przez iLO.
+	// Nie pozwól UI udawać trybu AUTO na serwerze HPE, gdy brakuje lokalnego PWM.
+	if len(discoverHwmonFans()) == 0 && isHPServer() {
+		var probe struct { Enable *bool `json:"enable"` }
+		_ = json.NewDecoder(r.Body).Decode(&probe)
+		if probe.Enable == nil || *probe.Enable {
+			jsonErr(w, "Automatyczna krzywa iLO4 nie jest skonfigurowana; użyj sterowania ręcznego iLO.", 501)
+			return
+		}
+		jsonOK(w, map[string]any{"status":"ok","auto":false})
+		return
+	}
 
 	var req struct {
 		Enable bool   `json:"enable"`
