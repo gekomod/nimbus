@@ -668,12 +668,38 @@ const SyncOverview = ({ servers }) => {
 };
 
 // ─── Główny ekran Serwery ────────────────────────────────────────────────────
+const AgentDataCard = ({ title, value, hint, icon }) => (
+  <div style={{padding:16,border:'1px solid var(--line)',borderRadius:12,background:'var(--bg-1)',minWidth:0}}>
+    <div style={{display:'flex',alignItems:'center',gap:8,color:'var(--fg-muted)',fontSize:'var(--fs-xs)',marginBottom:10}}>
+      {icon && <Icon name={icon} size={15}/>}<span>{title}</span>
+    </div>
+    <div style={{fontSize:18,fontWeight:650,color:'var(--fg)',overflowWrap:'anywhere'}}>{value ?? '—'}</div>
+    {hint && <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginTop:5}}>{hint}</div>}
+  </div>
+);
+
+const AgentDataTable = ({ columns, rows, empty='Brak danych do wyświetlenia' }) => (
+  <div style={{overflowX:'auto',border:'1px solid var(--line)',borderRadius:10}}>
+    <table style={{width:'100%',borderCollapse:'collapse',fontSize:'var(--fs-sm)'}}>
+      <thead><tr>{columns.map(c=><th key={c.key} style={{padding:'10px 12px',textAlign:'left',fontSize:'var(--fs-xs)',fontWeight:600,color:'var(--fg-muted)',background:'var(--bg-2)',borderBottom:'1px solid var(--line)',whiteSpace:'nowrap'}}>{c.label}</th>)}</tr></thead>
+      <tbody>{rows.length ? rows.map((row,i)=><tr key={row.key||i}>{columns.map(c=><td key={c.key} style={{padding:'10px 12px',borderBottom:'1px solid var(--line)',color:'var(--fg)',verticalAlign:'top',overflowWrap:'anywhere'}}>{c.render?c.render(row[c.key],row):(row[c.key]===undefined||row[c.key]===''?'—':String(row[c.key]))}</td>)}</tr>) : <tr><td colSpan={columns.length} style={{padding:18,color:'var(--fg-muted)',textAlign:'center'}}>{empty}</td></tr>}</tbody>
+    </table>
+  </div>
+);
+
+const AgentRawPanel = ({ title, value }) => (
+  <div style={{border:'1px solid var(--line)',borderRadius:10,overflow:'hidden',marginBottom:12}}>
+    <div style={{padding:'10px 14px',fontWeight:600,fontSize:'var(--fs-sm)',background:'var(--bg-2)',borderBottom:'1px solid var(--line)'}}>{title}</div>
+    <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:260,overflow:'auto',margin:0,padding:14,fontFamily:'var(--font-mono)',fontSize:'var(--fs-xs)',lineHeight:1.55,color:'var(--fg-muted)'}}>{value || 'Brak danych'}</pre>
+  </div>
+);
+
 const AgentServerDetail = ({ srv, onClose }) => {
   const [tab, setTab] = React.useState('inventory');
   const [data, setData] = React.useState({});
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
-  const tabs = [['inventory','System'],['network','Sieć'],['storage','Dyski / ZFS'],['diagnostics','Diagnostyka']];
+  const tabs = [['inventory','System','server'],['network','Sieć','network'],['storage','Dyski / ZFS','hard-drive'],['diagnostics','Diagnostyka','activity']];
   const load = async (name=tab) => {
     setBusy(true); setErr('');
     try {
@@ -685,17 +711,63 @@ const AgentServerDetail = ({ srv, onClose }) => {
     finally { setBusy(false); }
   };
   React.useEffect(() => { load(tab); }, [srv.id, tab]);
+  const current = data[tab] || {};
+  const parseJSON = value => { try { return JSON.parse(value || ''); } catch { return null; } };
+  const diskTree = parseJSON(current.block_devices);
+  const disks = [];
+  const flattenDisks = (items, parent='') => (items||[]).forEach(d => { disks.push({name:d.name||d.kname||'—',type:d.type||'—',size:d.size||'—',model:d.model||'—',serial:d.serial||'—',mountpoints:(d.mountpoints||[d.mountpoint]).filter(Boolean).join(', '),rota:d.rota===true?'HDD':d.rota===false?'SSD/NVMe':'—',key:(parent?parent+'/':'')+(d.name||d.kname||disks.length)}); flattenDisks(d.children,d.name||d.kname||''); });
+  if (diskTree) flattenDisks(diskTree.blockdevices);
+  const netRows = (current.interfaces||[]).map(n=>({...n,addresses:(n.addresses||[]).join(', '),key:n.name}));
+  const zpool = current.zpool_status || '';
+  const df = current.filesystem_usage || '';
+  const diagnosticItems = [
+    ['Uszkodzone jednostki systemd',current.failed_units],
+    ['Pamięć RAM',current.memory],
+    ['Statystyki I/O dysków',current.disk_io],
+    ['Błędy jądra',current.kernel_errors],
+  ];
   return (
     <SrvModal title={srv.name + ' · Nimbus Node Agent'} sub={srv.host + ':' + srv.port + ' · HTTPS / tylko odczyt'}
-      onClose={onClose} width={900}
-      footer={<><button className="btn" onClick={()=>load(tab)} disabled={busy}><Icon name="refresh" size={12}/> Odśwież</button><button className="btn primary" onClick={onClose}>Zamknij</button></>}>
-      <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:18}}>
-        {tabs.map(([id,label])=><button key={id} className={tab===id?'btn primary':'btn'} onClick={()=>setTab(id)}>{label}</button>)}
+      onClose={onClose} width={1000}
+      footer={<><button className="btn" onClick={()=>load(tab)} disabled={busy}><Icon name="refresh" size={12}/> Odśwież dane</button><button className="btn primary" onClick={onClose}>Zamknij</button></>}>
+      <div style={{display:'flex',gap:7,flexWrap:'wrap',marginBottom:18,borderBottom:'1px solid var(--line)',paddingBottom:12}}>
+        {tabs.map(([id,label,icon])=><button key={id} className={tab===id?'btn primary':'btn'} onClick={()=>setTab(id)} style={{display:'inline-flex',alignItems:'center',gap:7}}><Icon name={icon} size={14}/>{label}</button>)}
       </div>
       {busy && <div style={{padding:12,color:'var(--fg-muted)'}}>Pobieranie danych z agenta…</div>}
       {err && <div style={{padding:12,marginBottom:12,borderRadius:8,color:'var(--err)',background:'color-mix(in oklch,var(--err) 10%,transparent)'}}>{err}</div>}
-      {data[tab] && <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'58vh',overflow:'auto',margin:0,padding:16,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',fontFamily:'var(--font-mono)',fontSize:'var(--fs-xs)',lineHeight:1.6}}>{JSON.stringify(data[tab],null,2)}</pre>}
-      <div style={{marginTop:12,color:'var(--fg-dim)',fontSize:'var(--fs-xs)'}}>Agent udostępnia wyłącznie odczyt. Sterowanie zdalne nie jest włączone.</div>
+      {tab==='inventory' && data.inventory && <>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:12,marginBottom:18}}>
+          <AgentDataCard title="Nazwa hosta" value={current.hostname} icon="server"/>
+          <AgentDataCard title="System" value={current.os?.toUpperCase()} hint={current.architecture} icon="monitor"/>
+          <AgentDataCard title="Procesory logiczne" value={current.num_cpu} icon="cpu"/>
+          <AgentDataCard title="Czas pracy" value={current.uptime} icon="clock"/>
+        </div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:12}}>
+          <AgentDataCard title="Jądro systemu" value={current.kernel} icon="layers"/>
+          <AgentDataCard title="Wersja Go agenta" value={current.go_version} icon="code"/>
+        </div>
+      </>}
+      {tab==='network' && data.network && <>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}><div style={{fontWeight:650}}>Interfejsy sieciowe</div><span className="badge">{netRows.length} interfejsów</span></div>
+        <AgentDataTable columns={[{key:'name',label:'Interfejs'},{key:'addresses',label:'Adresy IP'},{key:'mac',label:'MAC'},{key:'mtu',label:'MTU'},{key:'flags',label:'Stan' }]} rows={netRows}/>
+      </>}
+      {tab==='storage' && data.storage && <>
+        <div style={{fontWeight:650,marginBottom:10}}>Urządzenia blokowe</div>
+        <AgentDataTable columns={[{key:'name',label:'Urządzenie'},{key:'type',label:'Typ'},{key:'size',label:'Pojemność'},{key:'model',label:'Model'},{key:'rota',label:'Nośnik'},{key:'mountpoints',label:'Punkt montowania'}]} rows={disks}/>
+        <div style={{marginTop:18}}><AgentRawPanel title="Stan puli ZFS" value={zpool}/></div>
+        <AgentRawPanel title="Użycie systemów plików" value={df}/>
+        <AgentRawPanel title="Urządzenia S.M.A.R.T." value={current.smart_devices}/>
+        <AgentRawPanel title="Kontrolery PCI" value={current.controllers}/>
+      </>}
+      {tab==='diagnostics' && data.diagnostics && <>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:12,marginBottom:16}}>
+          <AgentDataCard title="Nieaktywne/uszkodzone usługi" value={(current.failed_units||'').split('\n').filter(Boolean).length>1?'Wymaga sprawdzenia':'Brak zgłoszonych awarii'} icon="heart-pulse"/>
+          <AgentDataCard title="Dane I/O" value={(current.disk_io||'').split('\n').filter(Boolean).length+' urządzeń / wpisów'} icon="activity"/>
+        </div>
+        {diagnosticItems.map(([title,value])=><AgentRawPanel key={title} title={title} value={value}/>)}
+      </>}
+      {!busy && !err && !data[tab] && <div style={{padding:24,textAlign:'center',color:'var(--fg-muted)'}}>Brak danych. Kliknij „Odśwież dane”.</div>}
+      <div style={{marginTop:12,color:'var(--fg-dim)',fontSize:'var(--fs-xs)'}}>Dane są prezentowane w panelu. Surowy tekst pozostaje tylko dla szczegółowych logów i wyjść narzędzi systemowych. Agent udostępnia wyłącznie odczyt.</div>
     </SrvModal>
   );
 };
