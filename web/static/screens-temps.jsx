@@ -475,12 +475,14 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
             <div style={{ flex:1 }}>
               <div style={{ fontWeight:600, fontSize:'var(--fs-sm)', marginBottom:2 }}>Tryb ręczny</div>
               <div style={{ fontSize:'var(--fs-xs)', color:'var(--fg-muted)' }}>
-                Sterujesz wentylatorami ręcznie. Włącz tryb automatyczny aby system zarządzał chłodzeniem.
+                {data?.is_hp_server
+                  ? 'Wentylatory są nadzorowane przez iLO 4. Nimbus nie uruchamia nieobsługiwanej krzywej PWM; ręczne sterowanie wymaga konfiguracji SSH.'
+                  : 'Sterujesz wentylatorami ręcznie. Włącz tryb automatyczny aby system zarządzał chłodzeniem.'}
               </div>
             </div>
-            <button className="btn primary" onClick={toggleAuto}>
+            {!data?.is_hp_server && <button className="btn primary" onClick={toggleAuto}>
               <Icon name="check" size={13}/> Włącz auto
-            </button>
+            </button>}
           </div>
         )
       }
@@ -491,16 +493,16 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
           <div className="card-head">
             <div><div className="card-title">Tryb pracy</div><div className="card-sub">Sterowanie automatyczne lub ręczne</div></div>
             <div className="card-actions">
-              <span style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>{autoMode?'AUTO':'RĘCZNY'}</span>
-              <div className={"toggle "+(autoMode?'on':'')} onClick={toggleAuto}/>
+              <span style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>{data?.is_hp_server ? 'iLO 4' : (autoMode?'AUTO':'RĘCZNY')}</span>
+              {!data?.is_hp_server && <div className={"toggle "+(autoMode?'on':'')} onClick={toggleAuto}/ >}
             </div>
           </div>
           <div className="card-body" style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:10 }}>
             {Object.entries(FAN_PRESETS).map(([key,p]) => {
               const active = preset === key;
               return (
-                <div key={key} onClick={() => switchPreset(key)}
-                  style={{ padding:'14px', borderRadius:9, cursor:'pointer',
+                <div key={key} onClick={() => !data?.is_hp_server && switchPreset(key)}
+                  style={{ padding:'14px', borderRadius:9, cursor:data?.is_hp_server ? 'not-allowed' : 'pointer', opacity:data?.is_hp_server ? 0.65 : 1,
                     background: active ? `color-mix(in oklch, ${p.color} 14%, var(--bg-2))` : 'var(--bg-2)',
                     border: '1px solid ' + (active ? p.color : 'var(--line)'),
                     position:'relative', transition:'all .2s' }}>
