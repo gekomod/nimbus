@@ -457,9 +457,13 @@ func init() {
 		}
 	}()
 
-	if loadFanAutoState() {
+	if loadFanAutoState() && !isHPServer() {
 		fanAutoEnabled = true
 		startFanAutoLoop()
+	} else if isHPServer() {
+		// Nie wznawiaj po restarcie starej krzywej PWM, która nie steruje iLO4.
+		fanAutoEnabled = false
+		saveFanAutoState(false)
 	}
 }
 
