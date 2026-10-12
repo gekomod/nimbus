@@ -718,8 +718,15 @@ const SystemTemps = () => {
   const mbGroups    = groups.filter(g => /acpi|dell_smm|nct|it8|w83/i.test(g.name) && !/core/i.test(g.name));
 
   const allSensors  = groups.flatMap(g => g.sensors || []);
-  const cpuSensors  = cpuGroups.flatMap(g => g.sensors || []).filter(s => s.temp > 0);
-  const mbSensors   = mbGroups.flatMap(g => g.sensors || []).filter(s => s.temp > 0);
+  const bmcGroups = groups.filter(g => /ipmi|bmc|ilo/i.test(g.name));
+  const cpuSensors  = [
+    ...cpuGroups.flatMap(g => g.sensors || []),
+    ...bmcGroups.flatMap(g => (g.sensors || []).filter(s => /cpu|processor|core/i.test(s.label))),
+  ].filter(s => s.temp > 0);
+  const mbSensors   = [
+    ...mbGroups.flatMap(g => g.sensors || []),
+    ...bmcGroups.flatMap(g => (g.sensors || []).filter(s => !/cpu|processor|core/i.test(s.label))),
+  ].filter(s => s.temp > 0);
 
   const cpuMax  = cpuSensors.length ? Math.max(...cpuSensors.map(s => s.temp)) : 0;
   const mbMax   = mbSensors.length  ? Math.max(...mbSensors.map(s => s.temp))  : 0;
