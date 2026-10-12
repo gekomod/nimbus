@@ -823,6 +823,13 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, "Automatyczna krzywa iLO4 nie jest skonfigurowana; użyj sterowania ręcznego iLO.", 501)
 			return
 		}
+		fanAutoMu.Lock()
+		if fanAutoEnabled {
+			close(fanAutoStop)
+			fanAutoEnabled = false
+			saveFanAutoState(false)
+		}
+		fanAutoMu.Unlock()
 		jsonOK(w, map[string]any{"status":"ok","auto":false})
 		return
 	}
