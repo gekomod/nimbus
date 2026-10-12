@@ -668,6 +668,38 @@ const SyncOverview = ({ servers }) => {
 };
 
 // ─── Główny ekran Serwery ────────────────────────────────────────────────────
+const AgentServerDetail = ({ srv, onClose }) => {
+  const [tab, setTab] = React.useState('inventory');
+  const [data, setData] = React.useState({});
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const tabs = [['inventory','System'],['network','Sieć'],['storage','Dyski / ZFS'],['diagnostics','Diagnostyka']];
+  const load = async (name=tab) => {
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(`/api/servers/${srv.id}/agent/${name}`, {credentials:'include'});
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || 'Nie udało się pobrać danych');
+      setData(prev => ({...prev, [name]:body}));
+    } catch(e) { setErr(e.message); }
+    finally { setBusy(false); }
+  };
+  React.useEffect(() => { load(tab); }, [srv.id, tab]);
+  return (
+    <SrvModal title={srv.name + ' · Nimbus Node Agent'} sub={srv.host + ':' + srv.port + ' · HTTPS / tylko odczyt'}
+      onClose={onClose} width={900}
+      footer={<><button className="btn" onClick={()=>load(tab)} disabled={busy}><Icon name="refresh" size={12}/> Odśwież</button><button className="btn primary" onClick={onClose}>Zamknij</button></>}>
+      <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:18}}>
+        {tabs.map(([id,label])=><button key={id} className={tab===id?'btn primary':'btn'} onClick={()=>setTab(id)}>{label}</button>)}
+      </div>
+      {busy && <div style={{padding:12,color:'var(--fg-muted)'}}>Pobieranie danych z agenta…</div>}
+      {err && <div style={{padding:12,marginBottom:12,borderRadius:8,color:'var(--err)',background:'color-mix(in oklch,var(--err) 10%,transparent)'}}>{err}</div>}
+      {data[tab] && <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'58vh',overflow:'auto',margin:0,padding:16,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',fontFamily:'var(--font-mono)',fontSize:'var(--fs-xs)',lineHeight:1.6}}>{JSON.stringify(data[tab],null,2)}</pre>}
+      <div style={{marginTop:12,color:'var(--fg-dim)',fontSize:'var(--fs-xs)'}}>Agent udostępnia wyłącznie odczyt. Sterowanie zdalne nie jest włączone.</div>
+    </SrvModal>
+  );
+};
+
 const Servers = () => {
   const [servers,  setServers]  = React.useState([]);
   const [statuses, setStatuses] = React.useState({});
@@ -865,7 +897,7 @@ const Servers = () => {
       {/* Modals */}
       {addOpen  && <ServerForm onSave={handleSaved} onClose={()=>setAddOpen(false)}/>}
       {editSrv  && <ServerForm initial={editSrv} onSave={handleSaved} onClose={()=>setEditSrv(null)}/>}
-      {connSrv  && <ServerDetail srv={connSrv} onClose={()=>{ setConnSrv(null); setStatuses(st=>({...st,[connSrv.id]:'online'})); }}/>}
+      {connSrv && (connSrv.mode === 'agent' ? <AgentServerDetail srv={connSrv} onClose={()=>{ setConnSrv(null); setStatuses(st=>({...st,[connSrv.id]:'online'})); }}/> : <ServerDetail srv={connSrv} onClose={()=>{ setConnSrv(null); setStatuses(st=>({...st,[connSrv.id]:'online'})); }}/>) }
 
       {/* Delete confirmation */}
       {delConfirm && (
