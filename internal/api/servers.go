@@ -192,7 +192,7 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		remoteServersMu.Lock()
 		list := make([]remoteServer, 0, len(remoteServers))
-		for _, v := range remoteServers { sv := v; sv.Password = ""; list = append(list, sv) }
+		for _, v := range remoteServers { sv := v; sv.Password = ""; sv.AgentToken = ""; sv.AgentCert = ""; list = append(list, sv) }
 		remoteServersMu.Unlock()
 		jsonOK(w, map[string]any{"servers": list})
 
@@ -239,7 +239,7 @@ func (s *Server) handleServerItem(w http.ResponseWriter, r *http.Request) {
 	case "":
 		switch r.Method {
 		case http.MethodGet:
-			sv := srv; sv.Password = ""; jsonOK(w, sv)
+			sv := srv; sv.Password = ""; sv.AgentToken = ""; sv.AgentCert = ""; jsonOK(w, sv)
 
 		case http.MethodPut:
 			var updated remoteServer
