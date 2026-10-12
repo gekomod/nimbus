@@ -16,7 +16,7 @@ Dodaj do override'u systemd usługi Nimbus (nazwę jednostki sprawdź przez `sys
 ```ini
 [Service]
 Environment=NIMBUS_ILO4_FAN_CONTROL=1
-Environment=NIMBUS_ILO4_HOST=192.168.31.169
+Environment=NIMBUS_ILO4_HOST=ADRES_IPLO4
 Environment=NIMBUS_ILO4_USER=root
 ```
 
