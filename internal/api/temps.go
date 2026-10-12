@@ -1,8 +1,7 @@
 package api
 
-// temps.go — temperatury lm-sensors + sterowanie wentylatorami przez hwmon PWM
-// OptiPlex/Inspiron: /sys/class/hwmon/hwmonX/pwmN (0-255, płynne)
-// Fallback: i8kctl (poziomy 0-3)
+// temps.go — temperatury, odczyt BMC/iLO oraz kontrola wentylatorów.
+ // Sterowanie iLO4 wymaga odblokowanego firmware i jawnej konfiguracji SSH.
 
 import (
 	"encoding/json"
@@ -49,6 +48,8 @@ type FanInfo struct {
 	HwmonPath string `json:"hwmon_path"` // /sys/class/hwmon/hwmonX
 	PWMFile  string `json:"pwm_file"`  // pełna ścieżka do pwmN
 	I8kIdx   int    `json:"i8k_idx"`   // -1 jeśli brak
+	ControlMethod string `json:"control_method,omitempty"`
+	Controllable bool `json:"controllable"`
 }
 
 // ── Konfiguracja termostatu ───────────────────────────────────────────────────
@@ -621,11 +622,58 @@ func parseIPMISensors() (tempGroup *SensorGroup, fans []FanInfo, err error) {
 			if sensor.Unit == "RPM" { rpm = int(sensor.Val) }
 			if sensor.Unit == "%" { percent = int(sensor.Val) }
 			index := len(fans)+1
-			fans = append(fans, FanInfo{Index:index, Name:fmt.Sprintf("ipmi_fan%d",index), Label:sensor.Name, Loc:"BMC / iLO", RPM:rpm, PWMPct:percent, PWM:-1, PWMMin:-1, PWMMax:-1, Mode:-1, I8kIdx:-1})
+			fanIndex := index
+			if m := regexp.MustCompile(`(?i)(?:fan|block|cooling)[^0-9]*([0-9]+)`).FindStringSubmatch(sensor.Name); len(m) == 2 {
+				if parsed, err := strconv.Atoi(m[1]); err == nil && parsed > 0 && parsed <= 32 { fanIndex = parsed }
+			}
+			fans = append(fans, FanInfo{Index:fanIndex, Name:fmt.Sprintf("ipmi_fan%d",fanIndex), Label:sensor.Name, Loc:"BMC / iLO", RPM:rpm, PWMPct:percent, PWM:percent*255/100, PWMMin:0, PWMMax:255, Mode:-1, I8kIdx:-1, ControlMethod:"ipmi-readonly", Controllable:false})
 		}
 	}
 	if len(group.Sensors)==0 { group=nil }
 	return group, fans, nil
+}
+
+// detectHardwareVendor rozpoznaje producenta bez założeń o Dell.
+func detectHardwareVendor() string {
+	v := strings.ToLower(dmiSysVendor())
+	p := strings.ToLower(dmiSystemProductName())
+	switch {
+	case strings.Contains(v, "hewlett") || strings.Contains(v, "hpe") || strings.Contains(v, "hp ") || strings.Contains(p, "proliant") || strings.Contains(p, "compaq"):
+		return "HPE"
+	case strings.Contains(v, "dell") || strings.Contains(p, "poweredge") || strings.Contains(p, "optiplex"):
+		return "Dell"
+	case strings.Contains(v, "lenovo") || strings.Contains(p, "thinksystem"):
+		return "Lenovo"
+	case strings.Contains(v, "supermicro"):
+		return "Supermicro"
+	case v != "":
+		return strings.TrimSpace(dmiSysVendor())
+	default:
+		return "unknown"
+	}
+}
+
+func isHPServer() bool { return detectHardwareVendor() == "HPE" }
+
+// iLO4 fan control is opt-in. SSH uses the service account's known_hosts and
+// key-based authentication; host-key verification remains enabled.
+func ilo4FanControlConfigured() bool {
+	return os.Getenv("NIMBUS_ILO4_FAN_CONTROL") == "1" &&
+		strings.TrimSpace(os.Getenv("NIMBUS_ILO4_HOST")) != "" &&
+		strings.TrimSpace(os.Getenv("NIMBUS_ILO4_USER")) != ""
+}
+
+func ilo4FanCommand(fan, percent int) error {
+	if !ilo4FanControlConfigured() { return fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane") }
+	if fan < 1 || fan > 32 { return fmt.Errorf("nieprawidłowy numer wentylatora") }
+	if percent < 0 || percent > 100 { return fmt.Errorf("procent musi być w zakresie 0–100") }
+	if _, err := runCmd("which", "ssh"); err != nil { return fmt.Errorf("brak klienta SSH") }
+	host := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_HOST"))
+	user := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_USER"))
+	remote := fmt.Sprintf("fan p %d lock %d", fan, percent)
+	out, err := runCmd("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4", user+"@"+host, remote)
+	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie: %s", strings.TrimSpace(out)) }
+	return nil
 }
 
 func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
@@ -635,23 +683,28 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 	fans := buildFanList()
 	groups, _, _ := parseSensorsOutput()
 
-	// Na serwerach HP lm-sensors zwykle nie widzi czujników płyty/wentylatorów
-	// (za kontrolerem Smart Array/iLO) — dociągnij dane z BMC przez IPMI.
-	isHP := isHPServer()
+	// Odczyt BMC/iLO próbujemy na każdym serwerze z ipmitool.
+	hardwareVendor := detectHardwareVendor()
+	isHP := hardwareVendor == "HPE"
 	ipmiAvailable := false
 	var ipmiFans []FanInfo
-	if isHP {
+	if ipmiBinaryPresent() {
 		if ipmiGroup, ipmiFanList, ipmiErr := parseIPMISensors(); ipmiErr == nil {
 			ipmiAvailable = true
-			if ipmiGroup != nil {
-				groups = append(groups, *ipmiGroup)
-			}
+			if ipmiGroup != nil { groups = append(groups, *ipmiGroup) }
 			ipmiFans = ipmiFanList
 		}
 	}
-	if ipmiFans == nil {
-		ipmiFans = []FanInfo{}
+	if ipmiFans == nil { ipmiFans = []FanInfo{} }
+	iloControl := isHP && ilo4FanControlConfigured()
+	if iloControl {
+		for i := range ipmiFans {
+			ipmiFans[i].ControlMethod = "ilo4-ssh"
+			ipmiFans[i].Controllable = true
+		}
 	}
+	// Pokazuj BMC/iLO w głównej liście, gdy brak lokalnych fanów hwmon/i8k.
+	if len(fans) == 0 { fans = append(fans, ipmiFans...) }
 
 	fanAutoMu.Lock(); autoOn := fanAutoEnabled; fanAutoMu.Unlock()
 	fanCfgMu.RLock(); cfg := fanCfg; fanCfgMu.RUnlock()
@@ -666,8 +719,10 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 		"i8k_installed":          i8kInstalled(),
 		"hwmon_fans":             len(discoverHwmonFans()) > 0,
 		"is_hp_server":           isHP,
+		"hardware_vendor":        hardwareVendor,
 		"ipmi_available":         ipmiAvailable,
-		"ipmi_fans_controllable": false, // HP (iLO2/iLO4 bez patcha) nie udostępnia zapisu PWM przez IPMI
+		"ipmi_fans_controllable": iloControl,
+		"ilo4_control_configured": iloControl,
 		"auto_mode":              autoOn,
 		"preset":                 cfg.Preset,
 		"fan_config":             cfg,
@@ -700,13 +755,29 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, "pwm must be 0-255", 400); return
 	}
 
+	// Wentylatory iLO4 sterujemy przez SSH tylko po jawnej konfiguracji.
+	if strings.HasPrefix(strings.ToLower(req.PWMFile), "ilo4:") || (req.PWMFile == "" && len(discoverHwmonFans()) == 0 && isHPServer() && ilo4FanControlConfigured()) {
+		fan := req.Fan
+		if strings.HasPrefix(strings.ToLower(req.PWMFile), "ilo4:") {
+			parsed, err := strconv.Atoi(strings.TrimPrefix(strings.ToLower(req.PWMFile), "ilo4:"))
+			if err != nil { jsonErr(w, "invalid iLO fan identifier", 400); return }
+			fan = parsed
+		}
+		if fan < 1 { jsonErr(w, "fan must be 1 or greater for iLO4", 400); return }
+		percent := int((float64(req.PWM) / 255.0) * 100.0 + 0.5)
+		if err := ilo4FanCommand(fan, percent); err != nil { jsonErr(w, err.Error(), 502); return }
+		jsonOK(w, map[string]any{"status":"ok","pwm":req.PWM,"percent":percent,"fan":fan,"method":"ilo4-ssh"})
+		return
+	}
+
 	hwFans := discoverHwmonFans()
 
 	if len(hwFans) == 0 {
-		// Fallback i8k
 		level := 0
 		switch { case req.PWM >= 200: level=3; case req.PWM >= 130: level=2; case req.PWM >= 60: level=1 }
-		runCmd("i8kctl", "fan", strconv.Itoa(level), strconv.Itoa(level))
+		if !i8kInstalled() { jsonErr(w, "brak obsługi sterowania wentylatorami (hwmon/i8k/iLO4)", 501); return }
+		out, err := runCmd("i8kctl", "fan", strconv.Itoa(level), strconv.Itoa(level))
+		if err != nil { jsonErr(w, strings.TrimSpace(out), 502); return }
 		jsonOK(w, map[string]any{"status":"ok","pwm":req.PWM,"method":"i8k"})
 		return
 	}
