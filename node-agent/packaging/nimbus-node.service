@@ -1,0 +1,30 @@
+[Unit]
+Description=Nimbus Node Agent
+Documentation=https://github.com/gekomod/nimbus
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/nimbus-node
+ExecStart=/usr/bin/nimbus-node-agent -listen ${LISTEN_ADDR} -token-file /etc/nimbus-node/token -tls-cert /etc/nimbus-node/tls.crt -tls-key /etc/nimbus-node/tls.key
+Restart=on-failure
+RestartSec=3
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
