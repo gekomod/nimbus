@@ -560,17 +560,44 @@ func toFloat(v interface{}) (float64, bool) {
 // Polecenia OEM innych producentów nie są przenośnym interfejsem sterowania.
 // Wentylatory BMC mają Mode=-1; handleFanControl obsługuje osobno hwmon/i8k.
 
-func isHPServer() bool {
-	v := strings.ToLower(dmiSysVendor())
-	if strings.Contains(v, "hp") || strings.Contains(v, "hewlett") {
-		return true
+// detectHardwareVendor odczytuje producenta/model z DMI; nie zakłada konkretnego OEM.
+func detectHardwareVendor() string {
+	vendor := strings.TrimSpace(dmiSysVendor())
+	product := strings.TrimSpace(dmiSystemProductName())
+	combined := strings.ToLower(vendor + " " + product)
+
+	switch {
+	case strings.Contains(combined, "hewlett"), strings.Contains(combined, "hpe"), strings.Contains(combined, "proliant"), strings.Contains(combined, "compaq"):
+		return "HPE"
+	case strings.Contains(combined, "dell"), strings.Contains(combined, "poweredge"):
+		return "Dell"
+	case strings.Contains(combined, "lenovo"), strings.Contains(combined, "thinksystem"), strings.Contains(combined, "thinkserver"):
+		return "Lenovo"
+	case strings.Contains(combined, "supermicro"):
+		return "Supermicro"
+	case strings.Contains(combined, "ibm"), strings.Contains(combined, "system x"):
+		return "IBM"
+	case vendor != "":
+		return vendor
+	case product != "":
+		return product
+	default:
+		return "Nieznany"
 	}
-	// Fallback: sys_vendor bywa pusty/nietypowy (np. na niektórych OEM/rebranded
-	// płytach), ale nazwa modelu ("ProLiant", "Compaq") zwykle jednoznacznie
-	// zdradza HP nawet gdy pole producenta samo w sobie tego nie mówi.
-	p := strings.ToLower(dmiSystemProductName())
-	if strings.Contains(p, "proliant") || strings.Contains(p, "compaq") {
-		return true
+}
+
+// isHPServer pozostaje dla zgodności ze starszym UI/API.
+func isHPServer() bool {
+	return detectHardwareVendor() == "HPE"
+}
+
+// hasIPMIInterface sprawdza dostępność lokalnego interfejsu BMC.
+// Odczyt IPMI uruchamiamy na dowolnym wspieranym serwerze, a nie tylko na Dell/HP.
+func hasIPMIInterface() bool {
+	for _, path := range []string{"/dev/ipmi0", "/dev/ipmi/0", "/sys/class/ipmi/ipmi0"} {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
 	}
 	return false
 }
@@ -601,6 +628,9 @@ func ipmitoolAvailable() bool {
 	_, err := runCmd("which", "ipmitool")
 	return err == nil
 }
+
+// ipmiToolAvailableForTemps jest osobnym aliasem dla ścieżki temperatur.
+func ipmiToolAvailableForTemps() bool { return ipmitoolAvailable() }
 
 // parseIPMISensors odpytuje BMC przez "ipmitool sensor list" i rozdziela wynik na:
 //   - tempGroup: temperatury jako SensorGroup, do wspólnej listy z lm-sensors
@@ -635,12 +665,13 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 	fans := buildFanList()
 	groups, _, _ := parseSensorsOutput()
 
-	// Na serwerach HP lm-sensors zwykle nie widzi czujników płyty/wentylatorów
-	// (za kontrolerem Smart Array/iLO) — dociągnij dane z BMC przez IPMI.
-	isHP := isHPServer()
+	// Automatycznie wykryj BMC po lokalnym interfejsie IPMI, niezależnie od OEM.
+	// HPE iLO, Dell iDRAC oraz zgodne kontrolery udostępniają czujniki przez ipmitool.
+	vendor := detectHardwareVendor()
+	isHP := vendor == "HPE"
 	ipmiAvailable := false
 	var ipmiFans []FanInfo
-	if isHP {
+	if hasIPMIInterface() && ipmiToolAvailableForTemps() {
 		if ipmiGroup, ipmiFanList, ipmiErr := parseIPMISensors(); ipmiErr == nil {
 			ipmiAvailable = true
 			if ipmiGroup != nil {
@@ -666,6 +697,8 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 		"i8k_installed":          i8kInstalled(),
 		"hwmon_fans":             len(discoverHwmonFans()) > 0,
 		"is_hp_server":           isHP,
+		"hardware_vendor":        vendor,
+		"ipmi_interface_detected": hasIPMIInterface(),
 		"ipmi_available":         ipmiAvailable,
 		"ipmi_fans_controllable": false, // HP (iLO2/iLO4 bez patcha) nie udostępnia zapisu PWM przez IPMI
 		"auto_mode":              autoOn,
