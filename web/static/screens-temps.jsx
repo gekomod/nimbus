@@ -729,7 +729,7 @@ const SystemTemps = () => {
     </div>
   );
 
-  if (!data?.installed) return (
+  if (!data?.installed && !data?.ipmi_available) return (
     <div className="card" style={{ padding:48, textAlign:'center' }}>
       <Icon name="thermometer" size={48} style={{ opacity:.2, display:'block', margin:'0 auto 20px' }}/>
       <div style={{ fontWeight:700, fontSize:'var(--fs-lg)', marginBottom:10 }}>lm-sensors nie jest zainstalowany</div>
