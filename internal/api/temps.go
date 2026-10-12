@@ -653,7 +653,8 @@ func ilo4FanControlConfigured() bool {
 func ilo4FanCommand(fan, percent int) error {
 	if !ilo4FanControlConfigured() { return fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane") }
 	if fan < 1 || fan > 32 { return fmt.Errorf("nieprawidłowy numer wentylatora") }
-	if percent < 0 || percent > 100 { return fmt.Errorf("procent musi być w zakresie 0–100") }
+	// Ogranicz minimalną prędkość, aby przypadkowy suwak nie zatrzymał chłodzenia.
+	if percent < 20 || percent > 100 { return fmt.Errorf("bezpieczny zakres iLO4 to 20–100%%") }
 	if _, err := runCmd("which", "ssh"); err != nil { return fmt.Errorf("brak klienta SSH") }
 	host := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_HOST"))
 	user := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_USER"))
@@ -663,6 +664,10 @@ func ilo4FanCommand(fan, percent int) error {
 	remote := fmt.Sprintf("fan p %d lock %d", fan, percent)
 	out, err := runCmd("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4", user+"@"+host, remote)
 	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie: %s", strings.TrimSpace(out)) }
+	lowerOut := strings.ToLower(out)
+	for _, rejected := range []string{"unknown command", "invalid command", "not supported", "usage:", "error:"} {
+		if strings.Contains(lowerOut, rejected) { return fmt.Errorf("iLO4 nie potwierdziło sterowania: %s", strings.TrimSpace(out)) }
+	}
 	return nil
 }
 
