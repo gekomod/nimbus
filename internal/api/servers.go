@@ -2,6 +2,9 @@ package api
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -18,13 +21,16 @@ import (
 const serversConfigPath = "/etc/nas-panel/servers.json"
 
 type remoteServer struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	Password string `json:"password,omitempty"`
-	KeyPath  string `json:"key_path,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Mode       string `json:"mode,omitempty"`
+	Username   string `json:"username,omitempty"`
+	Password   string `json:"password,omitempty"`
+	KeyPath    string `json:"key_path,omitempty"`
+	AgentToken string `json:"agent_token,omitempty"`
+	AgentCert  string `json:"agent_cert,omitempty"`
 }
 
 var (
@@ -130,6 +136,45 @@ func sshRun(srv remoteServer, cmd string) (string, error) {
 }
 
 // sshReachable sprawdza TCP — bez auth.
+// agentClient ufa wyłącznie certyfikatowi jawnie przekazanemu przy parowaniu węzła.
+func agentClient(srv remoteServer) (*http.Client, error) {
+	if strings.TrimSpace(srv.AgentToken) == "" { return nil, fmt.Errorf("brak tokenu agenta") }
+	if strings.TrimSpace(srv.AgentCert) == "" { return nil, fmt.Errorf("brak certyfikatu TLS agenta") }
+	roots := x509.NewCertPool()
+	if ok := roots.AppendCertsFromPEM([]byte(srv.AgentCert)); !ok {
+		return nil, fmt.Errorf("nieprawidłowy certyfikat PEM agenta")
+	}
+	return &http.Client{Timeout: 8*time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}}, nil
+}
+
+func agentRequest(srv remoteServer, endpoint string, authenticated bool) (map[string]any, error) {
+	client, err := agentClient(srv)
+	if err != nil { return nil, err }
+	base := strings.TrimSpace(srv.Host)
+	if !strings.Contains(base, "://") { base = "https://" + base }
+	u := strings.TrimRight(base, "/")
+	if srv.Port > 0 && !strings.Contains(strings.TrimPrefix(base, "https://"), ":") {
+		u += ":" + itoa(srv.Port)
+	}
+	req, err := http.NewRequest(http.MethodGet, u+endpoint, nil)
+	if err != nil { return nil, err }
+	if authenticated { req.Header.Set("Authorization", "Bearer "+srv.AgentToken) }
+	resp, err := client.Do(req)
+	if err != nil { return nil, fmt.Errorf("agent HTTPS: %w", err) }
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil { return nil, err }
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 { return nil, fmt.Errorf("agent zwrócił HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))) }
+	var data map[string]any
+	if err := json.Unmarshal(body, &data); err != nil { return nil, fmt.Errorf("nieprawidłowa odpowiedź agenta: %w", err) }
+	return data, nil
+}
+
+func agentReachable(srv remoteServer) bool {
+	_, err := agentRequest(srv, "/healthz", false)
+	return err == nil
+}
+
 func sshReachable(srv remoteServer) bool {
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", srv.Host, srv.Port), 3*time.Second)
 	if err != nil {
@@ -159,7 +204,7 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		if srv.ID == "" {
 			srv.ID = strings.ReplaceAll(srv.Host, ".", "-") + "-" + strings.ReplaceAll(srv.Name, " ", "-")
 		}
-		if srv.Port == 0 { srv.Port = 22 }
+		if srv.Mode != "agent" { srv.Mode = "ssh" }; if srv.Port == 0 { if srv.Mode == "agent" { srv.Port = 8765 } else { srv.Port = 22 } }
 
 		remoteServersMu.Lock()
 		remoteServers[srv.ID] = srv
@@ -201,11 +246,15 @@ func (s *Server) handleServerItem(w http.ResponseWriter, r *http.Request) {
 			json.NewDecoder(r.Body).Decode(&updated)
 			updated.ID = id
 			// Zachowaj hasło jeśli nie przesłano nowego
-			if updated.Password == "" {
-				remoteServersMu.Lock()
-				if ex, exists := remoteServers[id]; exists { updated.Password = ex.Password }
-				remoteServersMu.Unlock()
+			remoteServersMu.Lock()
+			if ex, exists := remoteServers[id]; exists {
+				if updated.Password == "" { updated.Password = ex.Password }
+				if updated.AgentToken == "" { updated.AgentToken = ex.AgentToken }
+				if updated.AgentCert == "" { updated.AgentCert = ex.AgentCert }
 			}
+			remoteServersMu.Unlock()
+			if updated.Mode != "agent" { updated.Mode = "ssh" }
+			if updated.Port == 0 { if updated.Mode == "agent" { updated.Port = 8765 } else { updated.Port = 22 } }
 			remoteServersMu.Lock()
 			remoteServers[id] = updated
 			remoteServersMu.Unlock()
@@ -230,11 +279,29 @@ func (s *Server) handleServerItem(w http.ResponseWriter, r *http.Request) {
 	case "sync/status", "sync/install", "sync/restart", "sync/pair":
 		s.handleServerSync(w, r, srv)
 
+	case "agent/inventory", "agent/network", "agent/storage", "agent/diagnostics":
+		if srv.Mode != "agent" { jsonErr(w, "ten serwer używa połączenia SSH", http.StatusBadRequest); return }
+		endpoint := "/api/v1/" + strings.TrimPrefix(action, "agent/")
+		data, err := agentRequest(srv, endpoint, true)
+		if err != nil { jsonErr(w, err.Error(), http.StatusBadGateway); return }
+		jsonOK(w, data)
+
 	case "test":
+		if srv.Mode == "agent" {
+			data, err := agentRequest(srv, "/api/v1/inventory", true)
+			jsonOK(w, map[string]any{"ok": err == nil, "output": data, "error": errStr(err)})
+			return
+		}
 		out, err := run("echo ok")
 		jsonOK(w, map[string]any{"ok": err == nil, "output": out, "error": errStr(err)})
 
 	case "connect":
+		if srv.Mode == "agent" {
+			data, err := agentRequest(srv, "/api/v1/inventory", true)
+			if err != nil { jsonErr(w, "połączenie z agentem nieudane: "+err.Error(), http.StatusBadGateway); return }
+			jsonOK(w, map[string]any{"status":"ok", "id":id, "mode":"agent", "inventory":data})
+			return
+		}
 		out, err := run("echo connected")
 		if err != nil { jsonErr(w, "połączenie nieudane: "+err.Error(), http.StatusBadGateway); return }
 		jsonOK(w, map[string]string{"status": "ok", "id": id, "output": out})
@@ -243,14 +310,15 @@ func (s *Server) handleServerItem(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]string{"status": "ok"})
 
 	case "ping":
-		ok := sshReachable(srv)
+		ok := sshReachable(srv); if srv.Mode == "agent" { ok = agentReachable(srv) }
 		jsonOK(w, map[string]any{"ok": ok, "reachable": ok, "host": srv.Host})
 
 	case "fast-ping", "simple-ping":
-		ok := sshReachable(srv)
+		ok := sshReachable(srv); if srv.Mode == "agent" { ok = agentReachable(srv) }
 		jsonOK(w, map[string]any{"reachable": ok, "host": srv.Host})
 
 	case "status":
+		if srv.Mode == "agent" { _, err := agentRequest(srv, "/api/v1/inventory", true); jsonOK(w, map[string]any{"online":err==nil,"host":srv.Host,"error":errStr(err)}); return }
 		_, err := run("uptime")
 		jsonOK(w, map[string]any{"online": err == nil, "host": srv.Host})
 
