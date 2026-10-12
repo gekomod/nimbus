@@ -600,14 +600,15 @@ func parseIPMISensors() (tempGroup *SensorGroup, fans []FanInfo, err error) {
 	if stale { return nil, nil, fmt.Errorf("BMC: dostępny tylko nieaktualny odczyt") }
 	group := &SensorGroup{Name:"IPMI (BMC)", Adapter:"ipmi"}
 	for _, sensor := range live.Sensors {
-		if sensor.Unavailable || sensor.Discrete { continue }
-		if sensor.Unit == "°C" {
+		// Brak odczytu nie oznacza 0°C ani nie powinien usuwać wentylatora z listy.
+		if sensor.Discrete { continue }
+		if sensor.Unit == "°C" && !sensor.Unavailable {
 			group.Sensors = append(group.Sensors, SensorReading{Label:sensor.Name, Temp:sensor.Val, Unit:"°C", Warn:sensor.Warn, Crit:sensor.Crit, Max:sensor.Max})
 		}
 		if sensor.Kind == "fan" {
 			rpm, percent := 0, 0
-			if sensor.Unit == "RPM" { rpm = int(sensor.Val) }
-			if sensor.Unit == "%" { percent = int(sensor.Val) }
+			if !sensor.Unavailable && sensor.Unit == "RPM" { rpm = int(sensor.Val) }
+			if !sensor.Unavailable && sensor.Unit == "%" { percent = int(sensor.Val) }
 			index := len(fans)+1
 			fanIndex := index
 			if m := regexp.MustCompile(`(?i)(?:fan|block|cooling)[^0-9]*([0-9]+)`).FindStringSubmatch(sensor.Name); len(m) == 2 {
