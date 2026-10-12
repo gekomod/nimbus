@@ -289,7 +289,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
             {localPWM} / {pwmMax} <span style={{ color:'var(--fg-dim)', fontWeight:400 }}>({pwmPct}%)</span>
           </span>
         </div>
-        <input type="range" min={fan.pwm_min || 0} max={pwmMax} value={localPWM}
+        <input type="range" min={isILO ? 51 : (fan.pwm_min || 0)} max={pwmMax} value={localPWM}
           disabled={autoMode || changing}
           onChange={e => setLocalPWM(parseInt(e.target.value))}
           onMouseUp={e => applyPWM(parseInt(e.target.value))}
@@ -312,7 +312,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
       {/* Szybkie presety PWM */}
       {canControl && <div style={{ display:'flex', gap:5 }}>
         {[
-          { label:'Stop',  val:0,   color:'var(--fg-dim)' },
+          ...(!isILO ? [{ label:'Stop', val:0, color:'var(--fg-dim)' }] : []),
           { label:'25%',   val:64,  color:'var(--ok)' },
           { label:'50%',   val:128, color:'var(--ok)' },
           { label:'75%',   val:192, color:'var(--warn)' },
@@ -440,6 +440,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
         body: JSON.stringify({ enable: next, preset }),
       });
       const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Nie udało się zmienić trybu');
       if (d.auto !== undefined) setAutoMode(d.auto);
       if (d.preset) setPreset(d.preset);
     } catch { setAutoMode(!next); }
