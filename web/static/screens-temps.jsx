@@ -222,6 +222,7 @@ const AutoModeBanner = ({ preset, avgRpm, hottest }) => {
 const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
   const [localPWM, setLocalPWM] = React.useState(fan.pwm >= 0 ? fan.pwm : 128);
   const [changing,  setChanging]  = React.useState(false);
+  const [controlError, setControlError] = React.useState('');
 
   React.useEffect(() => {
     if (fan.pwm >= 0) setLocalPWM(fan.pwm);
@@ -253,7 +254,11 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
         body: JSON.stringify(body),
       });
       const d = await r.json();
+      if (!r.ok) throw new Error(d.error || d.message || 'Sterowanie wentylatorem zostało odrzucone');
+      setControlError('');
       if (d.fans) onFansUpdate && onFansUpdate(d.fans);
+    } catch (e) {
+      setControlError(e?.message || 'Nie udało się sterować wentylatorem');
     } finally { setTimeout(() => setChanging(false), 400); }
   };
 
@@ -281,6 +286,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
         </div>
       </div>
 
+      {controlError && <div role="alert" style={{ marginBottom:10, padding:'8px 10px', borderRadius:6, color:'var(--err)', background:'color-mix(in oklch, var(--err) 8%, transparent)', fontSize:'var(--fs-xs)' }}>{controlError}</div>}
       {/* Suwak PWM */}
       {canControl ? <div style={{ marginBottom:10 }}>
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
