@@ -220,11 +220,11 @@ const AutoModeBanner = ({ preset, avgRpm, hottest }) => {
 };
 
 const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
-  const [localPWM, setLocalPWM] = React.useState(fan.pwm ?? 128);
+  const [localPWM, setLocalPWM] = React.useState(fan.pwm >= 0 ? fan.pwm : 128);
   const [changing,  setChanging]  = React.useState(false);
 
   React.useEffect(() => {
-    if (fan.pwm != null) setLocalPWM(fan.pwm);
+    if (fan.pwm >= 0) setLocalPWM(fan.pwm);
   }, [fan.pwm]);
 
   const pwmMax  = fan.pwm_max || 255;
@@ -284,7 +284,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
       {/* Suwak PWM */}
       {canControl ? <div style={{ marginBottom:10 }}>
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
-          <span style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>PWM</span>
+          <span style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>{isILO ? 'Ustawiana prędkość' : 'PWM'}</span>
           <span style={{ fontFamily:'var(--font-mono)', fontSize:'var(--fs-sm)', fontWeight:600, color:pctColor }}>
             {localPWM} / {pwmMax} <span style={{ color:'var(--fg-dim)', fontWeight:400 }}>({pwmPct}%)</span>
           </span>
