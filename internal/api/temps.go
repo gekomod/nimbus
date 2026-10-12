@@ -610,15 +610,18 @@ func parseIPMISensors() (tempGroup *SensorGroup, fans []FanInfo, err error) {
 			group.Sensors = append(group.Sensors, SensorReading{Label:sensor.Name, Temp:sensor.Val, Unit:"°C", Warn:sensor.Warn, Crit:sensor.Crit, Max:sensor.Max})
 		}
 		if sensor.Kind == "fan" {
-			rpm, percent := 0, 0
+			rpm, percent, pwm := 0, 0, -1
 			if !sensor.Unavailable && sensor.Unit == "RPM" { rpm = int(sensor.Val) }
-			if !sensor.Unavailable && sensor.Unit == "%" { percent = int(sensor.Val) }
+			if !sensor.Unavailable && sensor.Unit == "%" {
+				percent = int(sensor.Val)
+				pwm = percent * 255 / 100
+			}
 			index := len(fans)+1
 			fanIndex := index
 			if m := regexp.MustCompile(`(?i)(?:fan|block|cooling)[^0-9]*([0-9]+)`).FindStringSubmatch(sensor.Name); len(m) == 2 {
 				if parsed, err := strconv.Atoi(m[1]); err == nil && parsed > 0 && parsed <= 32 { fanIndex = parsed }
 			}
-			fans = append(fans, FanInfo{Index:fanIndex, Name:fmt.Sprintf("ipmi_fan%d",fanIndex), Label:sensor.Name, Loc:"BMC / iLO", RPM:rpm, PWMPct:percent, PWM:percent*255/100, PWMMin:0, PWMMax:255, Mode:-1, I8kIdx:-1, ControlMethod:"ipmi-readonly", Controllable:false})
+			fans = append(fans, FanInfo{Index:fanIndex, Name:fmt.Sprintf("ipmi_fan%d",fanIndex), Label:sensor.Name, Loc:"BMC / iLO", RPM:rpm, PWMPct:percent, PWM:pwm, PWMMin:0, PWMMax:255, Mode:-1, I8kIdx:-1, ControlMethod:"ipmi-readonly", Controllable:false})
 		}
 	}
 	if len(group.Sensors)==0 { group=nil }
