@@ -59,7 +59,7 @@ const SrvModal = ({ title, sub, onClose, width = 560, children, footer }) => (
 
 // ─── Formularz dodawania/edycji serwera ─────────────────────────────────────
 const ServerForm = ({ initial, onSave, onClose }) => {
-  const [form, setForm] = React.useState(initial || { name:'', host:'', port:22, username:'root', password:'', key_path:'' });
+  const [form, setForm] = React.useState(initial ? { ...initial, mode: initial.mode || 'ssh', agent_token:'', agent_cert:'' } : { name:'', host:'', port:22, mode:'ssh', username:'root', password:'', key_path:'', agent_token:'', agent_cert:'' });
   const [busy, setBusy] = React.useState(false);
   const [err,  setErr]  = React.useState('');
 
@@ -67,6 +67,9 @@ const ServerForm = ({ initial, onSave, onClose }) => {
 
   const save = async () => {
     if (!form.name || !form.host) { setErr('Nazwa i adres IP są wymagane'); return; }
+    if (form.mode === 'agent' && !initial?.id && (!form.agent_token.trim() || !form.agent_cert.trim())) {
+      setErr('Dla agenta wymagany jest token oraz certyfikat TLS'); return;
+    }
     setBusy(true); setErr('');
     try {
       const method = initial?.id ? 'PUT' : 'POST';
@@ -74,7 +77,7 @@ const ServerForm = ({ initial, onSave, onClose }) => {
       const r = await fetch(url, {
         method, credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, port: parseInt(form.port) || 22 }),
+        body: JSON.stringify({ ...form, port: parseInt(form.port) || (form.mode === 'agent' ? 8765 : 22) }),
       });
       if (!r.ok) throw new Error(await r.text());
       const d = await r.json();
@@ -97,7 +100,7 @@ const ServerForm = ({ initial, onSave, onClose }) => {
   return (
     <SrvModal
       title={initial?.id ? 'Edytuj serwer' : 'Dodaj serwer'}
-      sub="Połączenie SSH do zdalnego hosta"
+      sub={form.mode === 'agent' ? 'Bezpieczne HTTPS · Nimbus Node Agent' : 'Połączenie SSH do zdalnego hosta'}
       onClose={onClose}
       footer={<>
         <button className="btn" onClick={onClose}>Anuluj</button>
@@ -105,25 +108,42 @@ const ServerForm = ({ initial, onSave, onClose }) => {
       </>}
     >
       {field('Nazwa serwera', 'name', 'text', 'np. Homelab #1')}
-      <div style={{display:'grid',gridTemplateColumns:'1fr 100px',gap:12}}>
-        <div style={{display:'flex',flexDirection:'column',gap:5,marginBottom:14}}>
-          <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontWeight:500,
-            letterSpacing:'.04em',textTransform:'uppercase'}}>Adres IP / hostname</label>
-          <input type="text" value={form.host} onChange={e=>set('host',e.target.value)} placeholder="192.168.1.100"
-            style={{height:36,padding:'0 12px',background:'var(--bg-2)',border:'1px solid var(--line-strong)',
-              borderRadius:7,color:'var(--fg)',fontSize:'var(--fs-base)',outline:'none',fontFamily:'var(--font-mono)'}}/>
+      <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
+        <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontWeight:500,letterSpacing:'.04em',textTransform:'uppercase'}}>Metoda połączenia</label>
+        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
+          <button type="button" className={form.mode==='ssh'?'btn primary':'btn'} onClick={()=>{set('mode','ssh');if(!initial)set('port',22);}}>SSH tradycyjne</button>
+          <button type="button" className={form.mode==='agent'?'btn primary':'btn'} onClick={()=>{set('mode','agent');if(!initial)set('port',8765);}}>Nimbus Node Agent</button>
         </div>
-        <div style={{display:'flex',flexDirection:'column',gap:5,marginBottom:14}}>
-          <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontWeight:500,
-            letterSpacing:'.04em',textTransform:'uppercase'}}>Port SSH</label>
-          <input type="number" value={form.port} onChange={e=>set('port',e.target.value)} placeholder="22"
-            style={{height:36,padding:'0 12px',background:'var(--bg-2)',border:'1px solid var(--line-strong)',
-              borderRadius:7,color:'var(--fg)',fontSize:'var(--fs-base)',outline:'none',fontFamily:'var(--font-mono)'}}/>
+        <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>
+          {form.mode==='agent'?'Agent Go przez HTTPS: odczyt systemu, sieci, dysków, ZFS i diagnostyki.':'Standardowe połączenie SSH z loginem i hasłem lub kluczem.'}
         </div>
       </div>
-      {field('Użytkownik SSH', 'username', 'text', 'root')}
-      {field('Hasło SSH', 'password', 'password', '(opcjonalne jeśli używasz klucza)')}
-      {field('Ścieżka do klucza SSH', 'key_path', 'text', '/home/user/.ssh/id_rsa')}
+      <div style={{display:'grid',gridTemplateColumns:'1fr 100px',gap:12}}>
+        <div style={{display:'flex',flexDirection:'column',gap:5,marginBottom:14}}>
+          <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontWeight:500,letterSpacing:'.04em',textTransform:'uppercase'}}>Adres IP / hostname</label>
+          <input type="text" value={form.host} onChange={e=>set('host',e.target.value)} placeholder={form.mode==='agent'?'192.168.31.170':'192.168.1.100'}
+            style={{height:36,padding:'0 12px',background:'var(--bg-2)',border:'1px solid var(--line-strong)',borderRadius:7,color:'var(--fg)',fontSize:'var(--fs-base)',outline:'none',fontFamily:'var(--font-mono)'}}/>
+        </div>
+        <div style={{display:'flex',flexDirection:'column',gap:5,marginBottom:14}}>
+          <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontWeight:500,letterSpacing:'.04em',textTransform:'uppercase'}}>Port {form.mode==='agent'?'HTTPS':'SSH'}</label>
+          <input type="number" value={form.port} onChange={e=>set('port',e.target.value)} placeholder={form.mode==='agent'?'8765':'22'}
+            style={{height:36,padding:'0 12px',background:'var(--bg-2)',border:'1px solid var(--line-strong)',borderRadius:7,color:'var(--fg)',fontSize:'var(--fs-base)',outline:'none',fontFamily:'var(--font-mono)'}}/>
+        </div>
+      </div>
+      {form.mode==='ssh' ? <>
+        {field('Użytkownik SSH', 'username', 'text', 'root')}
+        {field('Hasło SSH', 'password', 'password', '(opcjonalne jeśli używasz klucza)')}
+        {field('Ścieżka do klucza SSH', 'key_path', 'text', '/home/user/.ssh/id_rsa')}
+      </> : <>
+        {field('Token Bearer agenta', 'agent_token', 'password', initial?.id?'Pozostaw puste, aby zachować zapisany token':'Token z /etc/nimbus-node/token')}
+        <div style={{display:'flex',flexDirection:'column',gap:5,marginBottom:14}}>
+          <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)',fontWeight:500,letterSpacing:'.04em',textTransform:'uppercase'}}>Certyfikat TLS agenta (PEM)</label>
+          <textarea value={form.agent_cert} onChange={e=>set('agent_cert',e.target.value)} rows={5}
+            placeholder={initial?.id?'Pozostaw puste, aby zachować zapisany certyfikat':'Wklej pełną zawartość pliku tls.crt'}
+            style={{padding:12,background:'var(--bg-2)',border:'1px solid var(--line-strong)',borderRadius:7,color:'var(--fg)',fontSize:'var(--fs-sm)',outline:'none',fontFamily:'var(--font-mono)',resize:'vertical'}}/>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>Certyfikat musi pochodzić z zaufanego kanału. Nimbus będzie weryfikował TLS względem tego certyfikatu.</div>
+        </div>
+      </>}
       {err && <div style={{padding:'10px 14px',background:'color-mix(in oklch,var(--err) 12%,transparent)',
         border:'1px solid color-mix(in oklch,var(--err) 30%,transparent)',borderRadius:6,
         color:'var(--err)',fontSize:'var(--fs-sm)'}}>{err}</div>}
@@ -788,7 +808,7 @@ const Servers = () => {
                     <div style={{fontWeight:600,fontSize:'var(--fs-base)',
                       whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{srv.name}</div>
                     <div style={{color:'var(--fg-muted)',fontSize:'var(--fs-xs)',fontFamily:'var(--font-mono)',marginTop:1}}>
-                      {srv.username}@{srv.host}
+                      {srv.mode==='agent'?'Nimbus Agent':(srv.username||'root')}@{srv.host}
                     </div>
                   </div>
                   <div style={{display:'flex',alignItems:'center',gap:6}}>
@@ -805,9 +825,9 @@ const Servers = () => {
                   <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'6px 12px',marginBottom:14}}>
                     {[
                       ['Adres IP', srv.host],
-                      ['Port SSH', srv.port],
-                      ['Użytkownik', srv.username],
-                      ['Auth', srv.key_path ? 'Klucz SSH' : 'Hasło'],
+                      ['Typ połączenia', srv.mode==='agent'?'Nimbus Agent':'SSH'],
+                      [srv.mode==='agent'?'Port HTTPS':'Port SSH', srv.port],
+                      ...(srv.mode==='agent' ? [['API','Read-only']] : [['Użytkownik', srv.username], ['Auth', srv.key_path ? 'Klucz SSH' : 'Hasło']]),
                     ].map(([k,v]) => (
                       <div key={k}>
                         <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',textTransform:'uppercase',
