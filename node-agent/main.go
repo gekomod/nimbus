@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -24,7 +25,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func commandOutput(name string, args ...string) string {
-	ctx, cancel := contextWithTimeout(3 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	b, err := cmd.CombinedOutput()
@@ -34,14 +35,27 @@ func commandOutput(name string, args ...string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// Isolated helper keeps all external commands bounded by a short timeout.
-func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), d)
-}
-
 func main() {
-	listen := flag.String("listen", "127.0.0.1:8765", "HTTP listen address (loopback by default)")
+	listen := flag.String("listen", "127.0.0.1:8765", "HTTPS listen address")
+	tokenFile := flag.String("token-file", "/etc/nimbus-node/token", "file containing the bearer token")
+	certFile := flag.String("tls-cert", "/etc/nimbus-node/tls.crt", "TLS certificate file")
+	keyFile := flag.String("tls-key", "/etc/nimbus-node/tls.key", "TLS private key file")
 	flag.Parse()
+
+	tokenBytes, err := os.ReadFile(*tokenFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nimbus-node: cannot read token file %s: %v\n", *tokenFile, err)
+		os.Exit(1)
+	}
+	token := strings.TrimSpace(string(tokenBytes))
+	if len(token) < 32 {
+		fmt.Fprintln(os.Stderr, "nimbus-node: bearer token must be at least 32 characters")
+		os.Exit(1)
+	}
+	if st, err := os.Stat(*keyFile); err != nil || st.Mode().Perm()&0077 != 0 {
+		fmt.Fprintln(os.Stderr, "nimbus-node: TLS private key must exist and have permissions 0600 or stricter")
+		os.Exit(1)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +80,9 @@ func main() {
 		for _, iface := range ifaces {
 			addrs, _ := iface.Addrs()
 			addrStrings := make([]string, 0, len(addrs))
-			for _, addr := range addrs { addrStrings = append(addrStrings, addr.String()) }
+			for _, addr := range addrs {
+				addrStrings = append(addrStrings, addr.String())
+			}
 			out = append(out, response{"name": iface.Name, "index": iface.Index, "mtu": iface.MTU, "mac": iface.HardwareAddr.String(), "flags": iface.Flags.String(), "addresses": addrStrings})
 		}
 		writeJSON(w, http.StatusOK, response{"interfaces": out})
@@ -89,22 +105,29 @@ func main() {
 		})
 	})
 
+	authenticated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				writeJSON(w, http.StatusUnauthorized, response{"error": "unauthorized"})
+				return
+			}
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		mux.ServeHTTP(w, r)
+	})
+
 	server := &http.Server{
-		Addr: *listen, Handler: securityHeaders(mux),
+		Addr: *listen, Handler: authenticated,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	fmt.Printf("Nimbus Node Agent listening on %s (read-only scaffold)\n", *listen)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	fmt.Printf("Nimbus Node Agent HTTPS listening on %s (read-only API)\n", *listen)
+	if err := server.ListenAndServeTLS(*certFile, *keyFile); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintln(os.Stderr, "nimbus-node:", err)
 		os.Exit(1)
 	}
-}
-
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		next.ServeHTTP(w, r)
-	})
 }
