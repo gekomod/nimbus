@@ -494,7 +494,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
             <div><div className="card-title">Tryb pracy</div><div className="card-sub">Sterowanie automatyczne lub ręczne</div></div>
             <div className="card-actions">
               <span style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>{data?.is_hp_server ? 'iLO 4' : (autoMode?'AUTO':'RĘCZNY')}</span>
-              {!data?.is_hp_server && <div className={"toggle "+(autoMode?'on':'')} onClick={toggleAuto}/ >}
+              {!data?.is_hp_server && <div className={"toggle "+(autoMode?'on':'')} onClick={toggleAuto} />}
             </div>
           </div>
           <div className="card-body" style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:10 }}>
