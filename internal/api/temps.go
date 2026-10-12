@@ -693,8 +693,13 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 			ipmiFans[i].Controllable = true
 		}
 	}
-	// Pokazuj BMC/iLO w głównej liście, gdy brak lokalnych fanów hwmon/i8k.
-	if len(fans) == 0 { fans = append(fans, ipmiFans...) }
+	// Na HPE priorytetem jest lista fizycznych wentylatorów z iLO/BMC,
+	// ponieważ hwmon może pokazywać niepowiązane kanały PWM lub niepełne dane.
+	if isHP && len(ipmiFans) > 0 {
+		fans = append([]FanInfo(nil), ipmiFans...)
+	} else if len(fans) == 0 {
+		fans = append(fans, ipmiFans...)
+	}
 
 	fanAutoMu.Lock(); autoOn := fanAutoEnabled; fanAutoMu.Unlock()
 	fanCfgMu.RLock(); cfg := fanCfg; fanCfgMu.RUnlock()
