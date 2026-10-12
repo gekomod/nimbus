@@ -231,6 +231,8 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
   const pwmPct  = Math.round((localPWM / pwmMax) * 100);
   const rpm     = fan.rpm || 0;
   const mode    = fan.mode; // 1=manual,2=auto
+  const canControl = !!fan.controllable || !!fan.pwm_file || Number(fan.i8k_idx) >= 0;
+  const isILO = fan.control_method === 'ilo4-ssh';
 
   const pctColor = pwmPct > 80 ? 'var(--err)' : pwmPct > 50 ? 'var(--warn)' : pwmPct > 20 ? 'var(--ok)' : 'var(--fg-dim)';
 
@@ -240,9 +242,11 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
     try {
       // Używamy pwm_file (ścieżka /sys/.../pwmN) — stabilna identyfikacja
       // niezależna od kolejności wykrywania hwmon
-      const body = fan.pwm_file
-        ? { pwm_file: fan.pwm_file, pwm: val }
-        : { fan: fan.index, pwm: val };
+      const body = isILO
+        ? { pwm_file: 'ilo4:' + fan.index, fan: fan.index, pwm: val }
+        : fan.pwm_file
+          ? { pwm_file: fan.pwm_file, pwm: val }
+          : { fan: fan.index, pwm: val };
       const r = await fetch('/api/fans/control', {
         method:'POST', credentials:'include',
         headers:{'Content-Type':'application/json'},
@@ -266,7 +270,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
           <div style={{ fontWeight:600, fontSize:'var(--fs-sm)', marginBottom:2 }}>{fan.label}</div>
           <div style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>{fan.loc}</div>
           <div style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)', fontFamily:'var(--font-mono)', marginTop:2 }}>
-            {fan.hwmon_path?.replace('/sys/class/hwmon/','') || ''} · {fan.pwm_file?.split('/').pop() || ''}
+            {isILO ? 'iLO 4 · SSH' : (fan.hwmon_path?.replace('/sys/class/hwmon/','') || fan.control_method || '')} {fan.pwm_file?.split('/').pop() || ''}
           </div>
         </div>
         <div style={{ textAlign:'right' }}>
@@ -278,7 +282,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
       </div>
 
       {/* Suwak PWM */}
-      <div style={{ marginBottom:10 }}>
+      {canControl ? <div style={{ marginBottom:10 }}>
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
           <span style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>PWM</span>
           <span style={{ fontFamily:'var(--font-mono)', fontSize:'var(--fs-sm)', fontWeight:600, color:pctColor }}>
@@ -299,10 +303,14 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
           </span>
           <span>{pwmMax}</span>
         </div>
-      </div>
+      </div> : (
+        <div style={{ marginBottom:10, fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>
+          Odczyt tylko do podglądu. Aby sterować iLO 4, skonfiguruj klucz SSH i odblokowane polecenia wentylatorów.
+        </div>
+      )}
 
       {/* Szybkie presety PWM */}
-      <div style={{ display:'flex', gap:5 }}>
+      {canControl && <div style={{ display:'flex', gap:5 }}>
         {[
           { label:'Stop',  val:0,   color:'var(--fg-dim)' },
           { label:'25%',   val:64,  color:'var(--ok)' },
@@ -323,8 +331,8 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
               transition:'all .15s',
             }}>{p.label}</button>
         ))}
-      </div>
-      {autoMode && (
+      </div>}
+      {autoMode && canControl && (
         <div style={{ marginTop:6, fontSize:'var(--fs-xs)', color:'var(--accent)', textAlign:'center' }}>
           ⚙ Tryb automatyczny — wyłącz aby sterować ręcznie
         </div>
@@ -550,12 +558,11 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
           <div className="card-head">
             <div><div className="card-title">Wentylatory</div><div className="card-sub">{fans.length} kanałów · sterowanie {autoMode?'automatyczne':'ręczne'}</div></div>
             <div className="card-actions">
-              <button className="btn sm" onClick={async () => {
+              {data?.hwmon_fans && <button className="btn sm" onClick={async () => {
                 const r = await fetch('/api/fans/control',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({fan:0,pwm:128})});
-                // fan:0 = wszystkie wentylatory przez discoverHwmonFans()
                 const d = await r.json();
                 if (d.fans) setFans(d.fans);
-              }}><Icon name="play" size={11}/> Uruchom (50%)</button>
+              }}><Icon name="play" size={11}/> Uruchom (50%)</button>}
             </div>
           </div>
           <div style={{ padding:'var(--pad-card)', display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:12 }}>
