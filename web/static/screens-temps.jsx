@@ -243,8 +243,10 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
     try {
       // Używamy pwm_file (ścieżka /sys/.../pwmN) — stabilna identyfikacja
       // niezależna od kolejności wykrywania hwmon
+      // IPMI pokazuje wentylatory jako 1–6, ale komendy iLO4 są indeksowane 0–5.
+      const iloIndex = Math.max(0, Number(fan.index || (index + 1)) - 1);
       const body = isILO
-        ? { pwm_file: 'ilo4:' + fan.index, fan: fan.index, pwm: val }
+        ? { pwm_file: 'ilo4:' + iloIndex, fan: iloIndex, pwm: val }
         : fan.pwm_file
           ? { pwm_file: fan.pwm_file, pwm: val }
           : { fan: fan.index, pwm: val };
