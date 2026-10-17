@@ -5,6 +5,8 @@ package api
 
 import (
 	"encoding/json"
+	"context"
+	"os/exec"
 	"fmt"
 	"net/http"
 	"os"
@@ -652,10 +654,94 @@ func isHPServer() bool { return detectHardwareVendor() == "HPE" }
 
 // iLO4 fan control is opt-in. SSH uses the service account's known_hosts and
 // key-based authentication; host-key verification remains enabled.
+type ilo4SSHConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Host     string `json:"host"`
+	User     string `json:"user"`
+	Password string `json:"password,omitempty"`
+}
+
+const ilo4SSHConfigPath = "/var/lib/nimbus/ilo4_ssh.json"
+
+var ilo4ConfigMu sync.RWMutex
+
+func loadILO4SSHConfig() ilo4SSHConfig {
+	var cfg ilo4SSHConfig
+	if b, err := os.ReadFile(ilo4SSHConfigPath); err == nil { _ = json.Unmarshal(b, &cfg) }
+	// Keep environment-based key authentication as a backwards-compatible fallback.
+	if cfg.Host == "" { cfg.Host = strings.TrimSpace(os.Getenv("NIMBUS_ILO4_HOST")) }
+	if cfg.User == "" { cfg.User = strings.TrimSpace(os.Getenv("NIMBUS_ILO4_USER")) }
+	if os.Getenv("NIMBUS_ILO4_FAN_CONTROL") == "1" { cfg.Enabled = true }
+	return cfg
+}
+
+func saveILO4SSHConfig(cfg ilo4SSHConfig) error {
+	if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.User) == "" { return fmt.Errorf("podaj adres iLO i użytkownika") }
+	if strings.ContainsAny(cfg.Host, " \\t\\r\\n/@") || strings.HasPrefix(cfg.Host, "-") || strings.ContainsAny(cfg.User, " \\t\\r\\n/@") || strings.HasPrefix(cfg.User, "-") {
+		return fmt.Errorf("nieprawidłowy host lub użytkownik iLO")
+	}
+	if err := os.MkdirAll("/var/lib/nimbus", 0700); err != nil { return err }
+	b, err := json.Marshal(cfg); if err != nil { return err }
+	tmp := ilo4SSHConfigPath + ".tmp"
+	if err = os.WriteFile(tmp, b, 0600); err != nil { return err }
+	if err = os.Chmod(tmp, 0600); err != nil { _ = os.Remove(tmp); return err }
+	return os.Rename(tmp, ilo4SSHConfigPath)
+}
+
 func ilo4FanControlConfigured() bool {
-	return os.Getenv("NIMBUS_ILO4_FAN_CONTROL") == "1" &&
-		strings.TrimSpace(os.Getenv("NIMBUS_ILO4_HOST")) != "" &&
-		strings.TrimSpace(os.Getenv("NIMBUS_ILO4_USER")) != ""
+	cfg := loadILO4SSHConfig()
+	return cfg.Enabled && strings.TrimSpace(cfg.Host) != "" && strings.TrimSpace(cfg.User) != ""
+}
+
+func runILO4SSH(remote string) (string, error) {
+	cfg := loadILO4SSHConfig()
+	if !cfg.Enabled || cfg.Host == "" || cfg.User == "" { return "", fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane") }
+	if _, err := exec.LookPath("ssh"); err != nil { return "", fmt.Errorf("brak klienta SSH") }
+	args := []string{"-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=4","-o","NumberOfPasswordPrompts=1"}
+	var cmd *exec.Cmd
+	if cfg.Password != "" {
+		sshpass, err := exec.LookPath("sshpass")
+		if err != nil { return "", fmt.Errorf("dla logowania hasłem zainstaluj pakiet sshpass; alternatywnie skonfiguruj klucz SSH") }
+		args = append([]string{"-e"}, args...)
+		args = append(args, cfg.User+"@"+cfg.Host, remote)
+		cmd = exec.Command(sshpass, args...)
+		cmd.Env = append(os.Environ(), "SSHPASS="+cfg.Password, "LC_ALL=C")
+	} else {
+		args = append(args, "-o","BatchMode=yes", cfg.User+"@"+cfg.Host, remote)
+		cmd = exec.Command("ssh", args...)
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second); defer cancel()
+	cmd = exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	if cfg.Password != "" { cmd.Env = append(cmd.Env, "SSHPASS="+cfg.Password) }
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil { return strings.TrimSpace(string(out)), fmt.Errorf("przekroczono czas połączenia z iLO") }
+	return strings.TrimSpace(string(out)), err
+}
+
+func (s *Server) handleILO4SSHConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := loadILO4SSHConfig()
+		jsonOK(w, map[string]any{"enabled":cfg.Enabled,"host":cfg.Host,"user":cfg.User,"password_set":cfg.Password != ""})
+	case http.MethodPost:
+		var req ilo4SSHConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "nieprawidłowy JSON", 400); return }
+		// Puste hasło przy aktualizacji oznacza zachowaj zapisane hasło.
+		old := loadILO4SSHConfig()
+		if req.Password == "" { req.Password = old.Password }
+		if err := saveILO4SSHConfig(req); err != nil { jsonErr(w, err.Error(), 400); return }
+		jsonOK(w, map[string]any{"ok":true,"password_set":req.Password != ""})
+	default: jsonErr(w, "method not allowed", 405)
+	}
+}
+
+func (s *Server) handleILO4SSHTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", 405); return }
+	out, err := runILO4SSH("help")
+	if err != nil { jsonErr(w, "Test SSH iLO nie powiódł się: "+strings.TrimSpace(out)+" "+err.Error(), 502); return }
+	jsonOK(w, map[string]any{"ok":true,"message":"Połączenie SSH z iLO działa.","output":out})
 }
 
 func ilo4FanCommand(fan, percent int) error {
@@ -663,14 +749,8 @@ func ilo4FanCommand(fan, percent int) error {
 	if fan < 1 || fan > 32 { return fmt.Errorf("nieprawidłowy numer wentylatora") }
 	// Ogranicz minimalną prędkość, aby przypadkowy suwak nie zatrzymał chłodzenia.
 	if percent < 20 || percent > 100 { return fmt.Errorf("bezpieczny zakres iLO4 to 20–100%%") }
-	if _, err := runCmd("which", "ssh"); err != nil { return fmt.Errorf("brak klienta SSH") }
-	host := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_HOST"))
-	user := strings.TrimSpace(os.Getenv("NIMBUS_ILO4_USER"))
-	if strings.ContainsAny(host, " \t\r\n/@") || strings.HasPrefix(host, "-") || strings.ContainsAny(user, " \t\r\n/@") || strings.HasPrefix(user, "-") {
-		return fmt.Errorf("nieprawidłowy host lub użytkownik iLO4")
-	}
 	remote := fmt.Sprintf("fan p %d lock %d", fan, percent)
-	out, err := runCmd("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4", user+"@"+host, remote)
+	out, err := runILO4SSH(remote)
 	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie: %s", strings.TrimSpace(out)) }
 	lowerOut := strings.ToLower(out)
 	for _, rejected := range []string{"unknown command", "invalid command", "not supported", "usage:", "error:"} {
