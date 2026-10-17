@@ -694,8 +694,15 @@ func ilo4FanControlConfigured() bool {
 }
 
 func runILO4SSH(remote string) (string, error) {
-	cfg := loadILO4SSHConfig()
-	if !cfg.Enabled || cfg.Host == "" || cfg.User == "" { return "", fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane") }
+	return runILO4SSHWithConfig(loadILO4SSHConfig(), remote, true)
+}
+
+// Test połączenia sprawdza zapisane dane SSH niezależnie od tego, czy sterowanie
+// wentylatorami zostało już włączone. Samo sterowanie nadal wymaga Enabled=true.
+func runILO4SSHWithConfig(cfg ilo4SSHConfig, remote string, requireEnabled bool) (string, error) {
+	if (requireEnabled && !cfg.Enabled) || strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.User) == "" {
+		return "", fmt.Errorf("brak zapisanej konfiguracji iLO4: zapisz adres i użytkownika; włącz sterowanie tylko jeśli chcesz sterować wentylatorami")
+	}
 	if _, err := exec.LookPath("ssh"); err != nil { return "", fmt.Errorf("brak klienta SSH") }
 	args := []string{"-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=4","-o","KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1","-o","HostKeyAlgorithms=+ssh-rsa","-o","NumberOfPasswordPrompts=1"}
 	var cmd *exec.Cmd
@@ -740,7 +747,9 @@ func (s *Server) handleILO4SSHConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleILO4SSHTest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", 405); return }
-	out, err := runILO4SSH("help")
+	// Testuj połączenie na podstawie zapisanych danych nawet wtedy, gdy
+	// przełącznik sterowania wentylatorami jest wyłączony.
+	out, err := runILO4SSHWithConfig(loadILO4SSHConfig(), "help", false)
 	if err != nil { jsonErr(w, "Test SSH iLO nie powiódł się: "+strings.TrimSpace(out)+" "+err.Error(), 502); return }
 	jsonOK(w, map[string]any{"ok":true,"message":"Połączenie SSH z iLO działa.","output":out})
 }
