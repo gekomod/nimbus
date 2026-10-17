@@ -702,9 +702,10 @@ func runILO4SSH(remote string) (string, error) {
 	if cfg.Password != "" {
 		sshpass, err := exec.LookPath("sshpass")
 		if err != nil { return "", fmt.Errorf("dla logowania hasłem zainstaluj pakiet sshpass; alternatywnie skonfiguruj klucz SSH") }
-		args = append([]string{"-e"}, args...)
-		args = append(args, cfg.User+"@"+cfg.Host, remote)
-		cmd = exec.Command(sshpass, args...)
+		// sshpass options must come before the SSH command; pass SSH options
+		// after "ssh" so they are not parsed as sshpass flags.
+		sshArgs := []string{"ssh", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4", "-o", "NumberOfPasswordPrompts=1", cfg.User+"@"+cfg.Host, remote}
+		cmd = exec.Command(sshpass, append([]string{"-e"}, sshArgs...)...)
 		cmd.Env = append(os.Environ(), "SSHPASS="+cfg.Password, "LC_ALL=C")
 	} else {
 		args = append(args, "-o","BatchMode=yes", cfg.User+"@"+cfg.Host, remote)
