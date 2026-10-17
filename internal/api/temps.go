@@ -745,12 +745,15 @@ func (s *Server) handleILO4SSHTest(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{"ok":true,"message":"Połączenie SSH z iLO działa.","output":out})
 }
 
-func ilo4FanCommand(fan, percent int) error {
-	if !ilo4FanControlConfigured() { return fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane") }
-	if fan < 1 || fan > 32 { return fmt.Errorf("nieprawidłowy numer wentylatora") }
-	// Ogranicz minimalną prędkość, aby przypadkowy suwak nie zatrzymał chłodzenia.
-	if percent < 20 || percent > 100 { return fmt.Errorf("bezpieczny zakres iLO4 to 20–100%%") }
-	remote := fmt.Sprintf("fan p %d lock %d", fan, percent)
+func ilo4FanCommand(fan, pwm int) error {
+	if !ilo4FanControlConfigured() { return fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane — włącz je w konfiguracji SSH") }
+	if fan < 0 || fan > 31 { return fmt.Errorf("nieprawidłowy numer wentylatora iLO (dozwolone 0–31)") }
+	// iLO4 Unlock używa surowej wartości PWM 0–255, a nie procentów.
+	// Nie pozwalamy ustawić bardzo niskiego limitu, który mógłby spowodować przegrzanie.
+	if pwm < 51 || pwm > 255 { return fmt.Errorf("bezpieczny zakres iLO4 to 51–255 PWM (około 20–100%%)") }
+	// "max" ustawia limit maksymalnej prędkości. "lock" blokuje wentylator
+	// na stałej wartości i nie jest właściwe dla suwaka limitu prędkości.
+	remote := fmt.Sprintf("fan p %d max %d", fan, pwm)
 	out, err := runILO4SSH(remote)
 	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie: %s", strings.TrimSpace(out)) }
 	lowerOut := strings.ToLower(out)
@@ -853,9 +856,8 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 			fan = parsed
 		}
 		if fan < 1 { jsonErr(w, "fan must be 1 or greater for iLO4", 400); return }
-		percent := int((float64(req.PWM) / 255.0) * 100.0 + 0.5)
-		if err := ilo4FanCommand(fan, percent); err != nil { jsonErr(w, err.Error(), 502); return }
-		jsonOK(w, map[string]any{"status":"ok","pwm":req.PWM,"percent":percent,"fan":fan,"method":"ilo4-ssh"})
+		if err := ilo4FanCommand(fan, req.PWM); err != nil { jsonErr(w, err.Error(), 502); return }
+		jsonOK(w, map[string]any{"status":"ok","pwm":req.PWM,"percent":int((float64(req.PWM)/255.0)*100.0+0.5),"fan":fan,"method":"ilo4-ssh"})
 		return
 	}
 
