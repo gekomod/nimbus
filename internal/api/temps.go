@@ -402,15 +402,24 @@ func startFanAutoLoop() {
 				if isNightMode(cfg) { preset = "silent" }
 
 				temp := cpuTempNow()
+				if isHPServer() && ilo4FanControlConfigured() {
+					// Brak wiarygodnej temperatury oznacza tryb awaryjny: pełne chłodzenie.
+					limit := 100
+					if temp > 0 { limit = ilo4PresetLimit(temp, preset) }
+					if lastPWM < 0 || abs(limit-lastPWM) >= 3 {
+						if err := setILO4AllFans(limit); err == nil {
+							if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("iLO4 max=%d%% (CPU %.1f°C preset=%s)",limit,temp,preset)) }
+							lastPWM = limit
+						} else {
+							runCmd("logger","-t","nimbus-fan","iLO4 fan control error: "+err.Error())
+						}
+					}
+					continue
+				}
 				newPWM := presetPWM(temp, preset, cfg.ZeroRPM)
-
-				// Hystereza — zmień tylko gdy różnica > 10 PWM jednostek
 				if lastPWM < 0 || abs(newPWM-lastPWM) >= 10 {
 					setAllFansPWM(newPWM)
-					if cfg.LogPWM {
-						runCmd("logger", "-t", "nimbus-fan",
-							fmt.Sprintf("PWM=%d (%.1f°C preset=%s)", newPWM, temp, preset))
-					}
+					if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("PWM=%d (%.1f°C preset=%s)",newPWM,temp,preset)) }
 					lastPWM = newPWM
 				}
 			}
@@ -754,22 +763,49 @@ func (s *Server) handleILO4SSHTest(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{"ok":true,"message":"Połączenie SSH z iLO działa.","output":out})
 }
 
-func ilo4FanCommand(fan, pwm int) error {
+// iLO4 Unlock przyjmuje limit prędkości w procentach (0–100), a numerację
+// wentylatorów zaczyna od 0. Dla DL380 Gen9 obsługujemy 6 kanałów: 0–5.
+func ilo4FanCommand(fan, percent int) error {
 	if !ilo4FanControlConfigured() { return fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane — włącz je w konfiguracji SSH") }
-	if fan < 0 || fan > 31 { return fmt.Errorf("nieprawidłowy numer wentylatora iLO (dozwolone 0–31)") }
-	// iLO4 Unlock używa surowej wartości PWM 0–255, a nie procentów.
-	// Nie pozwalamy ustawić bardzo niskiego limitu, który mógłby spowodować przegrzanie.
-	if pwm < 51 || pwm > 255 { return fmt.Errorf("bezpieczny zakres iLO4 to 51–255 PWM (około 20–100%%)") }
-	// "max" ustawia limit maksymalnej prędkości. "lock" blokuje wentylator
-	// na stałej wartości i nie jest właściwe dla suwaka limitu prędkości.
-	remote := fmt.Sprintf("fan p %d max %d", fan, pwm)
+	if fan < 0 || fan > 5 { return fmt.Errorf("nieprawidłowy numer wentylatora iLO (dozwolone 0–5)") }
+	if percent < 10 || percent > 100 { return fmt.Errorf("bezpieczny zakres limitu iLO4 to 10–100%%") }
+	remote := fmt.Sprintf("fan p %d max %d", fan, percent)
 	out, err := runILO4SSH(remote)
-	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie: %s", strings.TrimSpace(out)) }
+	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie fan p %d max %d: %s", fan, percent, strings.TrimSpace(out)) }
 	lowerOut := strings.ToLower(out)
 	for _, rejected := range []string{"unknown command", "invalid command", "not supported", "usage:", "error:"} {
-		if strings.Contains(lowerOut, rejected) { return fmt.Errorf("iLO4 nie potwierdziło sterowania: %s", strings.TrimSpace(out)) }
+		if strings.Contains(lowerOut, rejected) { return fmt.Errorf("iLO4 nie potwierdziło polecenia fan p %d max %d: %s", fan, percent, strings.TrimSpace(out)) }
 	}
 	return nil
+}
+
+// Ustawia wszystkie sześć wentylatorów po kolei i zwraca błąd z numerem
+// kanału, zamiast zgłaszać sukces po nieudanym poleceniu.
+func setILO4AllFans(percent int) error {
+	for fan := 0; fan < 6; fan++ {
+		if err := ilo4FanCommand(fan, percent); err != nil { return err }
+	}
+	return nil
+}
+
+func ilo4PresetLimit(temp float64, preset string) int {
+	type point struct { t float64; p int }
+	var curve []point
+	switch preset {
+	case "silent":
+		curve = []point{{0,10},{40,10},{50,20},{60,40},{70,70},{80,100}}
+	case "turbo":
+		curve = []point{{0,50},{35,50},{45,70},{55,90},{65,100}}
+	default:
+		curve = []point{{0,20},{35,20},{45,30},{55,50},{65,75},{75,100}}
+	}
+	for i:=1; i<len(curve); i++ {
+		if temp <= curve[i].t {
+			a,b:=curve[i-1],curve[i]
+			return a.p + int((temp-a.t)/(b.t-a.t)*float64(b.p-a.p))
+		}
+	}
+	return 100
 }
 
 func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
@@ -864,9 +900,10 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 			if err != nil { jsonErr(w, "invalid iLO fan identifier", 400); return }
 			fan = parsed
 		}
-		if fan < 1 { jsonErr(w, "fan must be 1 or greater for iLO4", 400); return }
-		if err := ilo4FanCommand(fan, req.PWM); err != nil { jsonErr(w, err.Error(), 502); return }
-		jsonOK(w, map[string]any{"status":"ok","pwm":req.PWM,"percent":int((float64(req.PWM)/255.0)*100.0+0.5),"fan":fan,"method":"ilo4-ssh"})
+		percent := int((float64(req.PWM)/255.0)*100.0+0.5)
+		if percent < 10 { percent = 10 }
+		if err := ilo4FanCommand(fan, percent); err != nil { jsonErr(w, err.Error(), 502); return }
+		jsonOK(w, map[string]any{"status":"ok","pwm":req.PWM,"percent":percent,"fan":fan,"method":"ilo4-ssh"})
 		return
 	}
 
@@ -909,20 +946,38 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 	// Krzywa automatyczna Nimbus zapisuje PWM przez hwmon/i8k, a nie przez iLO.
 	// Nie pozwól UI udawać trybu AUTO na serwerze HPE, gdy brakuje lokalnego PWM.
 	if isHPServer() {
-		var probe struct { Enable *bool `json:"enable"` }
+		var probe struct { Enable *bool `json:"enable"`; Preset string `json:"preset"` }
 		_ = json.NewDecoder(r.Body).Decode(&probe)
-		if probe.Enable == nil || *probe.Enable {
-			jsonErr(w, "Automatyczna krzywa iLO4 nie jest skonfigurowana; użyj sterowania ręcznego iLO.", 501)
+		enable := probe.Enable != nil && *probe.Enable
+		if !ilo4FanControlConfigured() {
+			jsonErr(w, "Tryb Auto iLO4 wymaga zapisanej i włączonej konfiguracji SSH.", 400)
 			return
 		}
+		if probe.Preset != "" {
+			fanCfgMu.Lock()
+			if probe.Preset == "silent" || probe.Preset == "balanced" || probe.Preset == "turbo" { fanCfg.Preset = probe.Preset }
+			saveFanConfig(fanCfg)
+			fanCfgMu.Unlock()
+		}
 		fanAutoMu.Lock()
-		if fanAutoEnabled {
+		defer fanAutoMu.Unlock()
+		if enable && !fanAutoEnabled {
+			fanAutoStop = make(chan struct{})
+			fanAutoEnabled = true
+			lastPWM = -1
+			saveFanAutoState(true)
+			startFanAutoLoop()
+		} else if !enable && fanAutoEnabled {
 			close(fanAutoStop)
 			fanAutoEnabled = false
 			saveFanAutoState(false)
+			// Po wyłączeniu Auto pozostaw bezpieczny limit 100% zamiast starego,
+			// potencjalnie niskiego limitu.
+			if err := setILO4AllFans(100); err != nil { jsonErr(w, err.Error(), 502); return }
+			lastPWM = 100
 		}
-		fanAutoMu.Unlock()
-		jsonOK(w, map[string]any{"status":"ok","auto":false})
+		fanCfgMu.RLock(); preset := fanCfg.Preset; fanCfgMu.RUnlock()
+		jsonOK(w, map[string]any{"status":"ok","auto":fanAutoEnabled,"preset":preset})
 		return
 	}
 
@@ -988,6 +1043,13 @@ func (s *Server) handleFanConfig(w http.ResponseWriter, r *http.Request) {
 		if req.NightTo   < 0 || req.NightTo   > 23 { req.NightTo = 6 }
 		fanCfgMu.Lock(); fanCfg = req; saveFanConfig(req); fanCfgMu.Unlock()
 		lastPWM = -1
+		if isHPServer() && ilo4FanControlConfigured() {
+			// Kliknięcie Cichy/Zbalansowany/Turbo od razu aplikuje profil
+			// do wszystkich kanałów 0–5, nie tylko zapisuje go w JSON.
+			limit := map[string]int{"silent":10,"balanced":30,"turbo":100}[req.Preset]
+			if err := setILO4AllFans(limit); err != nil { jsonErr(w, "Profil zapisano, ale iLO4 nie zastosowało go: "+err.Error(), 502); return }
+			lastPWM = limit
+		}
 		jsonOK(w, map[string]any{"status":"ok","config":req})
 	default:
 		jsonErr(w, "method not allowed", 405)
