@@ -404,12 +404,14 @@ func startFanAutoLoop() {
 				temp := cpuTempNow()
 				if isHPServer() && ilo4FanControlConfigured() {
 					// Brak wiarygodnej temperatury oznacza tryb awaryjny: pełne chłodzenie.
-					limit := 100
-					if temp > 0 { limit = ilo4PresetLimit(temp, preset) }
-					if lastPWM < 0 || abs(limit-lastPWM) >= 3 {
-						if err := setILO4AllFans(limit); err == nil {
-							if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("iLO4 max=%d%% (CPU %.1f°C preset=%s)",limit,temp,preset)) }
-							lastPWM = limit
+					percent := 100
+					if temp > 0 { percent = ilo4PresetLimit(temp, preset) }
+					pwm := int(float64(percent)*255.0/100.0 + 0.5)
+					if pwm < 51 { pwm = 51 }
+					if lastPWM < 0 || abs(pwm-lastPWM) >= 5 {
+						if err := setILO4AllFans(pwm); err == nil {
+							if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("iLO4 lock=%d PWM (CPU %.1f°C preset=%s)",pwm,temp,preset)) }
+							lastPWM = pwm
 						} else {
 							runCmd("logger","-t","nimbus-fan","iLO4 fan control error: "+err.Error())
 						}
@@ -763,27 +765,37 @@ func (s *Server) handleILO4SSHTest(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{"ok":true,"message":"Połączenie SSH z iLO działa.","output":out})
 }
 
-// iLO4 Unlock przyjmuje limit prędkości w procentach (0–100), a numerację
-// wentylatorów zaczyna od 0. Dla DL380 Gen9 obsługujemy 6 kanałów: 0–5.
-func ilo4FanCommand(fan, percent int) error {
+// iLO4 Unlock przyjmuje PWM 0–255. "max" tylko ogranicza maksimum;
+// "lock" wymusza konkretną prędkość i jest potrzebny dla ręcznych profili.
+func ilo4FanCommand(fan, pwm int) error {
 	if !ilo4FanControlConfigured() { return fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane — włącz je w konfiguracji SSH") }
 	if fan < 0 || fan > 5 { return fmt.Errorf("nieprawidłowy numer wentylatora iLO (dozwolone 0–5)") }
-	if percent < 10 || percent > 100 { return fmt.Errorf("bezpieczny zakres limitu iLO4 to 10–100%%") }
-	remote := fmt.Sprintf("fan p %d max %d", fan, percent)
+	if pwm < 51 || pwm > 255 { return fmt.Errorf("bezpieczny zakres iLO4 to 51–255 PWM (około 20–100%%)") }
+	remote := fmt.Sprintf("fan p %d lock %d", fan, pwm)
 	out, err := runILO4SSH(remote)
-	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie fan p %d max %d: %s", fan, percent, strings.TrimSpace(out)) }
+	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie fan p %d lock %d: %s", fan, pwm, strings.TrimSpace(out)) }
 	lowerOut := strings.ToLower(out)
 	for _, rejected := range []string{"unknown command", "invalid command", "not supported", "usage:", "error:"} {
-		if strings.Contains(lowerOut, rejected) { return fmt.Errorf("iLO4 nie potwierdziło polecenia fan p %d max %d: %s", fan, percent, strings.TrimSpace(out)) }
+		if strings.Contains(lowerOut, rejected) { return fmt.Errorf("iLO4 nie potwierdziło polecenia fan p %d lock %d: %s", fan, pwm, strings.TrimSpace(out)) }
 	}
 	return nil
 }
 
-// Ustawia wszystkie sześć wentylatorów po kolei i zwraca błąd z numerem
-// kanału, zamiast zgłaszać sukces po nieudanym poleceniu.
-func setILO4AllFans(percent int) error {
+func setILO4AllFans(pwm int) error {
 	for fan := 0; fan < 6; fan++ {
-		if err := ilo4FanCommand(fan, percent); err != nil { return err }
+		if err := ilo4FanCommand(fan, pwm); err != nil { return err }
+	}
+	return nil
+}
+
+func ilo4UnlockAllFans() error {
+	for fan := 0; fan < 6; fan++ {
+		out, err := runILO4SSH(fmt.Sprintf("fan p %d unlock", fan))
+		if err != nil { return fmt.Errorf("iLO4 nie zwolniło blokady wentylatora %d: %s", fan, strings.TrimSpace(out)) }
+		lowerOut := strings.ToLower(out)
+		for _, rejected := range []string{"unknown command", "invalid command", "not supported", "usage:", "error:"} {
+			if strings.Contains(lowerOut, rejected) { return fmt.Errorf("iLO4 nie potwierdziło odblokowania wentylatora %d: %s", fan, strings.TrimSpace(out)) }
+		}
 	}
 	return nil
 }
@@ -900,10 +912,10 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 			if err != nil { jsonErr(w, "invalid iLO fan identifier", 400); return }
 			fan = parsed
 		}
-		percent := int((float64(req.PWM)/255.0)*100.0+0.5)
-		if percent < 10 { percent = 10 }
-		if err := ilo4FanCommand(fan, percent); err != nil { jsonErr(w, err.Error(), 502); return }
-		jsonOK(w, map[string]any{"status":"ok","pwm":req.PWM,"percent":percent,"fan":fan,"method":"ilo4-ssh"})
+		pwm := req.PWM
+		if pwm < 51 { pwm = 51 }
+		if err := ilo4FanCommand(fan, pwm); err != nil { jsonErr(w, err.Error(), 502); return }
+		jsonOK(w, map[string]any{"status":"ok","pwm":pwm,"percent":int((float64(pwm)/255.0)*100.0+0.5),"fan":fan,"method":"ilo4-ssh"})
 		return
 	}
 
@@ -962,21 +974,20 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 		fanAutoMu.Lock()
 		defer fanAutoMu.Unlock()
 		if enable && !fanAutoEnabled {
-			// Najpierw bezpieczny limit 100%; krzywa obniży go po pomiarze temperatury.
-			if err := setILO4AllFans(100); err != nil { jsonErr(w, err.Error(), 502); return }
+			// Najpierw pełna prędkość PWM 255; krzywa dostosuje ją po pomiarze.
+			if err := setILO4AllFans(255); err != nil { jsonErr(w, err.Error(), 502); return }
 			fanAutoStop = make(chan struct{})
 			fanAutoEnabled = true
-			lastPWM = 100
+			lastPWM = 255
 			saveFanAutoState(true)
 			startFanAutoLoop()
 		} else if !enable && fanAutoEnabled {
 			close(fanAutoStop)
 			fanAutoEnabled = false
 			saveFanAutoState(false)
-			// Po wyłączeniu Auto pozostaw bezpieczny limit 100% zamiast starego,
-			// potencjalnie niskiego limitu.
-			if err := setILO4AllFans(100); err != nil { jsonErr(w, err.Error(), 502); return }
-			lastPWM = 100
+			// Po wyłączeniu Auto oddaj sterowanie krzywej termicznej iLO.
+			if err := ilo4UnlockAllFans(); err != nil { jsonErr(w, err.Error(), 502); return }
+			lastPWM = -1
 		}
 		fanCfgMu.RLock(); preset := fanCfg.Preset; fanCfgMu.RUnlock()
 		jsonOK(w, map[string]any{"status":"ok","auto":fanAutoEnabled,"preset":preset})
@@ -1051,10 +1062,12 @@ func (s *Server) handleFanConfig(w http.ResponseWriter, r *http.Request) {
 			// Profil uwzględnia aktualną temperaturę. Przy braku odczytu
 			// używamy 100%, a nie ryzykujemy zbyt niskich obrotów.
 			temp := cpuTempNow()
-			limit := 100
-			if temp > 0 { limit = ilo4PresetLimit(temp, req.Preset) }
-			if err := setILO4AllFans(limit); err != nil { jsonErr(w, "Profil zapisano, ale iLO4 nie zastosowało go: "+err.Error(), 502); return }
-			lastPWM = limit
+			percent := 100
+			if temp > 0 { percent = ilo4PresetLimit(temp, req.Preset) }
+			pwm := int(float64(percent)*255.0/100.0 + 0.5)
+			if pwm < 51 { pwm = 51 }
+			if err := setILO4AllFans(pwm); err != nil { jsonErr(w, "Profil zapisano, ale iLO4 nie zastosowało go: "+err.Error(), 502); return }
+			lastPWM = pwm
 		}
 		jsonOK(w, map[string]any{"status":"ok","config":req})
 	default:
