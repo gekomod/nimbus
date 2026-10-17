@@ -29,7 +29,7 @@ Następnie wykonaj `systemctl daemon-reload` i zrestartuj usługę Nimbus.
 ## Zachowanie i bezpieczeństwo
 
 - Sterowanie jest aktywne tylko po ustawieniu `NIMBUS_ILO4_FAN_CONTROL=1`, hosta i użytkownika.
-- Nimbus wysyła wyłącznie polecenie o stałym kształcie `fan p N lock P`; numer wentylatora jest ograniczony do 1–32, a prędkość do 20–100%.
+- Nimbus wysyła polecenie `fan p N max PWM` — zgodne z iLO4 Unlock. Wartość `PWM` to surowa skala 0–255, nie procenty; interfejs ogranicza ją do 51–255 (około 20–100%), aby nie ustawić skrajnie niskiego limitu. `max` ustawia limit maksymalnej prędkości; `lock` blokuje wentylator na stałej wartości i nie jest używane przez suwak.
 - Nie ma przycisku zatrzymania wentylatora dla iLO4. Dolny limit 20% jest zabezpieczeniem, a nie gwarancją prawidłowej temperatury dla każdego serwera.
 - Gdy iLO nie obsługuje polecenia lub odrzuci je, API zwraca błąd zamiast raportować sukces.
 - Tryb automatycznej krzywej Nimbus przez hwmon nie jest tym samym co automatyka iLO; dla HPE bez lokalnego PWM Nimbus nie udaje, że krzywa AUTO działa.
