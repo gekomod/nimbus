@@ -677,7 +677,7 @@ func loadILO4SSHConfig() ilo4SSHConfig {
 
 func saveILO4SSHConfig(cfg ilo4SSHConfig) error {
 	if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.User) == "" { return fmt.Errorf("podaj adres iLO i użytkownika") }
-	if strings.ContainsAny(cfg.Host, " \\t\\r\\n/@") || strings.HasPrefix(cfg.Host, "-") || strings.ContainsAny(cfg.User, " \\t\\r\\n/@") || strings.HasPrefix(cfg.User, "-") {
+	if strings.ContainsAny(cfg.Host, " \t\r\n/@") || strings.HasPrefix(cfg.Host, "-") || strings.ContainsAny(cfg.User, " \\t\\r\\n/@") || strings.HasPrefix(cfg.User, "-") {
 		return fmt.Errorf("nieprawidłowy host lub użytkownik iLO")
 	}
 	if err := os.MkdirAll("/var/lib/nimbus", 0700); err != nil { return err }
