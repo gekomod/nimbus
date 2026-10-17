@@ -244,6 +244,8 @@ func (s *Server) routes() {
 	a("/api/fans/auto/status", s.handleFanAutoStatus)
 	a("/api/fans/config", s.handleFanConfig)
 	a("/api/fans/debug", s.handleFanDebug)
+	a("/api/fans/ilo4/config", s.handleILO4SSHConfig)
+	a("/api/fans/ilo4/test", s.handleILO4SSHTest)
 
 	// UPS
 	a("/api/ups/status", s.handleUPSStatus)
