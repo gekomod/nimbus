@@ -395,11 +395,11 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
     try {
       const r = await fetch('/api/fans/ilo4/config', {
         method:'POST', credentials:'include', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(iloCfg),
+        body:JSON.stringify({...iloCfg, enabled:testOnly ? true : !!iloCfg.enabled}),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Nie udało się zapisać konfiguracji');
-      setIloCfg(v => ({...v,password:'',password_set:d.password_set || v.password_set}));
+      setIloCfg(v => ({...v,enabled:testOnly ? true : !!v.enabled,password:'',password_set:d.password_set || v.password_set}));
       if (testOnly) {
         const tr = await fetch('/api/fans/ilo4/test',{method:'POST',credentials:'include'});
         const td = await tr.json();
