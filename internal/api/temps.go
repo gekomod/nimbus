@@ -697,14 +697,14 @@ func runILO4SSH(remote string) (string, error) {
 	cfg := loadILO4SSHConfig()
 	if !cfg.Enabled || cfg.Host == "" || cfg.User == "" { return "", fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane") }
 	if _, err := exec.LookPath("ssh"); err != nil { return "", fmt.Errorf("brak klienta SSH") }
-	args := []string{"-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=4","-o","NumberOfPasswordPrompts=1"}
+	args := []string{"-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=4","-o","KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1","-o","HostKeyAlgorithms=+ssh-rsa","-o","NumberOfPasswordPrompts=1"}
 	var cmd *exec.Cmd
 	if cfg.Password != "" {
 		sshpass, err := exec.LookPath("sshpass")
 		if err != nil { return "", fmt.Errorf("dla logowania hasłem zainstaluj pakiet sshpass; alternatywnie skonfiguruj klucz SSH") }
 		// sshpass options must come before the SSH command; pass SSH options
 		// after "ssh" so they are not parsed as sshpass flags.
-		sshArgs := []string{"ssh", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4", "-o", "NumberOfPasswordPrompts=1", cfg.User+"@"+cfg.Host, remote}
+		sshArgs := []string{"ssh", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4", "-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "NumberOfPasswordPrompts=1", cfg.User+"@"+cfg.Host, remote}
 		cmd = exec.Command(sshpass, append([]string{"-e"}, sshArgs...)...)
 		cmd.Env = append(os.Environ(), "SSHPASS="+cfg.Password, "LC_ALL=C")
 	} else {
