@@ -962,9 +962,11 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 		fanAutoMu.Lock()
 		defer fanAutoMu.Unlock()
 		if enable && !fanAutoEnabled {
+			// Najpierw bezpieczny limit 100%; krzywa obniży go po pomiarze temperatury.
+			if err := setILO4AllFans(100); err != nil { jsonErr(w, err.Error(), 502); return }
 			fanAutoStop = make(chan struct{})
 			fanAutoEnabled = true
-			lastPWM = -1
+			lastPWM = 100
 			saveFanAutoState(true)
 			startFanAutoLoop()
 		} else if !enable && fanAutoEnabled {
@@ -1046,7 +1048,11 @@ func (s *Server) handleFanConfig(w http.ResponseWriter, r *http.Request) {
 		if isHPServer() && ilo4FanControlConfigured() {
 			// Kliknięcie Cichy/Zbalansowany/Turbo od razu aplikuje profil
 			// do wszystkich kanałów 0–5, nie tylko zapisuje go w JSON.
-			limit := map[string]int{"silent":10,"balanced":30,"turbo":100}[req.Preset]
+			// Profil uwzględnia aktualną temperaturę. Przy braku odczytu
+			// używamy 100%, a nie ryzykujemy zbyt niskich obrotów.
+			temp := cpuTempNow()
+			limit := 100
+			if temp > 0 { limit = ilo4PresetLimit(temp, req.Preset) }
 			if err := setILO4AllFans(limit); err != nil { jsonErr(w, "Profil zapisano, ale iLO4 nie zastosowało go: "+err.Error(), 502); return }
 			lastPWM = limit
 		}
