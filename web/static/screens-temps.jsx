@@ -381,6 +381,34 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
     zero_rpm: true, hyst: 5, night_mode: false, night_from: 22, night_to: 6, alert_tach: true, log_pwm: false,
   });
   const [saving, setSaving] = React.useState(false);
+  const [iloCfg, setIloCfg] = React.useState({enabled:false,host:'',user:'root',password:'',password_set:false});
+  const [iloBusy, setIloBusy] = React.useState(false);
+  const [iloMessage, setIloMessage] = React.useState('');
+  React.useEffect(() => {
+    fetch('/api/fans/ilo4/config', {credentials:'include'})
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (d) setIloCfg(v => ({...v,...d,password:''})); })
+      .catch(() => {});
+  }, []);
+  const saveIloCfg = async (testOnly=false) => {
+    setIloBusy(true); setIloMessage('');
+    try {
+      const r = await fetch('/api/fans/ilo4/config', {
+        method:'POST', credentials:'include', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(iloCfg),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Nie udało się zapisać konfiguracji');
+      setIloCfg(v => ({...v,password:'',password_set:d.password_set || v.password_set}));
+      if (testOnly) {
+        const tr = await fetch('/api/fans/ilo4/test',{method:'POST',credentials:'include'});
+        const td = await tr.json();
+        if (!tr.ok) throw new Error(td.error || 'Test połączenia nieudany');
+        setIloMessage(td.message || 'Połączenie działa.');
+      } else setIloMessage('Konfiguracja iLO zapisana.');
+    } catch(e) { setIloMessage(e.message || 'Błąd konfiguracji iLO'); }
+    finally { setIloBusy(false); }
+  };
 
   // Wczytaj konfigurację z /api/fans/config przy montowaniu
   React.useEffect(() => {
@@ -552,6 +580,38 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
           <div className="kpi-foot"><span>najszybszy wentylator</span></div>
         </div>
       </div>
+
+      {data?.is_hp_server && <div className="card">
+        <div className="card-head">
+          <div><div className="card-title">Połączenie HPE iLO 4</div><div className="card-sub">Konfiguracja SSH dla iLO 4 Unlocked</div></div>
+          <span className={"badge "+(iloCfg.enabled ? "ok" : "warn")}>{iloCfg.enabled ? "WŁĄCZONE" : "WYŁĄCZONE"}</span>
+        </div>
+        <div className="card-body" style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:12}}>
+          <label style={{display:'flex',flexDirection:'column',gap:6,fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>
+            Adres IP / host iLO
+            <input className="input" value={iloCfg.host||''} placeholder="192.168.31.10" onChange={e=>setIloCfg(v=>({...v,host:e.target.value}))}/>
+          </label>
+          <label style={{display:'flex',flexDirection:'column',gap:6,fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>
+            Użytkownik iLO
+            <input className="input" value={iloCfg.user||''} placeholder="Administrator" onChange={e=>setIloCfg(v=>({...v,user:e.target.value}))}/>
+          </label>
+          <label style={{display:'flex',flexDirection:'column',gap:6,fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>
+            Hasło SSH iLO
+            <input className="input" type="password" autoComplete="new-password" value={iloCfg.password||''} placeholder={iloCfg.password_set ? 'Hasło zapisane — puste zachowuje obecne' : 'Hasło do konta iLO'} onChange={e=>setIloCfg(v=>({...v,password:e.target.value}))}/>
+          </label>
+          <label style={{display:'flex',alignItems:'center',gap:8,fontSize:'var(--fs-sm)'}}>
+            <input type="checkbox" checked={!!iloCfg.enabled} onChange={e=>setIloCfg(v=>({...v,enabled:e.target.checked}))}/> Włącz ręczne sterowanie
+          </label>
+        </div>
+        <div className="card-actions" style={{padding:'0 var(--pad-card) var(--pad-card)',display:'flex',gap:8,flexWrap:'wrap'}}>
+          <button className="btn primary" disabled={iloBusy} onClick={()=>saveIloCfg(false)}>{iloBusy?'Zapisywanie…':'Zapisz konfigurację'}</button>
+          <button className="btn" disabled={iloBusy} onClick={()=>saveIloCfg(true)}>Zapisz i testuj SSH</button>
+          {iloMessage && <div style={{fontSize:'var(--fs-xs)',alignSelf:'center',color:iloMessage.includes('nie')||iloMessage.includes('Błąd')?'var(--err)':'var(--ok)'}}>{iloMessage}</div>}
+        </div>
+        <div style={{padding:'0 var(--pad-card) var(--pad-card)',fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>
+          Hasło jest przechowywane w pliku lokalnym z uprawnieniami 0600. Logowanie hasłem wymaga pakietu <code>sshpass</code>; bez niego użyj klucza SSH. Klucz hosta iLO musi być wcześniej zweryfikowany w <code>known_hosts</code>.
+        </div>
+      </div>}
 
       {/* Karty wentylatorów */}
       {fans.length === 0 ? (
