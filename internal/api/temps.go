@@ -407,7 +407,7 @@ func startFanAutoLoop() {
 					percent := 100
 					if temp > 0 { percent = ilo4PresetLimit(temp, preset) }
 					pwm := int(float64(percent)*255.0/100.0 + 0.5)
-					if pwm < 51 { pwm = 51 }
+					if pwm < 23 { pwm = 23 }
 					if lastPWM < 0 || abs(pwm-lastPWM) >= 5 {
 						if err := setILO4AllFans(pwm); err == nil {
 							if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("iLO4 lock=%d PWM (CPU %.1f°C preset=%s)",pwm,temp,preset)) }
@@ -770,7 +770,7 @@ func (s *Server) handleILO4SSHTest(w http.ResponseWriter, r *http.Request) {
 func ilo4FanCommand(fan, pwm int) error {
 	if !ilo4FanControlConfigured() { return fmt.Errorf("sterowanie iLO4 nie jest skonfigurowane — włącz je w konfiguracji SSH") }
 	if fan < 0 || fan > 5 { return fmt.Errorf("nieprawidłowy numer wentylatora iLO (dozwolone 0–5)") }
-	if pwm < 51 || pwm > 255 { return fmt.Errorf("bezpieczny zakres iLO4 to 51–255 PWM (około 20–100%%)") }
+	if pwm < 23 || pwm > 255 { return fmt.Errorf("zakres iLO4 to 23–255 PWM (około 9–100%%)") }
 	remote := fmt.Sprintf("fan p %d lock %d", fan, pwm)
 	out, err := runILO4SSH(remote)
 	if err != nil { return fmt.Errorf("iLO4 odrzuciło polecenie fan p %d lock %d: %s", fan, pwm, strings.TrimSpace(out)) }
@@ -913,7 +913,7 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 			fan = parsed
 		}
 		pwm := req.PWM
-		if pwm < 51 { pwm = 51 }
+		if pwm < 23 { pwm = 23 }
 		if err := ilo4FanCommand(fan, pwm); err != nil { jsonErr(w, err.Error(), 502); return }
 		jsonOK(w, map[string]any{"status":"ok","pwm":pwm,"percent":int((float64(pwm)/255.0)*100.0+0.5),"fan":fan,"method":"ilo4-ssh"})
 		return
@@ -1065,7 +1065,7 @@ func (s *Server) handleFanConfig(w http.ResponseWriter, r *http.Request) {
 			percent := 100
 			if temp > 0 { percent = ilo4PresetLimit(temp, req.Preset) }
 			pwm := int(float64(percent)*255.0/100.0 + 0.5)
-			if pwm < 51 { pwm = 51 }
+			if pwm < 23 { pwm = 23 }
 			if err := setILO4AllFans(pwm); err != nil { jsonErr(w, "Profil zapisano, ale iLO4 nie zastosowało go: "+err.Error(), 502); return }
 			lastPWM = pwm
 		}
