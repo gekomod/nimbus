@@ -535,8 +535,9 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
             {Object.entries(FAN_PRESETS).map(([key,p]) => {
               const active = preset === key;
               return (
-                <div key={key} onClick={() => !data?.is_hp_server && switchPreset(key)}
-                  style={{ padding:'14px', borderRadius:9, cursor:data?.is_hp_server ? 'not-allowed' : 'pointer', opacity:data?.is_hp_server ? 0.65 : 1,
+                <div key={key} onClick={() => switchPreset(key)}
+                  title={data?.is_hp_server ? 'Zapisz profil i podgląd krzywej; iLO 4 nadal wymaga ręcznego ustawienia wentylatorów' : 'Zmień profil chłodzenia'}
+                  style={{ padding:'14px', borderRadius:9, cursor:'pointer',
                     background: active ? `color-mix(in oklch, ${p.color} 14%, var(--bg-2))` : 'var(--bg-2)',
                     border: '1px solid ' + (active ? p.color : 'var(--line)'),
                     position:'relative', transition:'all .2s' }}>
