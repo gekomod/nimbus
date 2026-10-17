@@ -381,6 +381,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
     zero_rpm: true, hyst: 5, night_mode: false, night_from: 22, night_to: 6, alert_tach: true, log_pwm: false,
   });
   const [saving, setSaving] = React.useState(false);
+  const [profileMessage, setProfileMessage] = React.useState('');
   const [iloCfg, setIloCfg] = React.useState({enabled:false,host:'',user:'root',password:'',password_set:false});
   const [iloBusy, setIloBusy] = React.useState(false);
   const [iloMessage, setIloMessage] = React.useState('');
@@ -444,18 +445,29 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
       log_pwm:    cfg.log_pwm    ?? false,
     };
     try {
-      await fetch('/api/fans/config', {
+      setProfileMessage('');
+      const r = await fetch('/api/fans/config', {
         method:'POST', credentials:'include',
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify(payload),
       });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Nie udało się zastosować profilu wentylatorów');
       if (autoMode) {
-        await fetch('/api/fans/auto', {
+        const ar = await fetch('/api/fans/auto', {
           method:'POST', credentials:'include',
           headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ enable: true, preset: payload.preset }),
         });
+        const ad = await ar.json();
+        if (!ar.ok) throw new Error(ad.error || 'Nie udało się uruchomić trybu Auto');
       }
+      setProfileMessage(data?.is_hp_server
+        ? 'Profil zastosowany do wentylatorów iLO 4 (kanały 0–5).'
+        : 'Profil zapisany.');
+    } catch(e) {
+      setProfileMessage(e?.message || 'Nie udało się zastosować profilu');
+      throw e;
     } finally { setSaving(false); }
   };
 
@@ -483,7 +495,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
   // Zmiana presetu — zapisuje od razu do backendu
   const switchPreset = async (key) => {
     setPreset(key);
-    await saveCfg(key);
+    try { await saveCfg(key); } catch(e) { /* komunikat jest pokazany w panelu */ }
   };
 
   const activeRpm = fans.filter(f => f.rpm > 0);
@@ -497,6 +509,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
   return (
     <div className="col" style={{ gap:'var(--gutter)' }}>
       <style>{FAN_STYLE}</style>
+      {profileMessage && <div role="status" style={{padding:'10px 14px',borderRadius:8,border:'1px solid var(--line)',background:'var(--bg-2)',fontSize:'var(--fs-sm)',color:profileMessage.includes('Nie udało') || profileMessage.includes('odrzuci') || profileMessage.includes('błąd') ? 'var(--err)' : 'var(--fg-muted)'}}>{profileMessage}</div>}
 
       {/* Baner trybu */}
       {autoMode
@@ -514,8 +527,8 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
                   : 'Sterujesz wentylatorami ręcznie. Włącz tryb automatyczny aby system zarządzał chłodzeniem.'}
               </div>
             </div>
-            {!data?.is_hp_server && <button className="btn primary" onClick={toggleAuto}>
-              <Icon name="check" size={13}/> Włącz auto
+            {(!data?.is_hp_server || data?.ilo4_control_configured) && <button className="btn primary" onClick={toggleAuto}>
+              <Icon name={autoMode ? "pause" : "check"} size={13}/> {autoMode ? 'Wyłącz Auto' : 'Włącz Auto'}
             </button>}
           </div>
         )
@@ -528,7 +541,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
             <div><div className="card-title">Tryb pracy</div><div className="card-sub">Sterowanie automatyczne lub ręczne</div></div>
             <div className="card-actions">
               <span style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>{data?.is_hp_server ? 'iLO 4' : (autoMode?'AUTO':'RĘCZNY')}</span>
-              {!data?.is_hp_server && <div className={"toggle "+(autoMode?'on':'')} onClick={toggleAuto} />}
+              {(!data?.is_hp_server || data?.ilo4_control_configured) && <div className={"toggle "+(autoMode?'on':'')} onClick={toggleAuto} title={autoMode?'Wyłącz Auto':'Włącz Auto'} />}
             </div>
           </div>
           <div className="card-body" style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:10 }}>
