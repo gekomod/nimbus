@@ -120,15 +120,19 @@ const FAN_STYLE = `
   .fan-status-grid { grid-template-columns:1fr 1fr; padding-left:12px; padding-right:12px; }
   .fan-status-value { font-size:17px; }
 }
-.fan-tech-grid { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(300px,1fr); gap:14px; align-items:stretch; }
+.fan-health-top { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
+.fan-tech-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-items:stretch; }
+.fan-chart-grid > .card { min-width:0; }
 .fan-tech-grid > .card { min-width:0; overflow:hidden; border:1px solid var(--line); border-radius:12px; }
 .fan-chart-current { display:flex; flex-direction:column; align-items:flex-end; gap:3px; }
 .fan-chart-current span { color:var(--fg-dim); font-size:9px; font-weight:800; letter-spacing:.12em; }
 .fan-chart-current strong { font:700 23px/1.2 var(--font-mono); color:var(--accent); }
 .fan-chart-wrap { padding:8px 14px 0; min-height:165px; }
+.fan-pwm-chart .fan-chart-wrap { min-height:165px; }
+.fan-pwm-chart .fan-temp-chart { height:170px; }
 .fan-temp-chart { display:block; width:100%; height:170px; overflow:visible; }
 .fan-chart-empty { display:grid; place-items:center; min-height:150px; color:var(--fg-muted); text-align:center; font-size:var(--fs-sm); padding:20px; }
-.fan-pwm-history { margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+.fan-pwm-history { margin:0; padding:0; border:0; }
 .fan-pwm-history-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; font-size:var(--fs-xs); color:var(--fg-muted); }
 .fan-pwm-history-head strong { color:var(--fg); font-weight:600; }
 .fan-legend-pwm { display:inline-block; width:14px; height:3px; border-radius:3px; background:var(--ok); margin-right:6px; vertical-align:middle; }
@@ -589,8 +593,22 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
         {data?.auto_last_error && <div className="fan-error-inline" role="alert"><Icon name="alert-triangle" size={14}/>{data.auto_last_error}</div>}
       </div>
 
-      {/* Diagnostyka — wykres wyłącznie z rzeczywistych próbek API */}
-      <div className="fan-tech-grid">
+      {/* Diagnostyka kontrolera — pełna szerokość nad wykresami */
+      <div className="fan-health-top">
+        <section className="card fan-tech-health">
+          <div className="card-head"><div><div className="card-title">Diagnostyka kontrolera</div><div className="card-sub">Stan odczytu i regulatora</div></div><span className={"badge "+(data?.ilo_data_status === 'connected' || data?.ilo_data_status === 'connected_percent' ? 'ok' : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? 'warn' : 'err')}>{data?.ilo_data_status === 'connected' ? 'ONLINE' : data?.ilo_data_status === 'connected_percent' ? 'ONLINE · %' : data?.ilo_data_status === 'connected_no_rpm' ? 'BRAK RPM' : data?.ilo_data_status === 'connected_no_fans' ? 'BRAK WENT.' : data?.ilo_data_status === 'unavailable' ? 'NIEDOSTĘPNE' : data?.ilo_data_status === 'checking' ? 'SPRAWDZANIE' : data?.ilo_data_status === 'error' ? 'BŁĄD' : 'STATUS —'}</span></div>
+          <div className="fan-health-list">
+            <div><span>Kontroler</span><strong>{data?.is_hp_server ? 'HPE iLO 4 / BMC' : 'Lokalne czujniki'}</strong></div>
+            <div><span>Źródło telemetrii</span><strong>{data?.ilo_data_method || 'lm-sensors'}</strong></div>
+            <div><span>Ostatnia próba odczytu</span><strong>{data?.ilo_data_checked_at ? new Date(data.ilo_data_checked_at).toLocaleTimeString('pl-PL') : '—'}</strong></div>
+            <div><span>Zadane PWM regulatora</span><strong>{currentPWMValid ? currentPWM+'%' : 'Brak potwierdzonej wartości'}</strong></div>
+          </div>
+          {(data?.auto_last_error || data?.ilo_data_status === 'error' || data?.ilo_data_status === 'unavailable') && <div className="fan-diagnostic-error"><Icon name="alert-triangle" size={14}/><span>{data?.auto_last_error || data?.ilo_data_message || 'Nie udało się odczytać telemetrii.'}</span></div>}
+          {!data?.auto_last_error && data?.ilo_data_message && <div className="fan-health-message">{data.ilo_data_message}</div>}
+        </section>
+      </div>
+      {/* Wykresy temperatury i PWM obok siebie */}
+      <div className="fan-tech-grid fan-chart-grid">
         <section className="card fan-tech-chart">
           <div className="card-head">
             <div><div className="card-title">Trend temperatury CPU</div><div className="card-sub">Ostatnie {cpuHistoryView.length} próbek · historia Nimbus</div></div>
@@ -603,7 +621,11 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
             </svg> : <div className="fan-chart-empty">Historia temperatury pojawi się po zebraniu co najmniej dwóch próbek.</div>}
           </div>
           <div className="fan-chart-legend"><span><i className="fan-legend-temp"/>Temperatura CPU</span><span>Zakres historii: {cpuHistoryView.length ? cpuHistoryMin+'–'+cpuHistoryMax+'°C' : 'brak próbek'}</span></div>
-          <div className="fan-pwm-history">
+        </section>
+        <section className="card fan-tech-chart fan-pwm-chart">
+          <div className="card-head"><div><div className="card-title">Historia zadanego PWM</div><div className="card-sub">Ostatnie próbki regulatora · interwał 10 s</div></div><div className="fan-chart-current"><span>OSTATNIO</span><strong>{pwmHistoryView.length ? pwmHistoryView[pwmHistoryView.length-1]+'%' : '—'}</strong></div></div>
+          <div className="fan-chart-wrap">
+            <div className="fan-pwm-history">
             <div className="fan-pwm-history-head"><strong>Historia zadanego PWM</strong><span>{pwmHistoryView.length ? pwmHistoryView[pwmHistoryView.length-1]+'%' : 'Brak próbek'}</span></div>
             {pwmHistoryView.length > 1 ? <svg viewBox="0 0 640 76" role="img" aria-label="Historia zadanego PWM podczas pracy automatycznej" className="fan-temp-chart" preserveAspectRatio="none">
               {[0,50,100].map(p => { const y=62-p*0.5; return <g key={p}><line x1="38" x2="628" y1={y} y2={y} stroke="var(--line)" strokeDasharray="3 5"/><text x="30" y={y+3} textAnchor="end" fontSize="10" fill="var(--fg-dim)">{p}%</text></g>; })}
@@ -612,17 +634,8 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
             <div className="fan-chart-legend"><span><i className="fan-legend-pwm"/>PWM zadane przez regulator</span><span>Ostatnie próbki · interwał 10 s</span></div>
           </div>
         </section>
-        <section className="card fan-tech-health">
-          <div className="card-head"><div><div className="card-title">Diagnostyka kontrolera</div><div className="card-sub">Stan odczytu i regulatora</div></div><span className={"badge "+(data?.ilo_data_status === 'connected' || data?.ilo_data_status === 'connected_percent' ? 'ok' : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? 'warn' : 'err')}>{data?.ilo_data_status === 'connected' ? 'ONLINE' : data?.ilo_data_status === 'connected_percent' ? 'ONLINE · %' : data?.ilo_data_status === 'connected_no_rpm' ? 'BRAK RPM' : data?.ilo_data_status === 'connected_no_fans' ? 'BRAK WENT.' : data?.ilo_data_status === 'unavailable' ? 'NIEDOSTĘPNE' : data?.ilo_data_status === 'checking' ? 'SPRAWDZANIE' : data?.ilo_data_status === 'error' ? 'BŁĄD' : 'STATUS —'}</span></div>
-          <div className="fan-health-list">
-            <div><span>Kontroler</span><strong>{data?.is_hp_server ? 'HPE iLO 4 / BMC' : 'Lokalne czujniki'}</strong></div>
-            <div><span>Źródło telemetrii</span><strong>{data?.ilo_data_method || 'lm-sensors'}</strong></div>
-            <div><span>Ostatnia próba odczytu</span><strong>{data?.ilo_data_checked_at ? new Date(data.ilo_data_checked_at).toLocaleTimeString('pl-PL') : '—'}</strong></div>
-            <div><span>Zadane PWM regulatora</span><strong>{currentPWMValid ? currentPWM+'%' : 'Brak potwierdzonej wartości'}</strong></div>
-          </div>
-          {(data?.auto_last_error || data?.ilo_data_status === 'error' || data?.ilo_data_status === 'unavailable') && <div className="fan-diagnostic-error"><Icon name="alert-triangle" size={14}/><span>{data?.auto_last_error || data?.ilo_data_message || 'Nie udało się odczytać telemetrii.'}</span></div>}
-          {!data?.auto_last_error && data?.ilo_data_message && <div className="fan-health-message">{data.ilo_data_message}</div>}
-        </section>
+      
+
       </div>
 
       {/* KPI — tylko prawdziwe dane z API */}
