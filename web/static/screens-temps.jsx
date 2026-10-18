@@ -378,7 +378,7 @@ const FanCurve = ({ preset, color='var(--accent)' }) => {
 };
 
 // ── FanControl — główny komponent zakładki Wentylatory ──────────────────────
-const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }) => {
+const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, iloRefreshing }) => {
   const [preset, setPreset] = React.useState('balanced');
   const [fanCfg, setFanCfg] = React.useState({
     zero_rpm: true, hyst: 5, night_mode: false, night_from: 22, night_to: 6, alert_tach: true, log_pwm: false,
@@ -960,7 +960,7 @@ const SystemTemps = () => {
         <FanControl
           data={data} fans={fans} setFans={setFans}
           autoMode={autoMode} setAutoMode={setAutoMode}
-          i8kInstalled={data?.i8k_installed}
+          i8kInstalled={data?.i8k_installed} iloRefreshing={iloRefreshing}
         />
       )}
 
