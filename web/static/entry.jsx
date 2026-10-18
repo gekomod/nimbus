@@ -43,6 +43,7 @@ import './screens-kvm-workspace.jsx';
 import './screens-network-detail.jsx';
 import './screens-filemanager.jsx';
 import './screens-packages.jsx';
+import './screens-optional-apps.jsx';
 import './screens-downloads-workspace.jsx';
 import './screens-downloads.jsx';
 import './screens-terminal.jsx';
