@@ -74,7 +74,9 @@ window.NAV = [
     { id: "notif",   label: "Powiadomienia",      icon: "bell",   badgeAlert: "1" },
     { id: "users",   label: "Użytkownicy",        icon: "users" },
     { id: "updates", label: "Aktualizacje systemu", icon: "download", badgeAlert: "12" },
-    { id: "packages",label: "Pakiety APT",           icon: "terminal" },
+    { id: "packages",label: "Pakiety APT",
+    { id: "optional_apps", label: "Aplikacje opcjonalne", icon: "package" },
+           icon: "terminal" },
     { id: "settings",label: "Ustawienia",          icon: "settings" },
   ]},
 ];
