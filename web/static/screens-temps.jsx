@@ -128,6 +128,10 @@ const FAN_STYLE = `
 .fan-chart-wrap { padding:8px 14px 0; min-height:165px; }
 .fan-temp-chart { display:block; width:100%; height:170px; overflow:visible; }
 .fan-chart-empty { display:grid; place-items:center; min-height:150px; color:var(--fg-muted); text-align:center; font-size:var(--fs-sm); padding:20px; }
+.fan-pwm-history { margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+.fan-pwm-history-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; font-size:var(--fs-xs); color:var(--fg-muted); }
+.fan-pwm-history-head strong { color:var(--fg); font-weight:600; }
+.fan-legend-pwm { display:inline-block; width:14px; height:3px; border-radius:3px; background:var(--ok); margin-right:6px; vertical-align:middle; }
 .fan-chart-legend { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:10px 16px 14px; color:var(--fg-muted); font-size:var(--fs-xs); border-top:1px solid var(--line); }
 .fan-chart-legend > span:first-child { display:flex; align-items:center; gap:7px; }
 .fan-legend-temp { display:inline-block; width:16px; height:3px; border-radius:3px; background:var(--accent); }
