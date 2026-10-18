@@ -103,6 +103,23 @@ const FAN_STYLE = `
   background-size: 200% 100%;
   animation: auto-sweep 3.5s linear infinite;
 }
+.fan-dashboard { gap:16px !important; }
+.fan-status-card { position:relative; overflow:hidden; border-radius:14px; }
+.fan-status-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding:0 var(--pad-card) var(--pad-card); }
+.fan-status-metric { min-width:0; padding:13px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg-2); }
+.fan-status-value { font:600 20px/1.25 var(--font-mono); color:var(--fg); overflow-wrap:anywhere; margin-top:5px; }
+.fan-section-title { font-size:var(--fs-base); font-weight:700; letter-spacing:-.02em; }
+.fan-card-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; padding:var(--pad-card); }
+.fan-kpi-grid .kpi { min-width:0; border-radius:12px; }
+.fan-kpi-grid .kpi-value { font-variant-numeric:tabular-nums; }
+@media (max-width:760px) {
+  .fan-status-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .fan-card-grid { grid-template-columns:1fr; }
+}
+@media (max-width:480px) {
+  .fan-status-grid { grid-template-columns:1fr 1fr; padding-left:12px; padding-right:12px; }
+  .fan-status-value { font-size:17px; }
+}
 `;
 
 const FAN_PRESETS = {
@@ -516,19 +533,19 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
   const hottest = allSensors.length ? allSensors.reduce((a,b) => a.temp > b.temp ? a : b) : null;
 
   return (
-    <div className="col" style={{ gap:'var(--gutter)' }}>
+    <div className="col fan-dashboard" style={{ gap:'var(--gutter)' }}>
       <style>{FAN_STYLE}</style>
       {profileMessage && <div role="status" style={{padding:'10px 14px',borderRadius:8,border:'1px solid var(--line)',background:'var(--bg-2)',fontSize:'var(--fs-sm)',color:profileMessage.includes('Nie udało') || profileMessage.includes('odrzuci') || profileMessage.includes('błąd') ? 'var(--err)' : 'var(--fg-muted)'}}>{profileMessage}</div>}
 
-      {data?.is_hp_server && <div className="card" style={{borderColor:autoMode ? 'color-mix(in oklch, var(--ok) 45%, var(--line))' : 'var(--line)'}}>
+      {data?.is_hp_server && <div className="card fan-status-card" style={{borderColor:autoMode && !data?.auto_last_error ? 'color-mix(in oklch, var(--ok) 45%, var(--line))' : data?.auto_last_error ? 'color-mix(in oklch, var(--err) 45%, var(--line))' : 'var(--line)'}}>
         <div className="card-head">
           <div><div className="card-title">Sterowanie temperaturą przez Nimbus</div><div className="card-sub">Działa w tle usługi — panel WWW nie musi być otwarty</div></div>
           <span className={"badge "+(autoMode && !data?.auto_last_error ? "ok" : autoMode ? "err" : "warn")}>{autoMode ? (data?.auto_last_error ? "BŁĄD STEROWANIA" : "AUTO AKTYWNE") : "AUTO WYŁĄCZONE"}</span>
         </div>
-        <div className="card-body" style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:12}}>
-          <div><div className="kpi-label">TEMPERATURA CPU</div><div className="kpi-value">{Number(data?.auto_last_temp)>0 ? Number(data.auto_last_temp).toFixed(1)+'°C' : 'brak odczytu'}</div></div>
-          <div><div className="kpi-label">OSTATNIE ZADANE PWM</div><div className="kpi-value">{Number(data?.auto_last_percent)>=0 ? data.auto_last_percent+'%' : '—'}</div></div>
-          <div><div className="kpi-label">OSTATNIA KOREKTA</div><div className="kpi-value" style={{fontSize:'var(--fs-sm)'}}>{data?.auto_last_update ? new Date(data.auto_last_update).toLocaleTimeString('pl-PL') : 'brak wykonanej korekty'}</div></div>
+        <div className="fan-status-grid">
+          <div className="fan-status-metric"><div className="kpi-label">TEMPERATURA CPU</div><div className="fan-status-value">{Number(data?.auto_last_temp)>0 ? Number(data.auto_last_temp).toFixed(1)+'°C' : 'Brak odczytu'}</div><div className="card-sub">Ostatni pomiar regulatora</div></div>
+          <div className="fan-status-metric"><div className="kpi-label">ZADANE PWM</div><div className="fan-status-value">{Number.isFinite(Number(data?.auto_last_percent)) && data?.auto_last_percent !== null ? data.auto_last_percent+'%' : '—'}</div><div className="card-sub">Polecenie dla iLO 4</div></div>
+          <div className="fan-status-metric"><div className="kpi-label">OSTATNIA REGULACJA</div><div className="fan-status-value" style={{fontSize:'var(--fs-sm)'}}>{data?.auto_last_update ? new Date(data.auto_last_update).toLocaleTimeString('pl-PL') : 'Oczekiwanie'}</div><div className="card-sub">{data?.auto_last_update ? new Date(data.auto_last_update).toLocaleDateString('pl-PL') : 'Brak potwierdzonej korekty'}</div></div>
         </div>
         {data?.auto_last_error && <div role="alert" style={{padding:'0 var(--pad-card) var(--pad-card)',color:'var(--err)',fontSize:'var(--fs-sm)'}}>Ostatni błąd iLO: {data.auto_last_error}</div>}
         {autoMode && !data?.auto_last_error && <div style={{padding:'0 var(--pad-card) var(--pad-card)',fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Nimbus odczytuje temperaturę i przelicza profil co 10 sekund. Pierwsza próba jest wykonywana natychmiast po uruchomieniu trybu.</div>}
@@ -598,7 +615,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
       </div>
 
       {/* KPI — tylko prawdziwe dane z API */}
-      <div className="grid grid-3">
+      <div className="grid grid-3 fan-kpi-grid">
         <div className="kpi">
           <div className="kpi-label">WENTYLATORY</div>
           <div className="kpi-value">{fans.length}<span style={{color:'var(--fg-dim)',fontSize:14,fontWeight:400}}> wykrytych</span></div>
@@ -692,7 +709,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
       ) : (
         <div className="card">
           <div className="card-head">
-            <div><div className="card-title">Wentylatory</div><div className="card-sub">{fans.length} kanałów · sterowanie {autoMode?'automatyczne':'ręczne'}</div></div>
+            <div><div className="fan-section-title">Wentylatory fizyczne</div><div className="card-sub">{fans.length} wykrytych kanałów · {rpmKnownFans.length} z pomiarem RPM · {percentValues.length} z odczytem procentowym</div></div>
             <div className="card-actions">
               {data?.hwmon_fans && <button className="btn sm" onClick={async () => {
                 const r = await fetch('/api/fans/control',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({fan:0,pwm:128})});
@@ -701,7 +718,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
               }}><Icon name="play" size={11}/> Uruchom (50%)</button>}
             </div>
           </div>
-          <div style={{ padding:'var(--pad-card)', display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:12 }}>
+          <div className="fan-card-grid">
             {fans.map((fan,i) => (
               <FanCard key={i} fan={fan} index={i}
                 autoMode={autoMode}
