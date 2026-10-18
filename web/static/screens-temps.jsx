@@ -283,9 +283,9 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
         </div>
         <div style={{ textAlign:'right' }}>
           <div style={{ fontFamily:'var(--font-mono)', fontSize:20, fontWeight:700, color:pctColor, lineHeight:1 }}>
-            {rpmKnown ? (rpm > 0 ? rpm.toLocaleString('pl') : '0') : '—'}
+            {rpmKnown ? (rpm > 0 ? rpm.toLocaleString('pl') : '0') : (fan.pwm_pct != null && fan.pwm >= 0 ? String(Number(fan.pwm_pct))+'%' : '—')}
           </div>
-          <div style={{ fontSize:9, color:'var(--fg-dim)', letterSpacing:'.08em', marginTop:2 }}>{rpmKnown ? 'RPM' : 'BRAK DANYCH'}</div>
+          <div style={{ fontSize:9, color:'var(--fg-dim)', letterSpacing:'.08em', marginTop:2 }}>{rpmKnown ? 'RPM' : (fan.pwm_pct != null && fan.pwm >= 0 ? 'PRĘDKOŚĆ BMC' : 'BRAK DANYCH')}</div>
         </div>
       </div>
 
@@ -501,12 +501,15 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
     try { await saveCfg(key); } catch(e) { /* komunikat jest pokazany w panelu */ }
   };
 
-  const rpmKnownFans = fans.filter(f => f.rpm_available !== false);
-  const activeRpm = rpmKnownFans.filter(f => f.rpm > 0);
-  const stoppedRpm = rpmKnownFans.filter(f => f.rpm === 0);
-  const unknownRpm = fans.length - rpmKnownFans.length;
-  const avgRpm = activeRpm.length ? Math.round(activeRpm.reduce((s,f) => s + f.rpm, 0) / activeRpm.length) : 0;
-  const maxRpmVal = activeRpm.reduce((m,f) => Math.max(m, f.rpm||0), 0);
+  const rpmKnownFans = fans.filter(f => f.rpm_available !== false && Number(f.rpm) > 0);
+  const stoppedRpm = fans.filter(f => f.rpm_available !== false && Number(f.rpm) === 0);
+  const unknownRpm = fans.filter(f => f.rpm_available === false || f.rpm == null).length;
+  const percentFans = fans.filter(f => f.control_method === 'ipmi-readonly' && Number(f.pwm) >= 0 && Number(f.pwm_pct) >= 0);
+  const percentValues = percentFans.map(f => Number(f.pwm_pct)).filter(Number.isFinite);
+  const avgRpm = rpmKnownFans.length ? Math.round(rpmKnownFans.reduce((s,f) => s + Number(f.rpm || 0), 0) / rpmKnownFans.length) : 0;
+  const maxRpmVal = rpmKnownFans.reduce((m,f) => Math.max(m, Number(f.rpm || 0)), 0);
+  const avgPct = percentValues.length ? Math.round(percentValues.reduce((a,b) => a+b, 0) / percentValues.length) : 0;
+  const maxPct = percentValues.length ? Math.max(...percentValues) : 0;
 
   // Hottest sensor do banera
   const allSensors = (data?.groups || []).flatMap(g => g.sensors || []).filter(s => s.temp > 0);
@@ -516,6 +519,20 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
     <div className="col" style={{ gap:'var(--gutter)' }}>
       <style>{FAN_STYLE}</style>
       {profileMessage && <div role="status" style={{padding:'10px 14px',borderRadius:8,border:'1px solid var(--line)',background:'var(--bg-2)',fontSize:'var(--fs-sm)',color:profileMessage.includes('Nie udało') || profileMessage.includes('odrzuci') || profileMessage.includes('błąd') ? 'var(--err)' : 'var(--fg-muted)'}}>{profileMessage}</div>}
+
+      {data?.is_hp_server && <div className="card" style={{borderColor:autoMode ? 'color-mix(in oklch, var(--ok) 45%, var(--line))' : 'var(--line)'}}>
+        <div className="card-head">
+          <div><div className="card-title">Sterowanie temperaturą przez Nimbus</div><div className="card-sub">Działa w tle usługi — panel WWW nie musi być otwarty</div></div>
+          <span className={"badge "+(autoMode && !data?.auto_last_error ? "ok" : autoMode ? "err" : "warn")}>{autoMode ? (data?.auto_last_error ? "BŁĄD STEROWANIA" : "AUTO AKTYWNE") : "AUTO WYŁĄCZONE"}</span>
+        </div>
+        <div className="card-body" style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:12}}>
+          <div><div className="kpi-label">TEMPERATURA CPU</div><div className="kpi-value">{Number(data?.auto_last_temp)>0 ? Number(data.auto_last_temp).toFixed(1)+'°C' : 'brak odczytu'}</div></div>
+          <div><div className="kpi-label">OSTATNIE ZADANE PWM</div><div className="kpi-value">{Number(data?.auto_last_percent)>=0 ? data.auto_last_percent+'%' : '—'}</div></div>
+          <div><div className="kpi-label">OSTATNIA KOREKTA</div><div className="kpi-value" style={{fontSize:'var(--fs-sm)'}}>{data?.auto_last_update ? new Date(data.auto_last_update).toLocaleTimeString('pl-PL') : 'brak wykonanej korekty'}</div></div>
+        </div>
+        {data?.auto_last_error && <div role="alert" style={{padding:'0 var(--pad-card) var(--pad-card)',color:'var(--err)',fontSize:'var(--fs-sm)'}}>Ostatni błąd iLO: {data.auto_last_error}</div>}
+        {autoMode && !data?.auto_last_error && <div style={{padding:'0 var(--pad-card) var(--pad-card)',fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Nimbus odczytuje temperaturę i przelicza profil co 10 sekund. Pierwsza próba jest wykonywana natychmiast po uruchomieniu trybu.</div>}
+      </div>}
 
       {/* Baner trybu */}
       {autoMode
@@ -584,20 +601,20 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
       <div className="grid grid-3">
         <div className="kpi">
           <div className="kpi-label">WENTYLATORY</div>
-          <div className="kpi-value">{activeRpm.length}<span style={{color:'var(--fg-dim)',fontSize:14,fontWeight:400}}> / {fans.length}</span></div>
-          <div className="kpi-foot"><span>{stoppedRpm.length} zatrzymanych · {unknownRpm} bez danych RPM</span></div>
+          <div className="kpi-value">{fans.length}<span style={{color:'var(--fg-dim)',fontSize:14,fontWeight:400}}> wykrytych</span></div>
+          <div className="kpi-foot"><span>{rpmKnownFans.length} z RPM · {percentValues.length} z danymi % · {unknownRpm} bez telemetrii</span></div>
         </div>
         <div className="kpi">
-          <div className="kpi-label">ŚREDNIE RPM</div>
-          <div className="kpi-value">{avgRpm > 0 ? avgRpm.toLocaleString('pl') : '—'}</div>
-          <div className="kpi-foot"><span>{activeRpm.length} z odczytem RPM</span></div>
+          <div className="kpi-label">{rpmKnownFans.length ? 'ŚREDNIE RPM' : 'ŚREDNIA PRĘDKOŚĆ'}</div>
+          <div className="kpi-value">{rpmKnownFans.length ? avgRpm.toLocaleString('pl') : (percentValues.length ? String(avgPct)+'%' : '—')}</div>
+          <div className="kpi-foot"><span>{rpmKnownFans.length ? rpmKnownFans.length+' z odczytem RPM' : percentValues.length+' z odczytem procentowym z BMC'}</span></div>
         </div>
         <div className="kpi">
-          <div className="kpi-label">MAX RPM</div>
+          <div className="kpi-label">{rpmKnownFans.length ? 'MAX RPM' : 'MAKS. PRĘDKOŚĆ'}</div>
           <div className="kpi-value" style={{color: maxRpmVal > 3500 ? 'var(--err)' : maxRpmVal > 2000 ? 'var(--warn)' : 'var(--fg)'}}>
-            {maxRpmVal > 0 ? maxRpmVal.toLocaleString('pl') : '—'}
+            {rpmKnownFans.length ? (maxRpmVal > 0 ? maxRpmVal.toLocaleString('pl') : '—') : (percentValues.length ? String(maxPct)+'%' : '—')}
           </div>
-          <div className="kpi-foot"><span>{unknownRpm > 0 ? `${unknownRpm} bez telemetrii RPM` : 'najszybszy wentylator'}</span></div>
+          <div className="kpi-foot"><span>{rpmKnownFans.length ? rpmKnownFans.length+' z odczytem RPM' : (percentValues.length ? percentValues.length+' z odczytem procentowym' : unknownRpm+' bez telemetrii')}</span></div>
         </div>
       </div>
 
@@ -607,9 +624,10 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
             <div className="card-title">Stan pobierania danych z iLO / BMC</div>
             <div className="card-sub">Źródło telemetrii: {data?.ilo_data_method || 'ipmitool sensor list'} · odświeżanie co 5 s</div>
           </div>
-          <span className={"badge " + (iloRefreshing ? "warn" : data?.ilo_data_status === 'connected' ? "ok" : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? "warn" : "err")}>
+          <span className={"badge " + (iloRefreshing ? "warn" : data?.ilo_data_status === 'connected' || data?.ilo_data_status === 'connected_percent' ? "ok" : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? "warn" : "err")}>
             {iloRefreshing ? 'POBIERANIE…' : ({
               connected:'POŁĄCZONO',
+              connected_percent:'POŁĄCZONO · DANE %',
               connected_no_rpm:'BRAK RPM',
               connected_no_fans:'BRAK CZUJNIKÓW',
               error:'BŁĄD ODCZYTU',
