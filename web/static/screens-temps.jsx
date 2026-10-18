@@ -230,51 +230,6 @@ const FanGraphic = ({ rpm, size=80, color='var(--accent)', stopped=false, max=22
   );
 };
 
-const AutoModeBanner = ({ preset, avgRpm, hottest }) => {
-  const p = FAN_PRESETS[preset] || FAN_PRESETS.balanced;
-  return (
-    <div style={{ position:'relative', overflow:'hidden', borderRadius:12,
-      border:'1px solid color-mix(in oklch, var(--accent) 30%, var(--line))',
-      background:'linear-gradient(135deg, color-mix(in oklch, var(--accent) 8%, var(--bg-1)) 0%, var(--bg-1) 100%)',
-      padding:'18px 22px' }}>
-      <div className="auto-banner-sweep" style={{ position:'absolute', inset:0, pointerEvents:'none' }}/>
-      <div style={{ position:'relative', display:'flex', alignItems:'center', gap:18, flexWrap:'wrap' }}>
-        <div style={{ width:46, height:46, borderRadius:12, flexShrink:0,
-          background:'color-mix(in oklch, var(--accent) 18%, var(--bg-2))',
-          border:'1px solid color-mix(in oklch, var(--accent) 35%, transparent)',
-          display:'grid', placeItems:'center',
-          boxShadow:'0 0 24px color-mix(in oklch, var(--accent) 25%, transparent)' }}>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2"
-            strokeLinecap="round" strokeLinejoin="round" className="auto-glow">
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
-            <circle cx="12" cy="12" r="4"/>
-          </svg>
-        </div>
-        <div style={{ flex:1, minWidth:240 }}>
-          <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:4 }}>
-            <span style={{ fontSize:'var(--fs-xs)', textTransform:'uppercase', letterSpacing:'.08em', color:'var(--accent)', fontWeight:700 }}>Tryb automatyczny aktywny</span>
-            <span style={{ fontSize:9, padding:'2px 7px', borderRadius:10,
-              background:'color-mix(in oklch, var(--accent) 18%, transparent)',
-              color:'var(--accent)', fontWeight:600, letterSpacing:'.05em' }}>{p.label.toUpperCase()}</span>
-          </div>
-          <div style={{ fontSize:'var(--fs-base)', fontWeight:600, color:'var(--fg)', marginBottom:3 }}>
-            Inteligentne sterowanie wentylatorami
-          </div>
-          <div style={{ fontSize:'var(--fs-xs)', color:'var(--fg-muted)', lineHeight:1.55 }}>
-            Krzywa PWM z histerezą dopasowuje obroty do temperatur na bieżąco.
-            Najcieplejszy: <b style={{ color:'var(--fg)' }}>{hottest?.label} {hottest?.temp?.toFixed(1)}°C</b>
-            {avgRpm > 0 && <> · średnie obroty: <b style={{ color:'var(--fg)', fontFamily:'var(--font-mono)' }}>{Math.round(avgRpm)} RPM</b></>}
-          </div>
-        </div>
-        <div style={{ display:'flex', alignItems:'center', gap:14, flexShrink:0 }}>
-          <FanGraphic rpm={1200} size={56} color="var(--accent)"/>
-          <FanGraphic rpm={1800} size={42} color="var(--accent)"/>
-        </div>
-      </div>
-    </div>
-  );
-};
-
 const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
   const [localPWM, setLocalPWM] = React.useState(fan.pwm >= 0 ? fan.pwm : 128);
   const [changing,  setChanging]  = React.useState(false);
