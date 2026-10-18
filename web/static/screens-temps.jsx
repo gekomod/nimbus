@@ -120,6 +120,45 @@ const FAN_STYLE = `
   .fan-status-grid { grid-template-columns:1fr 1fr; padding-left:12px; padding-right:12px; }
   .fan-status-value { font-size:17px; }
 }
+.fan-dashboard-head { padding:8px 2px 0; display:flex; flex-direction:column; gap:14px; }
+.fan-dashboard-title { display:flex; align-items:center; justify-content:space-between; gap:18px; flex-wrap:wrap; }
+.fan-eyebrow { color:var(--accent); font-size:10px; font-weight:800; letter-spacing:.16em; text-transform:uppercase; margin-bottom:5px; }
+.fan-main-title { font-size:clamp(25px,3vw,34px); font-weight:750; letter-spacing:-.045em; line-height:1.1; color:var(--fg); }
+.fan-main-sub { font-size:var(--fs-sm); color:var(--fg-muted); margin-top:6px; }
+.fan-live-status { display:flex; align-items:center; gap:10px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg-2); min-width:220px; }
+.fan-live-status.is-active { border-color:color-mix(in oklch,var(--ok) 45%,var(--line)); }
+.fan-live-status.is-error { border-color:color-mix(in oklch,var(--err) 50%,var(--line)); }
+.fan-live-dot { width:9px; height:9px; border-radius:50%; background:var(--fg-dim); flex-shrink:0; }
+.fan-live-status.is-active .fan-live-dot { background:var(--ok); box-shadow:0 0 0 4px color-mix(in oklch,var(--ok) 14%,transparent); }
+.fan-live-status.is-error .fan-live-dot { background:var(--err); }
+.fan-live-label { font-weight:700; font-size:var(--fs-sm); }
+.fan-live-caption { color:var(--fg-muted); font-size:var(--fs-xs); margin-top:2px; }
+.fan-runtime-strip { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); background:var(--bg-1); }
+.fan-runtime-item { padding:13px 16px; display:flex; flex-direction:column; gap:7px; min-width:0; border-right:1px solid var(--line); }
+.fan-runtime-item:nth-child(3) { border-right:0; }
+.fan-runtime-label { color:var(--fg-muted); font-size:10px; font-weight:700; letter-spacing:.07em; }
+.fan-runtime-item strong { font:600 17px/1.25 var(--font-mono); overflow-wrap:anywhere; }
+.fan-runtime-note { grid-column:1/-1; padding:9px 16px; color:var(--fg-muted); background:var(--bg-2); font-size:var(--fs-xs); }
+.fan-error-inline { display:flex; align-items:center; gap:8px; color:var(--err); font-size:var(--fs-sm); padding:10px 12px; border-radius:8px; background:color-mix(in oklch,var(--err) 7%,var(--bg-1)); }
+.fan-kpi-grid { gap:12px; }
+.fan-kpi-grid .kpi { padding:16px; border:1px solid var(--line); background:var(--bg-1); }
+.fan-kpi-grid .kpi-label { letter-spacing:.08em; }
+.fan-kpi-grid .kpi-value { font-size:clamp(23px,2.5vw,30px); margin:8px 0; }
+.fan-card-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.fan-card-grid > .card { border-radius:12px; }
+@media (max-width:1000px) { .fan-card-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:760px) {
+ .fan-runtime-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+ .fan-runtime-item:nth-child(2) { border-right:0; }
+ .fan-runtime-item:nth-child(3) { border-top:1px solid var(--line); }
+ .fan-card-grid { grid-template-columns:1fr; }
+}
+@media (max-width:480px) {
+ .fan-dashboard-title { align-items:stretch; flex-direction:column; }
+ .fan-live-status { min-width:0; }
+ .fan-runtime-item { padding:11px; }
+ .fan-runtime-item strong { font-size:14px; }
+}
 `;
 
 const FAN_PRESETS = {
@@ -537,43 +576,53 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
       <style>{FAN_STYLE}</style>
       {profileMessage && <div role="status" style={{padding:'10px 14px',borderRadius:8,border:'1px solid var(--line)',background:'var(--bg-2)',fontSize:'var(--fs-sm)',color:profileMessage.includes('Nie udało') || profileMessage.includes('odrzuci') || profileMessage.includes('błąd') ? 'var(--err)' : 'var(--fg-muted)'}}>{profileMessage}</div>}
 
-      {data?.is_hp_server && <div className="card fan-status-card" style={{borderColor:autoMode && !data?.auto_last_error ? 'color-mix(in oklch, var(--ok) 45%, var(--line))' : data?.auto_last_error ? 'color-mix(in oklch, var(--err) 45%, var(--line))' : 'var(--line)'}}>
-        <div className="card-head">
-          <div><div className="card-title">Sterowanie temperaturą przez Nimbus</div><div className="card-sub">Działa w tle usługi — panel WWW nie musi być otwarty</div></div>
-          <span className={"badge "+(autoMode && !data?.auto_last_error ? "ok" : autoMode ? "err" : "warn")}>{autoMode ? (data?.auto_last_error ? "BŁĄD STEROWANIA" : "AUTO AKTYWNE") : "AUTO WYŁĄCZONE"}</span>
-        </div>
-        <div className="fan-status-grid">
-          <div className="fan-status-metric"><div className="kpi-label">TEMPERATURA CPU</div><div className="fan-status-value">{Number(data?.auto_last_temp)>0 ? Number(data.auto_last_temp).toFixed(1)+'°C' : 'Brak odczytu'}</div><div className="card-sub">Ostatni pomiar regulatora</div></div>
-          <div className="fan-status-metric"><div className="kpi-label">ZADANE PWM</div><div className="fan-status-value">{Number.isFinite(Number(data?.auto_last_percent)) && data?.auto_last_percent !== null ? data.auto_last_percent+'%' : '—'}</div><div className="card-sub">Polecenie dla iLO 4</div></div>
-          <div className="fan-status-metric"><div className="kpi-label">OSTATNIA REGULACJA</div><div className="fan-status-value" style={{fontSize:'var(--fs-sm)'}}>{data?.auto_last_update ? new Date(data.auto_last_update).toLocaleTimeString('pl-PL') : 'Oczekiwanie'}</div><div className="card-sub">{data?.auto_last_update ? new Date(data.auto_last_update).toLocaleDateString('pl-PL') : 'Brak potwierdzonej korekty'}</div></div>
-        </div>
-        {data?.auto_last_error && <div role="alert" style={{padding:'0 var(--pad-card) var(--pad-card)',color:'var(--err)',fontSize:'var(--fs-sm)'}}>Ostatni błąd iLO: {data.auto_last_error}</div>}
-        {autoMode && !data?.auto_last_error && <div style={{padding:'0 var(--pad-card) var(--pad-card)',fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Nimbus odczytuje temperaturę i przelicza profil co 10 sekund. Pierwsza próba jest wykonywana natychmiast po uruchomieniu trybu.</div>}
-      </div>}
-
-      {/* Baner trybu */}
-      {autoMode
-        ? <AutoModeBanner preset={preset} avgRpm={avgRpm} hottest={hottest}/>
-        : (
-          <div style={{ padding:'14px 18px', borderRadius:12,
-            background:'oklch(0.78 0.15 75 / 0.08)', border:'1px solid oklch(0.78 0.15 75 / 0.3)',
-            display:'flex', alignItems:'center', gap:14 }}>
-            <Icon name="thermometer" size={20} style={{ color:'var(--warn)' }}/>
-            <div style={{ flex:1 }}>
-              <div style={{ fontWeight:600, fontSize:'var(--fs-sm)', marginBottom:2 }}>Tryb ręczny</div>
-              <div style={{ fontSize:'var(--fs-xs)', color:'var(--fg-muted)' }}>
-                {data?.is_hp_server
-                  ? 'Wentylatory są nadzorowane przez iLO 4. Nimbus nie uruchamia nieobsługiwanej krzywej PWM; ręczne sterowanie wymaga konfiguracji SSH.'
-                  : 'Sterujesz wentylatorami ręcznie. Włącz tryb automatyczny aby system zarządzał chłodzeniem.'}
-              </div>
-            </div>
-            {(!data?.is_hp_server || data?.ilo4_control_configured) && <button className="btn primary" onClick={toggleAuto}>
-              <Icon name={autoMode ? "pause" : "check"} size={13}/> {autoMode ? 'Wyłącz Auto' : 'Włącz Auto'}
-            </button>}
+      {/* Główny status — kompaktowy nagłówek pulpitu, bez osobnej dominującej ramki */}
+      <div className="fan-dashboard-head">
+        <div className="fan-dashboard-title">
+          <div>
+            <div className="fan-eyebrow">NIMBUS / CHŁODZENIE</div>
+            <div className="fan-main-title">Wentylatory</div>
+            <div className="fan-main-sub">{data?.is_hp_server ? 'HPE ProLiant · zarządzanie przez iLO 4' : 'Monitorowanie i sterowanie chłodzeniem systemu'}</div>
           </div>
-        )
-      }
+          <div className={"fan-live-status "+(data?.auto_last_error ? 'is-error' : autoMode ? 'is-active' : 'is-idle')}>
+            <span className="fan-live-dot"/>
+            <div>
+              <div className="fan-live-label">{data?.auto_last_error ? 'Błąd sterowania' : autoMode ? 'Automatyka włączona' : 'Automatyka wyłączona'}</div>
+              <div className="fan-live-caption">{data?.auto_last_error ? 'Sprawdź ostatnią komendę' : autoMode ? 'Regulator działa w usłudze' : 'Chłodzeniem zarządza iLO / tryb ręczny'}</div>
+            </div>
+          </div>
+        </div>
+        {data?.is_hp_server && <div className="fan-runtime-strip">
+          <div className="fan-runtime-item"><span className="fan-runtime-label">CPU REGULATORA</span><strong>{Number(data?.auto_last_temp)>0 ? Number(data.auto_last_temp).toFixed(1)+'°C' : '—'}</strong></div>
+          <div className="fan-runtime-item"><span className="fan-runtime-label">OSTATNIE ZADANE PWM</span><strong>{data?.auto_last_percent !== undefined && data?.auto_last_percent !== null ? data.auto_last_percent+'%' : '—'}</strong></div>
+          <div className="fan-runtime-item"><span className="fan-runtime-label">OSTATNIA UDANA REGULACJA</span><strong>{data?.auto_last_update ? new Date(data.auto_last_update).toLocaleTimeString('pl-PL') : 'Brak potwierdzenia'}</strong></div>
+          <div className="fan-runtime-note">{autoMode && !data?.auto_last_error ? 'Praca w tle aktywna · panel WWW może być zamknięty' : data?.auto_last_error ? data.auto_last_error : 'Wybierz tryb automatyczny, aby Nimbus regulował PWM według temperatury.'}</div>
+        </div>}
+        {data?.auto_last_error && <div className="fan-error-inline" role="alert"><Icon name="alert-triangle" size={14}/>{data.auto_last_error}</div>}
+      </div>
 
+      {/* KPI — tylko prawdziwe dane z API */}
+      <div className="grid grid-3 fan-kpi-grid">
+        <div className="kpi">
+          <div className="kpi-label">WENTYLATORY</div>
+          <div className="kpi-value">{fans.length}<span style={{color:'var(--fg-dim)',fontSize:14,fontWeight:400}}> wykrytych</span></div>
+          <div className="kpi-foot"><span>{rpmKnownFans.length} z RPM · {percentValues.length} z danymi % · {unknownRpm} bez telemetrii</span></div>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label">{rpmKnownFans.length ? 'ŚREDNIE RPM' : 'ŚREDNIA PRĘDKOŚĆ'}</div>
+          <div className="kpi-value">{rpmKnownFans.length ? avgRpm.toLocaleString('pl') : (percentValues.length ? String(avgPct)+'%' : '—')}</div>
+          <div className="kpi-foot"><span>{rpmKnownFans.length ? rpmKnownFans.length+' z odczytem RPM' : percentValues.length+' z odczytem procentowym z BMC'}</span></div>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label">{rpmKnownFans.length ? 'MAX RPM' : 'MAKS. PRĘDKOŚĆ'}</div>
+          <div className="kpi-value" style={{color: maxRpmVal > 3500 ? 'var(--err)' : maxRpmVal > 2000 ? 'var(--warn)' : 'var(--fg)'}}>
+            {rpmKnownFans.length ? (maxRpmVal > 0 ? maxRpmVal.toLocaleString('pl') : '—') : (percentValues.length ? String(maxPct)+'%' : '—')}
+          </div>
+          <div className="kpi-foot"><span>{rpmKnownFans.length ? rpmKnownFans.length+' z odczytem RPM' : (percentValues.length ? percentValues.length+' z odczytem procentowym' : unknownRpm+' bez telemetrii')}</span></div>
+        </div>
+      </div>
+
+      
       {/* Tryb pracy + presety + krzywa */}
       <div className="grid grid-2-1">
         <div className="card">
@@ -611,27 +660,6 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
           <div style={{ padding:'10px var(--pad-card) 4px' }}>
             <FanCurve preset={preset} color={FAN_PRESETS[preset]?.color || 'var(--accent)'}/>
           </div>
-        </div>
-      </div>
-
-      {/* KPI — tylko prawdziwe dane z API */}
-      <div className="grid grid-3 fan-kpi-grid">
-        <div className="kpi">
-          <div className="kpi-label">WENTYLATORY</div>
-          <div className="kpi-value">{fans.length}<span style={{color:'var(--fg-dim)',fontSize:14,fontWeight:400}}> wykrytych</span></div>
-          <div className="kpi-foot"><span>{rpmKnownFans.length} z RPM · {percentValues.length} z danymi % · {unknownRpm} bez telemetrii</span></div>
-        </div>
-        <div className="kpi">
-          <div className="kpi-label">{rpmKnownFans.length ? 'ŚREDNIE RPM' : 'ŚREDNIA PRĘDKOŚĆ'}</div>
-          <div className="kpi-value">{rpmKnownFans.length ? avgRpm.toLocaleString('pl') : (percentValues.length ? String(avgPct)+'%' : '—')}</div>
-          <div className="kpi-foot"><span>{rpmKnownFans.length ? rpmKnownFans.length+' z odczytem RPM' : percentValues.length+' z odczytem procentowym z BMC'}</span></div>
-        </div>
-        <div className="kpi">
-          <div className="kpi-label">{rpmKnownFans.length ? 'MAX RPM' : 'MAKS. PRĘDKOŚĆ'}</div>
-          <div className="kpi-value" style={{color: maxRpmVal > 3500 ? 'var(--err)' : maxRpmVal > 2000 ? 'var(--warn)' : 'var(--fg)'}}>
-            {rpmKnownFans.length ? (maxRpmVal > 0 ? maxRpmVal.toLocaleString('pl') : '—') : (percentValues.length ? String(maxPct)+'%' : '—')}
-          </div>
-          <div className="kpi-foot"><span>{rpmKnownFans.length ? rpmKnownFans.length+' z odczytem RPM' : (percentValues.length ? percentValues.length+' z odczytem procentowym' : unknownRpm+' bez telemetrii')}</span></div>
         </div>
       </div>
 
