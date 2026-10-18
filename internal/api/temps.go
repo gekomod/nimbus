@@ -426,6 +426,7 @@ func startFanAutoLoop() {
 						runCmd("logger","-t","nimbus-fan","iLO4 fan control error: "+err.Error())
 					}
 				}
+				pushPWMHistory(lastPWM)
 				return
 			}
 			newPWM := presetPWM(temp, preset, cfg.ZeroRPM)
@@ -437,6 +438,7 @@ func startFanAutoLoop() {
 				if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("PWM=%d (%.1f°C preset=%s)",newPWM,temp,preset)) }
 				lastPWM = newPWM
 			}
+			pushPWMHistory(lastPWM)
 		}
 		// Pierwsza próba natychmiast; pętla działa w usłudze Nimbus,
 		// niezależnie od tego, czy ktokolwiek ma otwarty panel WWW.
@@ -458,12 +460,23 @@ func abs(x int) int { if x < 0 { return -x }; return x }
 var tempHistory struct {
 	CPU []float64
 	MB  []float64
+	PWM []float64
 	mu  sync.Mutex
+}
+
+// pushPWMHistory records the last confirmed/selected PWM value while Auto runs.
+func pushPWMHistory(pwm int) {
+	if pwm < 0 { return }
+	tempHistory.mu.Lock()
+	defer tempHistory.mu.Unlock()
+	if len(tempHistory.PWM) >= 60 { tempHistory.PWM = tempHistory.PWM[1:] }
+	tempHistory.PWM = append(tempHistory.PWM, float64(int(float64(pwm)*100.0/255.0+0.5)))
 }
 
 func init() {
 	tempHistory.CPU = make([]float64, 0, 60)
 	tempHistory.MB  = make([]float64, 0, 60)
+	tempHistory.PWM = make([]float64, 0, 60)
 	fanCfg      = loadFanConfig()
 	fanAutoStop  = make(chan struct{})
 
@@ -918,6 +931,7 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 	tempHistory.mu.Lock()
 	cpuH := append([]float64{}, tempHistory.CPU...)
 	mbH  := append([]float64{}, tempHistory.MB...)
+	pwmH := append([]float64{}, tempHistory.PWM...)
 	tempHistory.mu.Unlock()
 
 	jsonOK(w, map[string]any{
@@ -944,7 +958,7 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 		"groups":                 groups,
 		"fans":                   fans,     // wentylatory hwmon/i8k — sterowalne przez handleFanControl
 		"ipmi_fans":              ipmiFans, // wentylatory z BMC — tylko odczyt (RPM/%)
-		"history":                map[string]any{"cpu": cpuH, "mb": mbH},
+		"history":                map[string]any{"cpu": cpuH, "mb": mbH, "pwm": pwmH},
 	})
 }
 
