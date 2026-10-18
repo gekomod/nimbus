@@ -231,6 +231,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
   const pwmMax  = fan.pwm_max || 255;
   const pwmPct  = Math.round((localPWM / pwmMax) * 100);
   const rpm     = fan.rpm || 0;
+  const rpmKnown = fan.rpm_available !== false;
   const mode    = fan.mode; // 1=manual,2=auto
   const canControl = !!fan.controllable || !!fan.pwm_file || Number(fan.i8k_idx) >= 0;
   const isILO = fan.control_method === 'ilo4-ssh';
@@ -272,7 +273,7 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
   return (
     <div className="card" style={{ padding:'14px 16px' }}>
       <div style={{ display:'flex', alignItems:'center', gap:14, marginBottom:12 }}>
-        <FanGraphic rpm={rpm} size={58} color={pctColor} stopped={rpm === 0} max={fan.rpm_max || 4500}/>
+        <FanGraphic rpm={rpm} size={58} color={pctColor} stopped={rpmKnown && rpm === 0} max={fan.rpm_max || 4500}/>
         <div style={{ flex:1, minWidth:0 }}>
           <div style={{ fontWeight:600, fontSize:'var(--fs-sm)', marginBottom:2 }}>{fan.label}</div>
           <div style={{ fontSize:'var(--fs-xs)', color:'var(--fg-dim)' }}>{fan.loc}</div>
@@ -282,9 +283,9 @@ const FanCard = ({ fan, index, autoMode, hwmonFans, onFansUpdate }) => {
         </div>
         <div style={{ textAlign:'right' }}>
           <div style={{ fontFamily:'var(--font-mono)', fontSize:20, fontWeight:700, color:pctColor, lineHeight:1 }}>
-            {rpm > 0 ? rpm.toLocaleString('pl') : '—'}
+            {rpmKnown ? (rpm > 0 ? rpm.toLocaleString('pl') : '0') : '—'}
           </div>
-          <div style={{ fontSize:9, color:'var(--fg-dim)', letterSpacing:'.08em', marginTop:2 }}>RPM</div>
+          <div style={{ fontSize:9, color:'var(--fg-dim)', letterSpacing:'.08em', marginTop:2 }}>{rpmKnown ? 'RPM' : 'BRAK DANYCH'}</div>
         </div>
       </div>
 
@@ -500,9 +501,12 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
     try { await saveCfg(key); } catch(e) { /* komunikat jest pokazany w panelu */ }
   };
 
-  const activeRpm = fans.filter(f => f.rpm > 0);
+  const rpmKnownFans = fans.filter(f => f.rpm_available !== false);
+  const activeRpm = rpmKnownFans.filter(f => f.rpm > 0);
+  const stoppedRpm = rpmKnownFans.filter(f => f.rpm === 0);
+  const unknownRpm = fans.length - rpmKnownFans.length;
   const avgRpm = activeRpm.length ? Math.round(activeRpm.reduce((s,f) => s + f.rpm, 0) / activeRpm.length) : 0;
-  const maxRpmVal = fans.reduce((m,f) => Math.max(m, f.rpm||0), 0);
+  const maxRpmVal = activeRpm.reduce((m,f) => Math.max(m, f.rpm||0), 0);
 
   // Hottest sensor do banera
   const allSensors = (data?.groups || []).flatMap(g => g.sensors || []).filter(s => s.temp > 0);
@@ -580,8 +584,8 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
       <div className="grid grid-3">
         <div className="kpi">
           <div className="kpi-label">WENTYLATORY</div>
-          <div className="kpi-value">{fans.filter(f=>f.rpm>0).length}<span style={{color:'var(--fg-dim)',fontSize:14,fontWeight:400}}> / {fans.length}</span></div>
-          <div className="kpi-foot"><span>{fans.filter(f=>f.rpm===0).length} zatrzymanych</span></div>
+          <div className="kpi-value">{activeRpm.length}<span style={{color:'var(--fg-dim)',fontSize:14,fontWeight:400}}> / {fans.length}</span></div>
+          <div className="kpi-foot"><span>{stoppedRpm.length} zatrzymanych · {unknownRpm} bez danych RPM</span></div>
         </div>
         <div className="kpi">
           <div className="kpi-label">ŚREDNIE RPM</div>
