@@ -245,6 +245,7 @@ const SCREENS = {
   notif:     { title: 'Powiadomienia',        sub: 'e-mail · Telegram · webhook · reguły alertów', comp: () => <Notifications/>, crumbs: ['nimbus','Administracja','Powiadomienia'] },
   users:     { title: 'Użytkownicy',      sub: 'Konta · grupy · uprawnienia · 2FA', comp: () => <Users/>, crumbs: ['nimbus','Administracja','Użytkownicy'] },
   updates:   { title: 'Aktualizacje systemu', sub: 'apt · 12 pakietów dostępnych · 5 security', comp: () => <SystemUpdates/>, crumbs: ['nimbus','Administracja','Aktualizacje'] },
+  optional_apps: { title: 'Aplikacje opcjonalne', sub: 'Katalog komponentów systemowych · instalacja i logi na żywo', comp: () => <OptionalApps/>, crumbs: ['nimbus','Administracja','Aplikacje'] },
   packages:  { title: 'Menedżer pakietów',    sub: 'apt · dpkg · zainstalowane · wyszukiwanie · zależności', comp: () => <PackageManager/>, crumbs: ['nimbus','Administracja','Pakiety'] },
   settings:  { title: 'Ustawienia',       sub: 'System · backup · alerty · UPS · moduły', comp: () => <SettingsWithModules/>, crumbs: ['nimbus','Administracja','Ustawienia'] },
   hardware:  { title: 'Sprzęt',           sub: 'CPU · RAM · PCIe · USB · karty sieciowe · BIOS', comp: () => <HardwareInventory/>, crumbs: ['nimbus','System','Sprzęt'] },
