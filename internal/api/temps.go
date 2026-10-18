@@ -472,13 +472,15 @@ func init() {
 		}
 	}()
 
-	if loadFanAutoState() && !isHPServer() {
+	if loadFanAutoState() && (!isHPServer() || ilo4FanControlConfigured()) {
+		// Przywróć wybrany tryb pracy również na HPE, ale tylko gdy
+		// konfiguracja iLO4 jest kompletna i sterowanie zostało jawnie włączone.
 		fanAutoEnabled = true
 		startFanAutoLoop()
-	} else if isHPServer() {
-		// Nie wznawiaj po restarcie starej krzywej PWM, która nie steruje iLO4.
+	} else if isHPServer() && loadFanAutoState() {
+		// Nie kasuj stanu przy starcie, jeśli iLO4 nie jest skonfigurowane:
+		// użytkownik ma móc odzyskać tryb po uzupełnieniu konfiguracji.
 		fanAutoEnabled = false
-		saveFanAutoState(false)
 	}
 }
 
