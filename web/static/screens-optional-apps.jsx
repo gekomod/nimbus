@@ -83,6 +83,7 @@ const OptionalAppInstallModal = ({app,onClose,onFinished}) => {
   const logRef = React.useRef(null);
   React.useEffect(()=>{
     let cancelled=false;
+    const allLines=[];
     (async()=>{
       try {
         const r=await fetch('/api/optional-apps/install',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:app.id})});
@@ -94,11 +95,12 @@ const OptionalAppInstallModal = ({app,onClose,onFinished}) => {
           if(ended)break;
           buf+=dec.decode(value,{stream:true});
           const lines=buf.split('\n');buf=lines.pop();
+          allLines.push(...lines);
           if(!cancelled&&lines.length)setLog(prev=>[...prev,...lines]);
           requestAnimationFrame(()=>{if(logRef.current)logRef.current.scrollTop=logRef.current.scrollHeight;});
         }
-        if(buf&&!cancelled)setLog(prev=>[...prev,buf]);
-        if(!cancelled){const all=buf;setDone(true);setOk(!all.includes('[ERROR]')&&!log.some(x=>x.includes('[ERROR]')));onFinished();}
+        if(buf){allLines.push(buf);if(!cancelled)setLog(prev=>[...prev,buf]);}
+        if(!cancelled){setDone(true);setOk(!allLines.some(x=>x.includes('[ERROR]')));onFinished();}
       } catch(e) {if(!cancelled){setLog(prev=>[...prev,'[ERROR] '+e.message]);setDone(true);setOk(false);}}
     })();
     return()=>{cancelled=true;};
