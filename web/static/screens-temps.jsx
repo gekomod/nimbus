@@ -593,7 +593,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
         {data?.auto_last_error && <div className="fan-error-inline" role="alert"><Icon name="alert-triangle" size={14}/>{data.auto_last_error}</div>}
       </div>
 
-      {/* Diagnostyka kontrolera — pełna szerokość nad wykresami */
+      {/* Diagnostyka kontrolera — pełna szerokość nad wykresami */}
       <div className="fan-health-top">
         <section className="card fan-tech-health">
           <div className="card-head"><div><div className="card-title">Diagnostyka kontrolera</div><div className="card-sub">Stan odczytu i regulatora</div></div><span className={"badge "+(data?.ilo_data_status === 'connected' || data?.ilo_data_status === 'connected_percent' ? 'ok' : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? 'warn' : 'err')}>{data?.ilo_data_status === 'connected' ? 'ONLINE' : data?.ilo_data_status === 'connected_percent' ? 'ONLINE · %' : data?.ilo_data_status === 'connected_no_rpm' ? 'BRAK RPM' : data?.ilo_data_status === 'connected_no_fans' ? 'BRAK WENT.' : data?.ilo_data_status === 'unavailable' ? 'NIEDOSTĘPNE' : data?.ilo_data_status === 'checking' ? 'SPRAWDZANIE' : data?.ilo_data_status === 'error' ? 'BŁĄD' : 'STATUS —'}</span></div>
@@ -632,6 +632,7 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
               <path d={'M '+pwmHistoryView.map((v,i)=>{const x=38+(i/(pwmHistoryView.length-1))*590;const y=62-(Math.max(0,Math.min(100,v))*.5);return x+','+y;}).join(' L ')} fill="none" stroke="var(--ok)" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
             </svg> : <div className="fan-chart-empty">Historia PWM zacznie się zbierać po uruchomieniu automatycznej regulacji.</div>}
             <div className="fan-chart-legend"><span><i className="fan-legend-pwm"/>PWM zadane przez regulator</span><span>Ostatnie próbki · interwał 10 s</span></div>
+            </div>
           </div>
         </section>
       
