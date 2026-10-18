@@ -41,6 +41,7 @@ type FanInfo struct {
 	Label    string `json:"label"`
 	Loc      string `json:"loc"`
 	RPM      int    `json:"rpm"`
+	RPMAvailable bool `json:"rpm_available"` // true only when RPM telemetry is actually available
 	PWM      int    `json:"pwm"`       // 0-255 (rzeczywiste)
 	PWMPct   int    `json:"pwm_pct"`   // 0-100 %
 	PWMMin   int    `json:"pwm_min"`   // min PWM (z pwmN_min)
@@ -241,6 +242,7 @@ func buildFanList() []FanInfo {
 			Label:    label,
 			Loc:      loc,
 			RPM:      rpm,
+			RPMAvailable: true,
 			PWM:      pwm,
 			PWMPct:   pwmPct,
 			PWMMin:   hf.pwmMin,
@@ -263,14 +265,14 @@ func buildFanList() []FanInfo {
 		if f1s >= 0 {
 			fans = append(fans, FanInfo{
 				Index:1, Name:"fan0", Label:"Wentylator CPU", Loc:"Procesor",
-				RPM:f1r, PWM:f1s*85, PWMPct:f1s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:0, ControlMethod:"i8k", Controllable:true,
+				RPM:f1r, RPMAvailable:true, PWM:f1s*85, PWMPct:f1s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:0, ControlMethod:"i8k", Controllable:true,
 			})
 			idx++
 		}
 		if f2s >= 0 {
 			fans = append(fans, FanInfo{
 				Index:idx, Name:"fan1", Label:"Wentylator MB", Loc:"Płyta główna",
-				RPM:f2r, PWM:f2s*85, PWMPct:f2s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:1, ControlMethod:"i8k", Controllable:true,
+				RPM:f2r, RPMAvailable:true, PWM:f2s*85, PWMPct:f2s*33, PWMMin:0, PWMMax:255, RPMMax:4500, Mode:1, I8kIdx:1, ControlMethod:"i8k", Controllable:true,
 			})
 		}
 	}
@@ -634,7 +636,7 @@ func parseIPMISensors() (tempGroup *SensorGroup, fans []FanInfo, err error) {
 			if m := regexp.MustCompile(`(?i)(?:fan|block|cooling)[^0-9]*([0-9]+)`).FindStringSubmatch(sensor.Name); len(m) == 2 {
 				if parsed, err := strconv.Atoi(m[1]); err == nil && parsed > 0 && parsed <= 32 { fanIndex = parsed }
 			}
-			fans = append(fans, FanInfo{Index:fanIndex, Name:fmt.Sprintf("ipmi_fan%d",fanIndex), Label:sensor.Name, Loc:"BMC / iLO", RPM:rpm, PWMPct:percent, PWM:pwm, PWMMin:0, PWMMax:255, Mode:-1, I8kIdx:-1, ControlMethod:"ipmi-readonly", Controllable:false})
+			fans = append(fans, FanInfo{Index:fanIndex, Name:fmt.Sprintf("ipmi_fan%d",fanIndex), Label:sensor.Name, Loc:"BMC / iLO", RPM:rpm, RPMAvailable:(!sensor.Unavailable && sensor.Unit == "RPM"), PWMPct:percent, PWM:pwm, PWMMin:0, PWMMax:255, Mode:-1, I8kIdx:-1, ControlMethod:"ipmi-readonly", Controllable:false})
 		}
 	}
 	if len(group.Sensors)==0 { group=nil }
