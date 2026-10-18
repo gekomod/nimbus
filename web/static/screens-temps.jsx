@@ -603,6 +603,35 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
 
       {data?.is_hp_server && <div className="card">
         <div className="card-head">
+          <div>
+            <div className="card-title">Stan pobierania danych z iLO / BMC</div>
+            <div className="card-sub">Źródło telemetrii: {data?.ilo_data_method || 'ipmitool sensor list'} · odświeżanie co 5 s</div>
+          </div>
+          <span className={"badge " + (iloRefreshing ? "warn" : data?.ilo_data_status === 'connected' ? "ok" : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? "warn" : "err")}>
+            {iloRefreshing ? 'POBIERANIE…' : ({
+              connected:'POŁĄCZONO',
+              connected_no_rpm:'BRAK RPM',
+              connected_no_fans:'BRAK CZUJNIKÓW',
+              error:'BŁĄD ODCZYTU',
+              unavailable:'BRAK IPMITOOL',
+              not_applicable:'NIE DOTYCZY',
+              checking:'SPRAWDZANIE…'
+            }[data?.ilo_data_status] || 'BRAK STATUSU')}
+          </span>
+        </div>
+        <div className="card-body" style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) auto',gap:12,alignItems:'center'}}>
+          <div style={{fontSize:'var(--fs-sm)',color: data?.ilo_data_status === 'error' || data?.ilo_data_status === 'unavailable' ? 'var(--err)' : 'var(--fg-muted)',lineHeight:1.6}}>
+            {iloRefreshing ? 'Trwa żądanie danych do backendu; czekam na odpowiedź z kontrolera.' : (data?.ilo_data_message || 'Oczekiwanie na pierwszy odczyt z iLO.')}
+          </div>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',textAlign:'right'}}>
+            <div>Ostatnia próba</div>
+            <div style={{fontFamily:'var(--font-mono)',marginTop:3}}>{data?.ilo_data_checked_at ? new Date(data.ilo_data_checked_at).toLocaleTimeString('pl-PL') : 'jeszcze nie wykonano'}</div>
+          </div>
+        </div>
+      </div>}
+
+      {data?.is_hp_server && <div className="card">
+        <div className="card-head">
           <div><div className="card-title">Połączenie HPE iLO 4</div><div className="card-sub">Konfiguracja SSH dla iLO 4 Unlocked</div></div>
           <span className={"badge "+(iloCfg.enabled ? "ok" : "warn")}>{iloCfg.enabled ? "WŁĄCZONE" : "WYŁĄCZONE"}</span>
         </div>
@@ -732,7 +761,9 @@ const SystemTemps = () => {
   const [autoMode,   setAutoMode]   = React.useState(false);
   const [disks,      setDisks]      = React.useState([]);
 
+  const [iloRefreshing, setIloRefreshing] = React.useState(false);
   const load = async () => {
+    setIloRefreshing(true);
     try {
       const r = await fetch('/api/temps', { credentials:'include' });
       if (!r.ok) return;
@@ -743,7 +774,7 @@ const SystemTemps = () => {
       if (d.history?.mb?.length)  setMbHist(d.history.mb);
       if (d.auto_mode !== undefined) setAutoMode(d.auto_mode);
     } catch(e) {}
-    finally { setLoading(false); }
+    finally { setLoading(false); setIloRefreshing(false); }
   };
 
   const loadDisks = async () => {
