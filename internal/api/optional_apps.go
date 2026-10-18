@@ -49,6 +49,14 @@ var optionalAppChecks = map[string][]string{
 }
 
 func optionalAppInstalled(id string) bool {
+	for _, app := range optionalApps {
+		if app.ID != id { continue }
+		if app.Package != "" {
+			out, err := exec.Command("dpkg-query", "-W", "-f=${db:Status-Abbrev}", app.Package).Output()
+			if err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "ii") { return true }
+		}
+		break
+	}
 	for _, bin := range optionalAppChecks[id] {
 		if _, err := exec.LookPath(bin); err == nil { return true }
 	}
