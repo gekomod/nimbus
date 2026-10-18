@@ -312,6 +312,11 @@ var (
 	fanCfg         FanConfig
 	fanCfgMu       sync.RWMutex
 	lastPWM        int = -1
+	fanAutoRuntimeMu sync.RWMutex
+	fanAutoLastTemp float64
+	fanAutoLastPWM int = -1
+	fanAutoLastAt time.Time
+	fanAutoLastError string
 )
 
 const (
@@ -391,46 +396,61 @@ func startFanAutoLoop() {
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
+		applyCurve := func() {
+			fanCfgMu.RLock()
+			cfg := fanCfg
+			fanCfgMu.RUnlock()
+			preset := cfg.Preset
+			if isNightMode(cfg) { preset = "silent" }
+			temp := cpuTempNow()
+			fanAutoRuntimeMu.Lock()
+			fanAutoLastTemp = temp
+			fanAutoRuntimeMu.Unlock()
+			if isHPServer() && ilo4FanControlConfigured() {
+				// Brak wiarygodnej temperatury oznacza tryb awaryjny: pełne chłodzenie.
+				percent := 100
+				if temp > 0 { percent = ilo4PresetLimit(temp, preset) }
+				pwm := int(float64(percent)*255.0/100.0 + 0.5)
+				if pwm < 23 { pwm = 23 }
+				if lastPWM < 0 || abs(pwm-lastPWM) >= 5 {
+					if err := setILO4AllFans(pwm); err == nil {
+						fanAutoRuntimeMu.Lock()
+						fanAutoLastPWM, fanAutoLastAt, fanAutoLastError = pwm, time.Now(), ""
+						fanAutoRuntimeMu.Unlock()
+						if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("iLO4 lock=%d PWM (CPU %.1f°C preset=%s)",pwm,temp,preset)) }
+						lastPWM = pwm
+					} else {
+						fanAutoRuntimeMu.Lock()
+						fanAutoLastError = err.Error()
+						fanAutoRuntimeMu.Unlock()
+						runCmd("logger","-t","nimbus-fan","iLO4 fan control error: "+err.Error())
+					}
+				}
+				return
+			}
+			newPWM := presetPWM(temp, preset, cfg.ZeroRPM)
+			if lastPWM < 0 || abs(newPWM-lastPWM) >= 10 {
+				setAllFansPWM(newPWM)
+				fanAutoRuntimeMu.Lock()
+				fanAutoLastPWM, fanAutoLastAt, fanAutoLastError = newPWM, time.Now(), ""
+				fanAutoRuntimeMu.Unlock()
+				if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("PWM=%d (%.1f°C preset=%s)",newPWM,temp,preset)) }
+				lastPWM = newPWM
+			}
+		}
+		// Pierwsza próba natychmiast; pętla działa w usłudze Nimbus,
+		// niezależnie od tego, czy ktokolwiek ma otwarty panel WWW.
+		applyCurve()
 		for {
 			select {
 			case <-fanAutoStop:
 				return
 			case <-ticker.C:
-				fanCfgMu.RLock()
-				cfg := fanCfg
-				fanCfgMu.RUnlock()
-
-				preset := cfg.Preset
-				if isNightMode(cfg) { preset = "silent" }
-
-				temp := cpuTempNow()
-				if isHPServer() && ilo4FanControlConfigured() {
-					// Brak wiarygodnej temperatury oznacza tryb awaryjny: pełne chłodzenie.
-					percent := 100
-					if temp > 0 { percent = ilo4PresetLimit(temp, preset) }
-					pwm := int(float64(percent)*255.0/100.0 + 0.5)
-					if pwm < 23 { pwm = 23 }
-					if lastPWM < 0 || abs(pwm-lastPWM) >= 5 {
-						if err := setILO4AllFans(pwm); err == nil {
-							if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("iLO4 lock=%d PWM (CPU %.1f°C preset=%s)",pwm,temp,preset)) }
-							lastPWM = pwm
-						} else {
-							runCmd("logger","-t","nimbus-fan","iLO4 fan control error: "+err.Error())
-						}
-					}
-					continue
-				}
-				newPWM := presetPWM(temp, preset, cfg.ZeroRPM)
-				if lastPWM < 0 || abs(newPWM-lastPWM) >= 10 {
-					setAllFansPWM(newPWM)
-					if cfg.LogPWM { runCmd("logger","-t","nimbus-fan",fmt.Sprintf("PWM=%d (%.1f°C preset=%s)",newPWM,temp,preset)) }
-					lastPWM = newPWM
-				}
+				applyCurve()
 			}
 		}
 	}()
 }
-
 func abs(x int) int { if x < 0 { return -x }; return x }
 
 // ── Historia temperatur ───────────────────────────────────────────────────────
@@ -859,11 +879,17 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 			} else {
 				ipmiStatus = "connected"
 				ipmiStatusMessage = fmt.Sprintf("Odczyt BMC udany: wykryto %d czujników wentylatorów.", len(ipmiFanList))
-				knownRPM := 0
-				for _, f := range ipmiFanList { if f.RPMAvailable { knownRPM++ } }
-				if knownRPM == 0 {
+				knownRPM, knownPercent := 0, 0
+				for _, f := range ipmiFanList {
+					if f.RPMAvailable { knownRPM++ }
+					if f.PWM >= 0 && f.ControlMethod == "ipmi-readonly" { knownPercent++ }
+				}
+				if knownRPM == 0 && knownPercent > 0 {
+					ipmiStatus = "connected_percent"
+					ipmiStatusMessage = fmt.Sprintf("BMC odpowiada: %d czujników, dostępne wartości prędkości w procentach dla %d wentylatorów; RPM nie jest raportowane.", len(ipmiFanList), knownPercent)
+				} else if knownRPM == 0 {
 					ipmiStatus = "connected_no_rpm"
-					ipmiStatusMessage = fmt.Sprintf("BMC odpowiada i zwróciło %d czujników, ale nie podało wartości RPM.", len(ipmiFanList))
+					ipmiStatusMessage = fmt.Sprintf("BMC odpowiada i zwróciło %d czujników, ale nie podało RPM ani procentowej wartości prędkości.", len(ipmiFanList))
 				}
 			}
 		}
@@ -885,6 +911,9 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 
 	fanAutoMu.Lock(); autoOn := fanAutoEnabled; fanAutoMu.Unlock()
 	fanCfgMu.RLock(); cfg := fanCfg; fanCfgMu.RUnlock()
+	fanAutoRuntimeMu.RLock()
+	autoLastTemp, autoLastPWM, autoLastAt, autoLastError := fanAutoLastTemp, fanAutoLastPWM, fanAutoLastAt, fanAutoLastError
+	fanAutoRuntimeMu.RUnlock()
 
 	tempHistory.mu.Lock()
 	cpuH := append([]float64{}, tempHistory.CPU...)
@@ -905,6 +934,11 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 		"ipmi_fans_controllable": iloControl,
 		"ilo4_control_configured": iloControl,
 		"auto_mode":              autoOn,
+		"auto_last_temp":         autoLastTemp,
+		"auto_last_pwm":          autoLastPWM,
+		"auto_last_percent":      func() int { if autoLastPWM < 0 { return -1 }; return int(float64(autoLastPWM)*100.0/255.0+0.5) }(),
+		"auto_last_update":       func() string { if autoLastAt.IsZero() { return "" }; return autoLastAt.Format(time.RFC3339) }(),
+		"auto_last_error":        autoLastError,
 		"preset":                 cfg.Preset,
 		"fan_config":             cfg,
 		"groups":                 groups,
