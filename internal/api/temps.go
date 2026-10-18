@@ -829,19 +829,43 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 	fans := buildFanList()
 	groups, _, _ := parseSensorsOutput()
 
-	// Odczyt BMC/iLO próbujemy na każdym serwerze z ipmitool.
+	// Każde żądanie /api/temps wykonuje próbę odczytu BMC/IPMI.
+	// Zwracamy jawny status tej próby, żeby UI odróżniał brak konfiguracji,
+	// trwający odczyt (żądanie w toku), błąd połączenia i poprawny odczyt bez RPM.
 	hardwareVendor := detectHardwareVendor()
 	isHP := hardwareVendor == "HPE"
 	ipmiAvailable := false
-	var ipmiFans []FanInfo
-	if ipmiBinaryPresent() {
-		if ipmiGroup, ipmiFanList, ipmiErr := parseIPMISensors(); ipmiErr == nil {
+	ipmiStatus := "not_applicable"
+	ipmiStatusMessage := "Odczyt IPMI nie dotyczy wykrytego sprzętu."
+	ipmiFans := []FanInfo{}
+	if isHP {
+		ipmiStatus = "checking"
+		ipmiStatusMessage = "Odpytuję kontroler BMC/iLO przez ipmitool…"
+		if !ipmiBinaryPresent() {
+			ipmiStatus = "unavailable"
+			ipmiStatusMessage = "Brak ipmitool — nie można pobrać telemetrii BMC/iLO."
+		} else if ipmiGroup, ipmiFanList, ipmiErr := parseIPMISensors(); ipmiErr != nil {
+			ipmiStatus = "error"
+			ipmiStatusMessage = ipmiErr.Error()
+		} else {
 			ipmiAvailable = true
 			if ipmiGroup != nil { groups = append(groups, *ipmiGroup) }
 			ipmiFans = ipmiFanList
+			if len(ipmiFanList) == 0 {
+				ipmiStatus = "connected_no_fans"
+				ipmiStatusMessage = "Odczyt BMC działa, ale odpowiedź nie zawiera rozpoznanych czujników wentylatorów."
+			} else {
+				ipmiStatus = "connected"
+				ipmiStatusMessage = fmt.Sprintf("Odczyt BMC udany: wykryto %d czujników wentylatorów.", len(ipmiFanList))
+				knownRPM := 0
+				for _, f := range ipmiFanList { if f.RPMAvailable { knownRPM++ } }
+				if knownRPM == 0 {
+					ipmiStatus = "connected_no_rpm"
+					ipmiStatusMessage = fmt.Sprintf("BMC odpowiada i zwróciło %d czujników, ale nie podało wartości RPM.", len(ipmiFanList))
+				}
+			}
 		}
 	}
-	if ipmiFans == nil { ipmiFans = []FanInfo{} }
 	iloControl := isHP && ilo4FanControlConfigured()
 	if iloControl {
 		for i := range ipmiFans {
@@ -872,6 +896,10 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 		"is_hp_server":           isHP,
 		"hardware_vendor":        hardwareVendor,
 		"ipmi_available":         ipmiAvailable,
+		"ilo_data_status":        ipmiStatus,
+		"ilo_data_message":       ipmiStatusMessage,
+		"ilo_data_checked_at":    time.Now().Format(time.RFC3339),
+		"ilo_data_method":        "ipmitool sensor list",
 		"ipmi_fans_controllable": iloControl,
 		"ilo4_control_configured": iloControl,
 		"auto_mode":              autoOn,
