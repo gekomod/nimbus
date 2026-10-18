@@ -675,6 +675,10 @@ func (s *Server) routes() {
 		a(path, s.handleDownloadsProxy)
 	}
 
+	// Optional application catalog and streamed installs
+	a("/api/optional-apps", s.handleOptionalApps)
+	a("/api/optional-apps/install", s.handleOptionalAppInstall)
+
 	// Package manager
 	a("/api/packages/installed", s.handlePkgInstalled)
 	a("/api/packages/search", s.handlePkgSearch)
