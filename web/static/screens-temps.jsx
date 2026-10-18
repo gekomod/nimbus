@@ -546,6 +546,8 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
   const cpuHistoryMin = cpuHistoryView.length ? Math.floor(Math.min(...cpuHistoryView, 35) - 2) : 0;
   const cpuHistoryMax = cpuHistoryView.length ? Math.ceil(Math.max(...cpuHistoryView, 70) + 2) : 100;
   const cpuHistoryRange = Math.max(1, cpuHistoryMax - cpuHistoryMin);
+  const pwmHistory = Array.isArray(data?.history?.pwm) ? data.history.pwm.map(Number).filter(Number.isFinite) : [];
+  const pwmHistoryView = pwmHistory.slice(-60);
   const currentPWM = Number(data?.auto_last_percent);
   const currentPWMValid = Number.isFinite(currentPWM) && currentPWM >= 0;
 
@@ -597,6 +599,14 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
             </svg> : <div className="fan-chart-empty">Historia temperatury pojawi się po zebraniu co najmniej dwóch próbek.</div>}
           </div>
           <div className="fan-chart-legend"><span><i className="fan-legend-temp"/>Temperatura CPU</span><span>Zakres historii: {cpuHistoryView.length ? cpuHistoryMin+'–'+cpuHistoryMax+'°C' : 'brak próbek'}</span></div>
+          <div className="fan-pwm-history">
+            <div className="fan-pwm-history-head"><strong>Historia zadanego PWM</strong><span>{pwmHistoryView.length ? pwmHistoryView[pwmHistoryView.length-1]+'%' : 'Brak próbek'}</span></div>
+            {pwmHistoryView.length > 1 ? <svg viewBox="0 0 640 76" role="img" aria-label="Historia zadanego PWM podczas pracy automatycznej" className="fan-temp-chart" preserveAspectRatio="none">
+              {[0,50,100].map(p => { const y=62-p*0.5; return <g key={p}><line x1="38" x2="628" y1={y} y2={y} stroke="var(--line)" strokeDasharray="3 5"/><text x="30" y={y+3} textAnchor="end" fontSize="10" fill="var(--fg-dim)">{p}%</text></g>; })}
+              <path d={'M '+pwmHistoryView.map((v,i)=>{const x=38+(i/(pwmHistoryView.length-1))*590;const y=62-(Math.max(0,Math.min(100,v))*.5);return x+','+y;}).join(' L ')} fill="none" stroke="var(--ok)" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
+            </svg> : <div className="fan-chart-empty">Historia PWM zacznie się zbierać po uruchomieniu automatycznej regulacji.</div>}
+            <div className="fan-chart-legend"><span><i className="fan-legend-pwm"/>PWM zadane przez regulator</span><span>Ostatnie próbki · interwał 10 s</span></div>
+          </div>
         </section>
         <section className="card fan-tech-health">
           <div className="card-head"><div><div className="card-title">Diagnostyka kontrolera</div><div className="card-sub">Stan odczytu i regulatora</div></div><span className={"badge "+(data?.ilo_data_status === 'connected' || data?.ilo_data_status === 'connected_percent' ? 'ok' : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? 'warn' : 'err')}>{data?.ilo_data_status === 'connected' ? 'ONLINE' : data?.ilo_data_status === 'connected_percent' ? 'ONLINE · %' : data?.ilo_data_status === 'connected_no_rpm' ? 'BRAK RPM' : data?.ilo_data_status === 'connected_no_fans' ? 'BRAK WENT.' : data?.ilo_data_status === 'unavailable' ? 'NIEDOSTĘPNE' : data?.ilo_data_status === 'checking' ? 'SPRAWDZANIE' : data?.ilo_data_status === 'error' ? 'BŁĄD' : 'STATUS —'}</span></div>
