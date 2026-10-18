@@ -120,6 +120,24 @@ const FAN_STYLE = `
   .fan-status-grid { grid-template-columns:1fr 1fr; padding-left:12px; padding-right:12px; }
   .fan-status-value { font-size:17px; }
 }
+.fan-tech-grid { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(300px,1fr); gap:14px; align-items:stretch; }
+.fan-tech-grid > .card { min-width:0; overflow:hidden; border:1px solid var(--line); border-radius:12px; }
+.fan-chart-current { display:flex; flex-direction:column; align-items:flex-end; gap:3px; }
+.fan-chart-current span { color:var(--fg-dim); font-size:9px; font-weight:800; letter-spacing:.12em; }
+.fan-chart-current strong { font:700 23px/1.2 var(--font-mono); color:var(--accent); }
+.fan-chart-wrap { padding:8px 14px 0; min-height:165px; }
+.fan-temp-chart { display:block; width:100%; height:170px; overflow:visible; }
+.fan-chart-empty { display:grid; place-items:center; min-height:150px; color:var(--fg-muted); text-align:center; font-size:var(--fs-sm); padding:20px; }
+.fan-chart-legend { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:10px 16px 14px; color:var(--fg-muted); font-size:var(--fs-xs); border-top:1px solid var(--line); }
+.fan-chart-legend > span:first-child { display:flex; align-items:center; gap:7px; }
+.fan-legend-temp { display:inline-block; width:16px; height:3px; border-radius:3px; background:var(--accent); }
+.fan-health-list { padding:4px 16px 12px; }
+.fan-health-list > div { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; padding:11px 0; border-bottom:1px solid var(--line); }
+.fan-health-list > div:last-child { border-bottom:0; }
+.fan-health-list span { color:var(--fg-muted); font-size:var(--fs-xs); }
+.fan-health-list strong { text-align:right; font-size:var(--fs-xs); font-weight:650; overflow-wrap:anywhere; max-width:60%; }
+.fan-diagnostic-error { display:flex; gap:8px; align-items:flex-start; margin:0 16px 14px; padding:10px 12px; border-radius:8px; background:color-mix(in oklch,var(--err) 9%,var(--bg-1)); color:var(--err); font-size:var(--fs-xs); }
+.fan-health-message { padding:0 16px 14px; color:var(--fg-muted); font-size:var(--fs-xs); line-height:1.5; }
 .fan-dashboard-head { padding:8px 2px 0; display:flex; flex-direction:column; gap:14px; }
 .fan-dashboard-title { display:flex; align-items:center; justify-content:space-between; gap:18px; flex-wrap:wrap; }
 .fan-eyebrow { color:var(--accent); font-size:10px; font-weight:800; letter-spacing:.16em; text-transform:uppercase; margin-bottom:5px; }
@@ -146,8 +164,9 @@ const FAN_STYLE = `
 .fan-kpi-grid .kpi-value { font-size:clamp(23px,2.5vw,30px); margin:8px 0; }
 .fan-card-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .fan-card-grid > .card { border-radius:12px; }
-@media (max-width:1000px) { .fan-card-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:1000px) { .fan-tech-grid { grid-template-columns:1fr; } .fan-card-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:760px) {
+ .fan-tech-grid { grid-template-columns:1fr; }
  .fan-runtime-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
  .fan-runtime-item:nth-child(2) { border-right:0; }
  .fan-runtime-item:nth-child(3) { border-top:1px solid var(--line); }
@@ -522,6 +541,14 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
   const avgPct = percentValues.length ? Math.round(percentValues.reduce((a,b) => a+b, 0) / percentValues.length) : 0;
   const maxPct = percentValues.length ? Math.max(...percentValues) : 0;
 
+  const cpuHistory = Array.isArray(data?.history?.cpu) ? data.history.cpu.map(Number).filter(Number.isFinite) : [];
+  const cpuHistoryView = cpuHistory.slice(-60);
+  const cpuHistoryMin = cpuHistoryView.length ? Math.floor(Math.min(...cpuHistoryView, 35) - 2) : 0;
+  const cpuHistoryMax = cpuHistoryView.length ? Math.ceil(Math.max(...cpuHistoryView, 70) + 2) : 100;
+  const cpuHistoryRange = Math.max(1, cpuHistoryMax - cpuHistoryMin);
+  const currentPWM = Number(data?.auto_last_percent);
+  const currentPWMValid = Number.isFinite(currentPWM) && currentPWM >= 0;
+
   // Hottest sensor do banera
   const allSensors = (data?.groups || []).flatMap(g => g.sensors || []).filter(s => s.temp > 0);
   const hottest = allSensors.length ? allSensors.reduce((a,b) => a.temp > b.temp ? a : b) : null;
@@ -554,6 +581,34 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
           <div className="fan-runtime-note">{autoMode && !data?.auto_last_error ? 'Praca w tle aktywna · panel WWW może być zamknięty' : data?.auto_last_error ? data.auto_last_error : 'Wybierz tryb automatyczny, aby Nimbus regulował PWM według temperatury.'}</div>
         </div>}
         {data?.auto_last_error && <div className="fan-error-inline" role="alert"><Icon name="alert-triangle" size={14}/>{data.auto_last_error}</div>}
+      </div>
+
+      {/* Diagnostyka — wykres wyłącznie z rzeczywistych próbek API */}
+      <div className="fan-tech-grid">
+        <section className="card fan-tech-chart">
+          <div className="card-head">
+            <div><div className="card-title">Trend temperatury CPU</div><div className="card-sub">Ostatnie {cpuHistoryView.length} próbek · historia Nimbus</div></div>
+            <div className="fan-chart-current"><span>TERAZ</span><strong>{Number(data?.auto_last_temp) > 0 ? Number(data.auto_last_temp).toFixed(1)+'°C' : '—'}</strong></div>
+          </div>
+          <div className="fan-chart-wrap">
+            {cpuHistoryView.length > 1 ? <svg viewBox="0 0 640 190" role="img" aria-label="Historia temperatury CPU" className="fan-temp-chart" preserveAspectRatio="none">
+              {[0,25,50,75,100].map(p => { const y=170-p*1.45; const v=cpuHistoryMin+(p/100)*cpuHistoryRange; return <g key={p}><line x1="38" x2="628" y1={y} y2={y} stroke="var(--line)" strokeDasharray="3 5"/><text x="30" y={y+3} textAnchor="end" fontSize="10" fill="var(--fg-dim)">{Math.round(v)}°</text></g>; })}
+              <path d={'M '+cpuHistoryView.map((v,i)=>{const x=38+(i/(cpuHistoryView.length-1))*590;const y=170-((v-cpuHistoryMin)/cpuHistoryRange)*145;return x+','+y;}).join(' L ')} fill="none" stroke="var(--accent)" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
+            </svg> : <div className="fan-chart-empty">Historia temperatury pojawi się po zebraniu co najmniej dwóch próbek.</div>}
+          </div>
+          <div className="fan-chart-legend"><span><i className="fan-legend-temp"/>Temperatura CPU</span><span>Zakres historii: {cpuHistoryView.length ? cpuHistoryMin+'–'+cpuHistoryMax+'°C' : 'brak próbek'}</span></div>
+        </section>
+        <section className="card fan-tech-health">
+          <div className="card-head"><div><div className="card-title">Diagnostyka kontrolera</div><div className="card-sub">Stan odczytu i regulatora</div></div><span className={"badge "+(data?.ilo_data_status === 'connected' || data?.ilo_data_status === 'connected_percent' ? 'ok' : data?.ilo_data_status === 'connected_no_rpm' || data?.ilo_data_status === 'connected_no_fans' ? 'warn' : 'err')}>{data?.ilo_data_status === 'connected' ? 'ONLINE' : data?.ilo_data_status === 'connected_percent' ? 'ONLINE · %' : data?.ilo_data_status === 'connected_no_rpm' ? 'BRAK RPM' : data?.ilo_data_status === 'connected_no_fans' ? 'BRAK WENT.' : data?.ilo_data_status === 'unavailable' ? 'NIEDOSTĘPNE' : data?.ilo_data_status === 'checking' ? 'SPRAWDZANIE' : data?.ilo_data_status === 'error' ? 'BŁĄD' : 'STATUS —'}</span></div>
+          <div className="fan-health-list">
+            <div><span>Kontroler</span><strong>{data?.is_hp_server ? 'HPE iLO 4 / BMC' : 'Lokalne czujniki'}</strong></div>
+            <div><span>Źródło telemetrii</span><strong>{data?.ilo_data_method || 'lm-sensors'}</strong></div>
+            <div><span>Ostatnia próba odczytu</span><strong>{data?.ilo_data_checked_at ? new Date(data.ilo_data_checked_at).toLocaleTimeString('pl-PL') : '—'}</strong></div>
+            <div><span>Zadane PWM regulatora</span><strong>{currentPWMValid ? currentPWM+'%' : 'Brak potwierdzonej wartości'}</strong></div>
+          </div>
+          {(data?.auto_last_error || data?.ilo_data_status === 'error' || data?.ilo_data_status === 'unavailable') && <div className="fan-diagnostic-error"><Icon name="alert-triangle" size={14}/><span>{data?.auto_last_error || data?.ilo_data_message || 'Nie udało się odczytać telemetrii.'}</span></div>}
+          {!data?.auto_last_error && data?.ilo_data_message && <div className="fan-health-message">{data.ilo_data_message}</div>}
+        </section>
       </div>
 
       {/* KPI — tylko prawdziwe dane z API */}
