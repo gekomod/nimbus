@@ -103,19 +103,16 @@ func (s *Server) handleOptionalAppInstall(w http.ResponseWriter, r *http.Request
 		cmd = exec.Command("apt-get", "install", "-y", "--no-install-recommends", app.Package)
 		cmd.Env = append(cmd.Environ(), "DEBIAN_FRONTEND=noninteractive", "APT_LISTCHANGES_FRONTEND=none")
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil { writeLine("[ERROR] %v", err); return }
-	cmd.Stderr = cmd.Stdout
-	if err = cmd.Start(); err != nil { writeLine("[ERROR] Nie udało się uruchomić instalatora: %v", err); return }
-	buf := make([]byte, 4096)
-	for {
-		n, readErr := stdout.Read(buf)
-		if n > 0 {
-			for _, line := range strings.Split(strings.TrimRight(string(buf[:n]), "\n"), "\n") { if line != "" { writeLine("%s", line) } }
-		}
-		if readErr != nil { break }
+	writer := &flushWriter{w: w, f: flusher, ok: canFlush}
+	cmd.Stdout = writer
+	cmd.Stderr = writer
+	if err := cmd.Run(); err != nil {
+		writeLine("[ERROR] Instalacja nie powiodła się: %v", err)
+		return
 	}
-	if err = cmd.Wait(); err != nil { writeLine("[ERROR] Instalacja nie powiodła się: %v", err); return }
-	if !optionalAppInstalled(app.ID) { writeLine("[WARN] Polecenie instalatora zakończyło się poprawnie, ale komponent nie został wykryty w PATH."); return }
+	if !optionalAppInstalled(app.ID) {
+		writeLine("[WARN] Instalator zakończył się poprawnie, ale komponent nie został wykryty w PATH.")
+		return
+	}
 	writeLine("[OK] %s został zainstalowany i wykryty.", app.Name)
 }
