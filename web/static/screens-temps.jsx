@@ -590,14 +590,14 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled }
         <div className="kpi">
           <div className="kpi-label">ŚREDNIE RPM</div>
           <div className="kpi-value">{avgRpm > 0 ? avgRpm.toLocaleString('pl') : '—'}</div>
-          <div className="kpi-foot"><span>aktywne wentylatory</span></div>
+          <div className="kpi-foot"><span>{activeRpm.length} z odczytem RPM</span></div>
         </div>
         <div className="kpi">
           <div className="kpi-label">MAX RPM</div>
           <div className="kpi-value" style={{color: maxRpmVal > 3500 ? 'var(--err)' : maxRpmVal > 2000 ? 'var(--warn)' : 'var(--fg)'}}>
             {maxRpmVal > 0 ? maxRpmVal.toLocaleString('pl') : '—'}
           </div>
-          <div className="kpi-foot"><span>najszybszy wentylator</span></div>
+          <div className="kpi-foot"><span>{unknownRpm > 0 ? `${unknownRpm} bez telemetrii RPM` : 'najszybszy wentylator'}</span></div>
         </div>
       </div>
 
