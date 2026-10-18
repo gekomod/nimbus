@@ -29,6 +29,7 @@ const UPSScreen         = window.UPSScreen;
 const Webmail           = window.Webmail;
 const CommandPalette    = window.CommandPalette;
 const DownloadCenter    = window.DownloadCenter;
+const OptionalApps = window.OptionalApps;
 const Vpn               = window.Vpn;
 
 // ── Login screen ──────────────────────────────────────────────────────────────
