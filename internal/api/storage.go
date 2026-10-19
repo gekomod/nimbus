@@ -622,6 +622,43 @@ var (
 	_ssacliPhysicalCache      []map[string]interface{}
 )
 
+// addSSACLISerialMappings uzupełnia mapowanie /dev/sdX -> fizyczny dysk
+// wyłącznie wtedy, gdy numer seryjny z lsblk jest identyczny z numerem
+// seryjnym zgłoszonym przez ssacli i występuje dokładnie raz. Nie zgadujemy
+// indeksu cciss na podstawie litery urządzenia ani kolejności zatok.
+func addSSACLISerialMappings(result map[string]map[string]interface{}, lsblkOutput string, pdByID map[string]map[string]interface{}) {
+	bySerial := make(map[string]map[string]interface{})
+	ambiguous := make(map[string]bool)
+	for _, drive := range pdByID {
+		serial := strings.ToUpper(strings.TrimSpace(getString(drive, "serial_number")))
+		if serial == "" {
+			continue
+		}
+		if _, exists := bySerial[serial]; exists {
+			ambiguous[serial] = true
+			continue
+		}
+		bySerial[serial] = drive
+	}
+	for _, line := range strings.Split(lsblkOutput, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name, serial := strings.TrimSpace(fields[0]), strings.ToUpper(strings.TrimSpace(fields[1]))
+		if name == "" || serial == "" || ambiguous[serial] {
+			continue
+		}
+		path := "/dev/" + strings.TrimPrefix(name, "/dev/")
+		if _, alreadyMapped := result[path]; alreadyMapped {
+			continue // mapowanie z ssacli LD jest bardziej bezpośrednie
+		}
+		if drive, ok := bySerial[serial]; ok {
+			result[path] = drive
+		}
+	}
+}
+
 func getCachedSSACLIPhysicalDrives() []map[string]interface{} {
 	_ssacliDiskMapCacheMu.Lock()
 	defer _ssacliDiskMapCacheMu.Unlock()
@@ -708,6 +745,15 @@ func getCachedSSACLIDiskMap() map[string]map[string]interface{} {
 					result[diskName] = d
 				}
 			}
+		}
+
+		// Niektóre wersje kontrolera/ssacli nie pokazują pola Disk Name
+		// w szczegółach woluminu logicznego. Wtedy próbujemy dokładnego
+		// dopasowania SERIAL z lsblk do SERIAL z physicaldrive. To bezpieczne
+		// tylko dla unikalnego numeru seryjnego; w pozostałych przypadkach
+		// pozostawiamy urządzenie bez mapowania zamiast wskazać zły dysk.
+		if lsblk, err := discReadCommand("lsblk", "-dnro", "NAME,SERIAL"); err == nil && strings.TrimSpace(lsblk) != "" {
+			addSSACLISerialMappings(result, lsblk, pdByID)
 		}
 	}
 
