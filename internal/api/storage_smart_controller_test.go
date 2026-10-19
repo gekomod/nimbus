@@ -50,3 +50,38 @@ func TestCachedCCISSIndexMustMatchTheRequestedSerial(t *testing.T) {
  if smartSerialMatches(nil, "EXPECTED") || smartSerialMatches(nil, "") {t.Fatal("missing identity accepted")}
  if !smartSerialMatches(map[string]interface{}{"serial_number":" expected "},"EXPECTED") {t.Fatal("matching serial rejected")}
 }
+
+func TestSSACLISerialMappingUsesOnlyUniqueExactSerial(t *testing.T) {
+	physical := map[string]map[string]interface{}{
+		"0:1I:1:1": {"id": "1I:1:1", "serial_number": "SERIAL-A", "bay": 1},
+		"0:1I:1:2": {"id": "1I:1:2", "serial_number": "SERIAL-B", "bay": 2},
+	}
+	got := map[string]map[string]interface{}{}
+	addSSACLISerialMappings(got, "sda SERIAL-A\nsdb SERIAL-B\nsdc UNKNOWN\n", physical)
+	if got["/dev/sda"]["id"] != "1I:1:1" || got["/dev/sdb"]["id"] != "1I:1:2" {
+		t.Fatalf("expected exact serial mappings, got %#v", got)
+	}
+	if _, ok := got["/dev/sdc"]; ok {
+		t.Fatalf("unmatched serial must not be mapped: %#v", got)
+	}
+}
+
+func TestSSACLISerialMappingRejectsDuplicateSerialAndKeepsDirectMapping(t *testing.T) {
+	physical := map[string]map[string]interface{}{
+		"0:1I:1:1": {"id": "1I:1:1", "serial_number": "DUPLICATE"},
+		"0:1I:1:2": {"id": "1I:1:2", "serial_number": "DUPLICATE"},
+	}
+	direct := map[string]map[string]interface{}{
+		"/dev/sda": {"id": "1I:1:9", "serial_number": "DIRECT"},
+	}
+	addSSACLISerialMappings(direct, "sda DUPLICATE\nsdb DUPLICATE\nsdc DIRECT\n", physical)
+	if _, ok := direct["/dev/sda"]; !ok || direct["/dev/sda"]["id"] != "1I:1:9" {
+		t.Fatalf("direct logical-drive mapping must not be overwritten: %#v", direct)
+	}
+	if _, ok := direct["/dev/sdb"]; ok {
+		t.Fatalf("duplicate serial must remain unmapped: %#v", direct)
+	}
+	if _, ok := direct["/dev/sdc"]; ok {
+		t.Fatalf("serial absent from physical-drive list must remain unmapped: %#v", direct)
+	}
+}
