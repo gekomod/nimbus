@@ -144,7 +144,7 @@ func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		components[i].Health, components[i].Summary, components[i].Details = securityComponentDetails(components[i].ID)
-		if components[i].Service != "" && !components[i].Active && components[i].Health != "missing" {
+		if components[i].ID == "fail2ban" && components[i].Service != "" && !components[i].Active && components[i].Health != "missing" {
 			components[i].Health = "inactive"
 		}
 	}
