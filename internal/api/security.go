@@ -53,7 +53,7 @@ func securityActive(service string) bool {
 	if !securityInstalled("systemctl") {
 		return false
 	}
-	return securityCommand("systemctl", "is-active", "--quiet", service) == ""
+	return strings.TrimSpace(securityCommand("systemctl", "is-active", service)) == "active"
 }
 
 func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
@@ -70,8 +70,13 @@ func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range components {
 		binary := components[i].Package
-		if components[i].ID == "fail2ban" {
+		switch components[i].ID {
+		case "fail2ban":
 			binary = "fail2ban-client"
+		case "nftables":
+			binary = "nft"
+		case "crowdsec":
+			binary = "cscli"
 		}
 		components[i].Installed = securityInstalled(binary)
 		if components[i].Service != "" {
