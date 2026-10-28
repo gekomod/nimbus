@@ -135,8 +135,13 @@ func (s *Server) handleSecurityInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	binary := pkg
-	if req.ID == "fail2ban" {
+	switch req.ID {
+	case "fail2ban":
 		binary = "fail2ban-client"
+	case "nftables":
+		binary = "nft"
+	case "crowdsec":
+		binary = "cscli"
 	}
 	if securityInstalled(binary) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
