@@ -228,6 +228,10 @@ func (s *Server) routes() {
 	a("/api/remote-access/status", s.handleRemoteAccessStatus)
 	a("/api/remote-access/action", s.handleRemoteAccessAction)
 
+	// Security center: status and package installation (authenticated)
+	a("/api/security/status", s.handleSecurityStatus)
+	a("/api/security/install", s.handleSecurityInstall)
+
 	// Fail2Ban
 	a("/api/system/fail2ban-status", s.handleFail2BanStatus)
 
