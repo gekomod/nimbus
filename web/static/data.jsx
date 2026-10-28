@@ -59,6 +59,9 @@ window.NAV = [
     { id: "servers",    label: "Serwery",            icon: "network" },
     { id: "routers",    label: "Routery",            icon: "router"  },
   ]},
+  { group: "Bezpieczeństwo", items: [
+    { id: "security", label: "Zabezpieczenia", icon: "shield" },
+  ]},
   { group: "System", items: [
     { id: "logs",      label: "Logi systemowe",  icon: "log",         badgeAlert: "3" },
     { id: "processes", label: "Procesy",          icon: "process" },
