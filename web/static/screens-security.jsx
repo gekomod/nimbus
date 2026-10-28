@@ -80,7 +80,7 @@ const SecurityCenter = () => {
             <h3 style={{ margin: '0 0 7px', fontSize: 16 }}>{item.name}</h3>
             <p style={{ ...muted, margin: 0 }}>{item.description}</p>
           </div>
-          <span aria-hidden="true" style={{ fontSize: 23, lineHeight: 1 }}>{item.id === 'fail2ban' ? '🛡️' : item.id === 'crowdsec' ? '🧠' : '🔥'}</span>
+          <span aria-hidden="true" style={{ fontSize: 23, lineHeight: 1 }}>{item.id === 'fail2ban' ? '🛡️' : '🔥'}</span>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 14 }}>
           {statusPill(item.installed, item.installed ? 'Zainstalowano' : 'Brak usługi / pakietu')}
