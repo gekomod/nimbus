@@ -65,9 +65,9 @@ const SecurityCenter = () => {
     } else {
       // Uruchamianie zapory z GUI może zerwać sesję SSH/panelu; pokazujemy tylko działania ograniczające ryzyko.
       if (item.active) actions.push(['stop','Zatrzymaj usługę']);
-      actions.push(item.enabled ? ['disable','Wyłącz autostart'] : ['enable','Włącz autostart']);
+      if (item.enabled) actions.push(['disable','Wyłącz autostart']);
     }
-    return actions.map(([action,label]) => <button key={action} style={btn} disabled={!!busy} onClick={() => runAction(item.id, action)}>{busy === item.id + ':' + action ? 'Wykonywanie…' : label}</button>);
+    return <>{actions.map(([action,label]) => <button key={action} style={btn} disabled={!!busy} onClick={() => runAction(item.id, action)}>{busy === item.id + ':' + action ? 'Wykonywanie…' : label}</button>)}{item.id !== 'fail2ban' && !item.enabled && <span style={muted}>Włączanie zapory tylko z konsoli po audycie reguł</span>}</>;
   };
 
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', maxWidth: 'none', minWidth: 0, boxSizing: 'border-box' }}>
