@@ -31,6 +31,7 @@ const CommandPalette    = window.CommandPalette;
 const DownloadCenter    = window.DownloadCenter;
 const OptionalApps = window.OptionalApps;
 const Vpn               = window.Vpn;
+const SecurityCenter    = window.SecurityCenter;
 
 // ── Login screen ──────────────────────────────────────────────────────────────
 const LoginScreen = ({ onLogin }) => {
@@ -248,6 +249,7 @@ const SCREENS = {
   optional_apps: { title: 'Aplikacje opcjonalne', sub: 'Katalog komponentów systemowych · instalacja i logi na żywo', comp: () => <OptionalApps/>, crumbs: ['nimbus','Administracja','Aplikacje'] },
   packages:  { title: 'Menedżer pakietów',    sub: 'apt · dpkg · zainstalowane · wyszukiwanie · zależności', comp: () => <PackageManager/>, crumbs: ['nimbus','Administracja','Pakiety'] },
   settings:  { title: 'Ustawienia',       sub: 'System · backup · alerty · UPS · moduły', comp: () => <SettingsWithModules/>, crumbs: ['nimbus','Administracja','Ustawienia'] },
+  security:  { title: 'Zabezpieczenia',   sub: 'Fail2ban · iptables · nftables · UFW · CrowdSec', comp: () => <SecurityCenter/>, crumbs: ['nimbus','Bezpieczeństwo','Zabezpieczenia'] },
   hardware:  { title: 'Sprzęt',           sub: 'CPU · RAM · PCIe · USB · karty sieciowe · BIOS', comp: () => <HardwareInventory/>, crumbs: ['nimbus','System','Sprzęt'] },
   mail:      { title: 'Serwer poczty',    sub: 'Postfix · Dovecot · kolejka · spam · konta',      comp: () => <MailServer/>,       crumbs: ['nimbus','Aplikacje','Mail'] },
   ups:       { title: 'UPS',              sub: 'ViewPower · Megatec Q1 · bateria · obciążenie',     comp: () => <UPSScreen/>,        crumbs: ['nimbus','System','UPS'] },
