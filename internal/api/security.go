@@ -27,7 +27,6 @@ var securityPackages = map[string]string{
 	"iptables": "iptables",
 	"nftables": "nftables",
 	"ufw":      "ufw",
-	"crowdsec": "crowdsec",
 }
 
 func securityCommand(name string, args ...string) string {
@@ -66,7 +65,6 @@ func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
 		{ID: "iptables", Name: "iptables", Description: "Narzędzia do reguł zapory IPv4/IPv6.", Package: "iptables"},
 		{ID: "nftables", Name: "nftables", Description: "Nowoczesny mechanizm filtrowania pakietów Linux.", Package: "nftables", Service: "nftables"},
 		{ID: "ufw", Name: "UFW", Description: "Prosty interfejs do zarządzania zaporą.", Package: "ufw", Service: "ufw"},
-		{ID: "crowdsec", Name: "CrowdSec", Description: "Opcjonalna analiza zdarzeń i współdzielona reputacja IP.", Package: "crowdsec", Service: "crowdsec"},
 	}
 	for i := range components {
 		binary := components[i].Package
@@ -75,8 +73,6 @@ func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
 			binary = "fail2ban-client"
 		case "nftables":
 			binary = "nft"
-		case "crowdsec":
-			binary = "cscli"
 		}
 		components[i].Installed = securityInstalled(binary)
 		if components[i].Service != "" {
