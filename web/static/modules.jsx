@@ -36,7 +36,7 @@ const MODULES_DEFAULT = {
   hardware:  { label:'Sprzęt',              group:'System',        enabled:true,  icon:'🔧', desc:'CPU, RAM, PCIe, USB, BIOS' },
   ups:       { label:'UPS',                 group:'System',        enabled:false, icon:'🔋', desc:'NUT, historia napięcia, shutdown kaskadowy' },
   // Bezpieczeństwo
-  security:  { label:'Zabezpieczenia', group:'Bezpieczeństwo', enabled:true, icon:'🛡️', desc:'Fail2ban, iptables, nftables, UFW, CrowdSec' },
+  security:  { label:'Zabezpieczenia', group:'Bezpieczeństwo', enabled:true, icon:'🛡️', desc:'Fail2ban, iptables, nftables, UFW' },
   // Administracja
   cron:      { label:'Harmonogram',         group:'Administracja', enabled:true,  icon:'🕐', desc:'Zadania cron, dodaj/edytuj/uruchom' },
   notif:     { label:'Powiadomienia',       group:'Administracja', enabled:true,  icon:'🔔', desc:'Email, Telegram, Discord, Slack, reguły' },
