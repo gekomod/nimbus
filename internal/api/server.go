@@ -231,6 +231,7 @@ func (s *Server) routes() {
 	// Security center: status and package installation (authenticated)
 	a("/api/security/status", s.handleSecurityStatus)
 	a("/api/security/install", s.handleSecurityInstall)
+	a("/api/security/action", s.handleSecurityAction)
 
 	// Fail2Ban
 	a("/api/system/fail2ban-status", s.handleFail2BanStatus)
