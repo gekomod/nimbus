@@ -37,6 +37,7 @@ import './screens-mail.jsx';
 import './screens-ups.jsx';
 import './screens-webmail.jsx';
 import './screens-clamav.jsx';
+import './screens-security.jsx';
 import './command-palette.jsx';
 import './screens-kvm.jsx';
 import './screens-kvm-workspace.jsx';
