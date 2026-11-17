@@ -2,7 +2,7 @@ name: Nimbus Node Agent
 
 on:
   push:
-    branches: [master]
+    branches: [feature/nimbus-node-agent]
     paths:
       - "node-agent/**"
       - ".github/workflows/node-agent.yml"

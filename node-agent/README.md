@@ -11,10 +11,10 @@ sudo apt update
 sudo apt install -y golang-go dpkg-dev
 ```
 
-Clone the main branch and build:
+Clone the feature branch and build:
 
 ```sh
-git clone https://github.com/gekomod/nimbus.git
+git clone -b feature/nimbus-node-agent https://github.com/gekomod/nimbus.git
 cd nimbus/node-agent
 ./build-deb.sh
 ```
@@ -43,6 +43,14 @@ The agent requires HTTPS and a bearer token for every API endpoint except `/heal
 ```sh
 sudo cat /etc/nimbus-node/token
 sudo cat /etc/nimbus-node/tls.crt
+```
+
+For a quick local test on the agent host (using the installed certificate and token):
+
+```sh
+TOKEN="$(sudo cat /etc/nimbus-node/token)"
+curl --cacert /etc/nimbus-node/tls.crt -H "Authorization: Bearer $TOKEN" https://127.0.0.1:8765/api/v1/inventory
+curl --cacert /etc/nimbus-node/tls.crt https://127.0.0.1:8765/healthz
 ```
 
 Copy `tls.crt` to the Nimbus server using a secure channel and configure the Nimbus HTTP client to trust it. If the server IP changes after installation, regenerate the certificate so its Subject Alternative Name contains the new destination IP. The certificate is self-signed; clients must explicitly trust it. The bearer token is a per-host secret.
