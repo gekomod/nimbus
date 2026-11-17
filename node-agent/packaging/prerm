@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+  remove|deconfigure)
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl stop nimbus-node.service || true
+      systemctl disable nimbus-node.service || true
+    fi
+    ;;
+esac
+exit 0

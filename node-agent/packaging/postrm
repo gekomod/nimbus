@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+  purge)
+    rm -rf /etc/nimbus-node
+    rm -f /etc/default/nimbus-node
+    ;;
+esac
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload || true
+fi
+exit 0

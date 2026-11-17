@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+  configure)
+    if ! getent passwd nimbus-node >/dev/null 2>&1; then
+      useradd --system --no-create-home --shell /usr/sbin/nologin nimbus-node
+    fi
+
+    install -d -o root -g root -m 0750 /etc/nimbus-node
+    if [ ! -s /etc/nimbus-node/token ]; then
+      umask 077
+      openssl rand -hex 32 > /etc/nimbus-node/token
+      chown root:root /etc/nimbus-node/token
+      chmod 0600 /etc/nimbus-node/token
+    fi
+
+    if [ ! -s /etc/nimbus-node/tls.key ] || [ ! -s /etc/nimbus-node/tls.crt ]; then
+      tmpdir="$(mktemp -d)"
+      trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
+      host="$(hostname -f 2>/dev/null || hostname)"
+      {
+        printf '%s\n' '[req]' 'prompt = no' 'distinguished_name = dn' 'x509_extensions = v3_req' '[dn]'
+        printf 'CN = %s\n' "$host"
+        printf '%s\n' '[v3_req]' 'keyUsage = critical, digitalSignature, keyEncipherment' 'extendedKeyUsage = serverAuth' 'subjectAltName = @alt_names' '[alt_names]'
+        printf '%s\n' 'DNS.1 = localhost'
+        printf 'DNS.2 = %s\n' "$host"
+        n=1
+        for ip in $(hostname -I 2>/dev/null || true); do
+          case "$ip" in
+            *:*) printf 'IP.%s = %s\n' "$n" "$ip" ;;
+            *.*) printf 'IP.%s = %s\n' "$n" "$ip" ;;
+          esac
+          n=$((n + 1))
+        done
+        printf 'IP.%s = 127.0.0.1\n' "$n"
+      } > "$tmpdir/openssl.cnf"
+      openssl req -x509 -nodes -newkey rsa:3072 -sha256 -days 825 \
+        -keyout /etc/nimbus-node/tls.key -out /etc/nimbus-node/tls.crt \
+        -config "$tmpdir/openssl.cnf" -extensions v3_req
+      chown root:root /etc/nimbus-node/tls.key /etc/nimbus-node/tls.crt
+      chmod 0600 /etc/nimbus-node/tls.key
+      chmod 0644 /etc/nimbus-node/tls.crt
+      rm -rf "$tmpdir"
+      trap - EXIT HUP INT TERM
+    fi
+
+    systemctl daemon-reload
+    systemctl enable nimbus-node.service
+    systemctl restart nimbus-node.service || systemctl start nimbus-node.service
+    ;;
+esac
+
+exit 0
