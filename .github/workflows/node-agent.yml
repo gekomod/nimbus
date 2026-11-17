@@ -2,13 +2,14 @@ name: Nimbus Node Agent
 
 on:
   push:
-    branches: [feature/nimbus-node-agent]
+    branches: [master, feature/nimbus-node-agent]
     paths:
       - "node-agent/**"
       - ".github/workflows/node-agent.yml"
   pull_request:
     paths:
       - "node-agent/**"
+      - ".github/workflows/node-agent.yml"
   workflow_dispatch:
 
 permissions:
