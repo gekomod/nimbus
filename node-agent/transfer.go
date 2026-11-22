@@ -194,12 +194,13 @@ func handleTransferCleanup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Prevent duplicate cleanup requests while the source files are being removed.
+	allowMissing := job.CleanupStarted
 	job.Status = "cleaning"
 	job.CleanupStarted = true
 	files := append([]string(nil), job.Files...)
 	transferMu.Unlock()
 
-	if err := removeTransferredSourcesRetry(transferRoot, files, true); err != nil {
+	if err := removeTransferredSourcesRetry(transferRoot, files, allowMissing); err != nil {
 		transferMu.Lock()
 		job.Status = "done"
 		job.Error = "source cleanup failed: " + err.Error()
