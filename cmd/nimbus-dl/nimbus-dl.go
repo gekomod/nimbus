@@ -2933,6 +2933,31 @@ func handleArrQueue(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{"tasks": tasks, "count": len(tasks)})
 }
 
+// qbitTaskID buduje stabilny identyfikator bez zakładania minimalnej długości hash.
+func qbitTaskID(hash string) string {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if hash == "" {
+		return "qbit-unknown"
+	}
+	if len(hash) > 12 {
+		hash = hash[:12]
+	}
+	return "qbit-" + hash
+}
+
+// qbitReadyForImport odrzuca stany pośrednie, nawet gdy progress chwilowo wynosi 100%.
+func qbitReadyForImport(progress float64, state string) bool {
+	if progress < 1 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "uploading", "stalledup", "pausedup", "forcedup", "queuedup":
+		return true
+	default:
+		return false
+	}
+}
+
 // fetchQbitTasks pobiera torrenty z qBittorrent Web API
 func fetchQbitTasks(svc ArrService) []map[string]any {
 	sid, err := qbitGetSID(svc)
@@ -2946,9 +2971,10 @@ func fetchQbitTasks(svc ArrService) []map[string]any {
 	}
 
 	var torrents []struct {
-		Hash       string  `json:"hash"`
-		Name       string  `json:"name"`
-		Size       int64   `json:"size"`
+		Hash        string  `json:"hash"`
+		Name        string  `json:"name"`
+		ContentPath string  `json:"content_path"`
+		Size        int64   `json:"size"`
 		Downloaded int64   `json:"downloaded"`
 		DlSpeed    int64   `json:"dlspeed"`
 		UpSpeed    int64   `json:"upspeed"`
@@ -2972,9 +2998,9 @@ func fetchQbitTasks(svc ArrService) []map[string]any {
 		"stalledDL":   "downloading", "stalledUP": "seeding",
 		"pausedDL":    "paused",      "pausedUP":  "paused",
 		"queuedDL":    "queued",      "queuedUP":  "queued",
-		"checkingDL":  "downloading", "checkingUP": "done",
-		"error":       "error",       "missingFiles": "error",
-		"moving":      "downloading",
+		"checkingDL":  "checking",   "checkingUP": "checking",
+		"error":       "error",      "missingFiles": "error",
+		"moving":      "moving",
 		"forcedDL":    "downloading", "forcedUP": "seeding",
 	}
 
@@ -3009,7 +3035,10 @@ func fetchQbitTasks(svc ArrService) []map[string]any {
 		dlMB   := float64(t.Downloaded) / 1024 / 1024
 
 		result = append(result, map[string]any{
-			"id":         "qbit-" + t.Hash[:8],
+			"id":         qbitTaskID(t.Hash),
+			"hash":       strings.ToLower(strings.TrimSpace(t.Hash)),
+			"qbit_state": t.State,
+			"content_path": t.ContentPath,
 			"name":       t.Name,
 			"filename":   t.Name,
 			"url":        "",
