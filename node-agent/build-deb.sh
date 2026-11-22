@@ -31,7 +31,7 @@ Section: admin
 Priority: optional
 Architecture: $ARCH
 Maintainer: Nimbus Project
-Depends: libc6, openssl, systemd, smartmontools, pciutils, util-linux, procps, coreutils
+Depends: libc6, openssl, systemd, smartmontools, pciutils, util-linux, procps, coreutils, rsync
 Description: Nimbus Debian host management agent
  Read-only HTTPS API for Nimbus host inventory, network, storage and diagnostics.
 EOF
