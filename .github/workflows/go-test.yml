@@ -1,0 +1,49 @@
+name: Go tests
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "cmd/nimbus-dl/**"
+      - "node-agent/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/go-test.yml"
+  pull_request:
+    paths:
+      - "cmd/nimbus-dl/**"
+      - "node-agent/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/go-test.yml"
+
+jobs:
+  nimbus-download-center:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test Download Center
+        run: go test ./cmd/nimbus-dl -v
+      - name: Build Download Center
+        run: go build -o /tmp/nimbus-dl ./cmd/nimbus-dl
+
+  node-agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: node-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: node-agent/go.mod
+          cache: true
+          cache-dependency-path: node-agent/go.sum
+      - name: Test Node Agent
+        run: go test ./... -v
+      - name: Build Node Agent
+        run: go build ./...
