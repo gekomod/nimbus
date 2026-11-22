@@ -40,6 +40,7 @@ type transferJob struct {
 	Error string `json:"error,omitempty"`
 	Output string `json:"output,omitempty"`
 	SourceDeleted bool `json:"source_deleted,omitempty"`
+	CleanupStarted bool `json:"cleanup_started,omitempty"`
 }
 
 func envOr(key, fallback string) string {
@@ -194,10 +195,11 @@ func handleTransferCleanup(w http.ResponseWriter, r *http.Request) {
 	}
 	// Prevent duplicate cleanup requests while the source files are being removed.
 	job.Status = "cleaning"
+	job.CleanupStarted = true
 	files := append([]string(nil), job.Files...)
 	transferMu.Unlock()
 
-	if err := removeTransferredSources(transferRoot, files); err != nil {
+	if err := removeTransferredSourcesRetry(transferRoot, files, true); err != nil {
 		transferMu.Lock()
 		job.Status = "done"
 		job.Error = "source cleanup failed: " + err.Error()
@@ -217,19 +219,38 @@ func handleTransferCleanup(w http.ResponseWriter, r *http.Request) {
 }
 
 func removeTransferredSources(root string, files []string) error {
-	valid, err := validateTransferFiles(root, files)
-	if err != nil { return err }
+	return removeTransferredSourcesRetry(root, files, false)
+}
+
+// Missing files are accepted only on a retry after cleanup has already begun.
+func removeTransferredSourcesRetry(root string, files []string, allowMissing bool) error {
+	if len(files) == 0 || len(files) > transferMaxFiles { return fmt.Errorf("invalid cleanup file count") }
 	rootReal, err := filepath.EvalSymlinks(root)
 	if err != nil { return err }
-	// Validate every path before deleting any file.
-	for _, name := range valid {
-		full := filepath.Join(rootReal, name)
-		st, err := os.Lstat(full)
-		if err != nil { return fmt.Errorf("source file unavailable: %s", name) }
-		if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to remove non-regular source: %s", name)
+	valid := make([]string, 0, len(files))
+	seen := map[string]bool{}
+	for _, name := range files {
+		if name == "" || filepath.IsAbs(name) || strings.Contains(name, "\\\\") { return errors.New("invalid relative file path") }
+		for _, part := range strings.Split(filepath.ToSlash(name), "/") {
+			if part == "" || part == "." || part == ".." { return errors.New("path traversal or non-canonical path rejected") }
 		}
+		clean := filepath.Clean(name)
+		if seen[clean] { continue }; seen[clean] = true
+		cur := rootReal
+		parts := strings.Split(clean, string(filepath.Separator))
+		missing := false
+		for i, part := range parts {
+			cur = filepath.Join(cur, part)
+			st, statErr := os.Lstat(cur)
+			if os.IsNotExist(statErr) && allowMissing && i == len(parts)-1 { missing = true; break }
+			if statErr != nil { return fmt.Errorf("source path unavailable: %s", clean) }
+			if st.Mode()&os.ModeSymlink != 0 { return fmt.Errorf("symlink source rejected: %s", clean) }
+			if i < len(parts)-1 && !st.IsDir() { return fmt.Errorf("invalid source path component: %s", clean) }
+			if i == len(parts)-1 && !st.Mode().IsRegular() { return fmt.Errorf("only regular files can be removed: %s", clean) }
+		}
+		if !missing { valid = append(valid, clean) }
 	}
+	// Validate every remaining file before deleting any of them.
 	for _, name := range valid {
 		if err := os.Remove(filepath.Join(rootReal, name)); err != nil {
 			return fmt.Errorf("cannot remove source %s: %w", name, err)
