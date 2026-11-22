@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"errors"
 	"fmt"
 	"net/http"
@@ -40,6 +43,7 @@ type transferJob struct {
 	Error string `json:"error,omitempty"`
 	Output string `json:"output,omitempty"`
 	SourceDeleted bool `json:"source_deleted,omitempty"`
+	SHA256 map[string]string `json:"sha256,omitempty"`
 	CleanupStarted bool `json:"cleanup_started,omitempty"`
 }
 
@@ -139,6 +143,18 @@ func runRsyncTransfer(job *transferJob) {
 	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
+	hashes := make(map[string]string, len(job.Files))
+	for _, name := range job.Files {
+		valid, err := validateTransferFiles(root, []string{name})
+		if err != nil { finishTransfer(job, "", err); return }
+		h, err := hashTransferFile(filepath.Join(root, valid[0]))
+		if err != nil { finishTransfer(job, "", fmt.Errorf("cannot hash source %s: %w", name, err)); return }
+		hashes[name] = h
+	}
+	transferMu.Lock()
+	job.SHA256 = hashes
+	transferMu.Unlock()
+
 	args := []string{"--archive", "--relative", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable"}
 	if transferPass != "" {
 		st, err := os.Stat(transferPass)
@@ -160,6 +176,15 @@ func runRsyncTransfer(job *transferJob) {
 	cmd := exec.Command(rsync, args...)
 	output, err := cmd.CombinedOutput()
 	finishTransfer(job, string(output), err)
+}
+
+func hashTransferFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil { return "", err }
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil { return "", err }
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func finishTransfer(job *transferJob, output string, err error) {
