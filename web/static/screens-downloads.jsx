@@ -1185,6 +1185,28 @@ const SVC_META = {
   bazarr:   { name: "Bazarr",      icon: "💬", port: 6767, desc: "napisy · automatyczne pobieranie" },
 };
 
+
+const RsyncAgentSettings = () => {
+  const [cfg,setCfg]=useState({url:"https://192.168.31.213:8765",token:"",fingerprint:"",staging_path:"/srv/nimbus-staging",enabled:false,has_token:false});
+  const [busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState("");
+  const load=useCallback(async()=>{try{const d=await api("/api/downloads/rsync/config");setCfg(v=>({...v,...d,token:""}));}catch(e){setError(e.message)}},[]);
+  useEffect(()=>{load()},[load]);
+  const save=async()=>{setBusy(true);setError("");setResult(null);try{await apiPost("/api/downloads/rsync/config/save",cfg);await load();setResult({ok:true,message:"Ustawienia zapisane na serwerze Nimbus."});}catch(e){setError(e.message)}finally{setBusy(false)}};
+  const test=async()=>{setBusy(true);setError("");setResult(null);try{const d=await apiPost("/api/downloads/rsync/test",{});setResult(d)}catch(e){setError(e.message)}finally{setBusy(false)}};
+  const field={width:"100%",fontFamily:"var(--font-mono)",fontSize:11,background:"var(--bg)",border:"1px solid var(--line)",padding:"7px 9px",borderRadius:5,color:"var(--fg)"};
+  return <section style={{margin:"12px",padding:12,border:"1px solid var(--line)",borderRadius:8,display:"grid",gap:9}}>
+    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><div><strong style={{fontSize:12}}>Transfer plików — Nimbus Node Agent</strong><div className="mono dim" style={{fontSize:10}}>Serwer qBittorrent · HTTPS + token · certyfikat przypięty SHA-256</div></div><label style={{fontSize:11,display:"flex",gap:6,alignItems:"center"}}><input type="checkbox" checked={!!cfg.enabled} onChange={e=>setCfg(v=>({...v,enabled:e.target.checked}))}/> Włącz połączenie</label></div>
+    <label style={{fontSize:10,color:"var(--fg-dim)"}}>ADRES AGENTA<input value={cfg.url||""} onChange={e=>setCfg(v=>({...v,url:e.target.value}))} placeholder="https://192.168.31.213:8765" style={field}/></label>
+    <label style={{fontSize:10,color:"var(--fg-dim)"}}>TOKEN BEARER {cfg.has_token&&<span style={{color:"var(--ok)"}}>· zapisany (puste pole zachowuje)</span>}<input type="password" value={cfg.token||""} onChange={e=>setCfg(v=>({...v,token:e.target.value}))} placeholder="Wklej token Node Agent" style={field}/></label>
+    <label style={{fontSize:10,color:"var(--fg-dim)"}}>FINGERPRINT CERTYFIKATU SHA-256<input value={cfg.fingerprint||""} onChange={e=>setCfg(v=>({...v,fingerprint:e.target.value}))} placeholder="64 znaki hex, dwukropki opcjonalne" style={field}/></label>
+    <label style={{fontSize:10,color:"var(--fg-dim)"}}>KATALOG STAGING NA NIMBUSIE<input value={cfg.staging_path||""} onChange={e=>setCfg(v=>({...v,staging_path:e.target.value}))} placeholder="/srv/nimbus-staging" style={field}/></label>
+    <div className="mono dim" style={{fontSize:9.5}}>Agent działa na serwerze 192.168.31.213. Fingerprint należy pobrać z certyfikatu tego agenta i porównać lokalnie. Nie wyłączamy weryfikacji certyfikatu — połączenie jest akceptowane wyłącznie przy zgodnym odcisku.</div>
+    {error&&<div role="alert" style={{color:"var(--err)",fontSize:11}}>{error}</div>}
+    {result&&<div role="status" style={{color:result.ok?"var(--ok)":"var(--warn)",fontSize:11}}>{result.message||"Połączenie OK"}</div>}
+    <div style={{display:"flex",gap:6,justifyContent:"flex-end"}}><button className="btn ghost sm" disabled={busy} onClick={test}>Testuj połączenie</button><button className="btn primary sm" disabled={busy} onClick={save}>{busy?"Zapisywanie…":"Zapisz ustawienia"}</button></div>
+  </section>;
+};
+
 const IntegrationsCard = () => {
   const [services, setServices] = useState([]);
   const [loading, setLoading]   = useState(true);
@@ -1262,6 +1284,8 @@ const IntegrationsCard = () => {
           <button className="icon-btn" onClick={load}><Icon name="refresh" size={11}/></button>
         </div>
       </div>
+
+      <RsyncAgentSettings />
 
       {testResult && (
         <div style={{ margin: "0 12px 8px", padding: "8px 12px", borderRadius: 6, fontSize: 11,

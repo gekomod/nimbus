@@ -15,6 +15,9 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -305,6 +308,9 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/downloads/arr/status",          handleArrStatus)       // GET live status wszystkich
 	mux.HandleFunc("/api/downloads/arr/notify",          handleArrNotify)       // POST wyślij powiadomienie po pobraniu
 	mux.HandleFunc("/api/downloads/arr/queue",           handleArrQueue)        // GET zadania z qBit/Sonarr/Radarr
+	mux.HandleFunc("/api/downloads/rsync/config", handleRsyncConfig)
+	mux.HandleFunc("/api/downloads/rsync/config/save", handleRsyncConfigSave)
+	mux.HandleFunc("/api/downloads/rsync/test", handleRsyncTest)
 
 	// RSS monitorowanie
 	mux.HandleFunc("/api/downloads/rss",             handleRSSList)    // GET lista feedów
@@ -3598,3 +3604,61 @@ func sanitizeFilename(s string) string {
 
 ──────────────────────────────────────────────────────────────────────────────
 */
+
+
+// ─── Zdalny Node Agent / transfer rsync ───────────────────────────────────────
+type RsyncAgentConfig struct {
+	URL string `json:"url"`
+	Token string `json:"token"`
+	Fingerprint string `json:"fingerprint"`
+	StagingPath string `json:"staging_path"`
+	Enabled bool `json:"enabled"`
+}
+func rsyncConfigFile() string { return filepath.Join(filepath.Dir(arrPath), "rsync-agent.json") }
+func loadRsyncAgentConfig() RsyncAgentConfig {
+	var c RsyncAgentConfig
+	b, err := os.ReadFile(rsyncConfigFile()); if err == nil { _ = json.Unmarshal(b, &c) }
+	if c.URL == "" { c.URL = "https://192.168.31.213:8765" }
+	if c.StagingPath == "" { c.StagingPath = "/srv/nimbus-staging" }
+	return c
+}
+func handleRsyncConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { jsonErr(w,"method not allowed",http.StatusMethodNotAllowed); return }
+	c:=loadRsyncAgentConfig()
+	jsonOK(w,map[string]any{"url":c.URL,"fingerprint":c.Fingerprint,"staging_path":c.StagingPath,"enabled":c.Enabled,"has_token":c.Token!=""})
+}
+func handleRsyncConfigSave(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w,r) { return }
+	var in RsyncAgentConfig
+	if err:=json.NewDecoder(r.Body).Decode(&in); err!=nil { jsonErr(w,"invalid json",400); return }
+	old:=loadRsyncAgentConfig()
+	if strings.TrimSpace(in.URL)=="" { in.URL=old.URL }
+	u,err:=url.Parse(in.URL)
+	if err!=nil || u.Scheme!="https" || u.Host=="" { jsonErr(w,"Adres agenta musi być poprawnym adresem HTTPS",400); return }
+	if in.Token=="" { in.Token=old.Token }
+	in.URL=strings.TrimRight(in.URL,"/")
+	in.Fingerprint=strings.ToLower(strings.ReplaceAll(strings.TrimSpace(in.Fingerprint),":",""))
+	if in.StagingPath=="" { in.StagingPath=old.StagingPath }
+	if in.Fingerprint!="" && (len(in.Fingerprint)!=64 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.Fingerprint)) { jsonErr(w,"Odcisk certyfikatu musi mieć 64 znaki SHA-256",400); return }
+	b,_:=json.MarshalIndent(in,"","  ")
+	if err:=os.WriteFile(rsyncConfigFile(),b,0600); err!=nil { jsonErr(w,err.Error(),500); return }
+	jsonOK(w,map[string]any{"ok":true})
+}
+func handleRsyncTest(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w,r) { return }
+	c:=loadRsyncAgentConfig()
+	if !c.Enabled || c.Token=="" || c.Fingerprint=="" { jsonErr(w,"Zapisz ustawienia, włącz połączenie i podaj token oraz fingerprint certyfikatu agenta",400); return }
+	pin,err:=hexDecodeFingerprint(c.Fingerprint); if err!=nil { jsonErr(w,err.Error(),400); return }
+	tr:=&http.Transport{TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12,InsecureSkipVerify:true,VerifyPeerCertificate:func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts)==0 { return fmt.Errorf("agent nie przedstawił certyfikatu") }
+		sum:=sha256.Sum256(rawCerts[0]); if !equalBytes(sum[:],pin) { return fmt.Errorf("fingerprint certyfikatu nie zgadza się — połączenie odrzucone") }; return nil
+	}}}
+	client:=&http.Client{Transport:tr,Timeout:8*time.Second}
+	req,err:=http.NewRequest(http.MethodGet,c.URL+"/api/v1/storage",nil); if err!=nil { jsonErr(w,err.Error(),400); return }
+	req.Header.Set("Authorization","Bearer "+c.Token)
+	resp,err:=client.Do(req); if err!=nil { jsonErr(w,"Nie można połączyć z Node Agent: "+err.Error(),502); return }; defer resp.Body.Close()
+	if resp.StatusCode!=http.StatusOK { jsonErr(w,fmt.Sprintf("Node Agent zwrócił HTTP %d",resp.StatusCode),502); return }
+	jsonOK(w,map[string]any{"ok":true,"state":"running","message":"Połączono z Node Agent przez HTTPS; certyfikat zgodny z fingerprintem."})
+}
+func hexDecodeFingerprint(s string) ([]byte,error) { b:=make([]byte,32); if len(s)!=64 { return nil,fmt.Errorf("Nieprawidłowy fingerprint SHA-256") }; for i:=0;i<32;i++ { var v byte; if _,err:=fmt.Sscanf(s[i*2:i*2+2],"%02x",&v); err!=nil { return nil,err }; b[i]=v }; return b,nil }
+func equalBytes(a,b []byte) bool { if len(a)!=len(b) { return false }; var v byte; for i:=range a { v |= a[i]^b[i] }; return v==0 }
