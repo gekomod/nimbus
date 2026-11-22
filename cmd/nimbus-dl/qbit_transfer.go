@@ -1,0 +1,130 @@
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+type qbitTransferFile struct {
+	Name string `json:"name"`
+	Size int64 `json:"size"`
+	Priority int `json:"priority"`
+	Progress float64 `json:"progress"`
+}
+type nodeTransferJob struct {
+	ID string `json:"id"`
+	Status string `json:"status"`
+	Files []string `json:"files"`
+	Error string `json:"error"`
+	SHA256 map[string]string `json:"sha256"`
+}
+type nodeTransferEnvelope struct { Job nodeTransferJob `json:"job"` }
+type qbitTransferState struct {
+	mu sync.Mutex
+	seen map[string]string
+}
+var qbitTransfer = qbitTransferState{seen: map[string]string{}}
+
+func newPinnedAgentClient(c RsyncAgentConfig) (*http.Client, error) {
+	pin, err := hexDecodeFingerprint(c.Fingerprint); if err != nil { return nil, err }
+	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion:tls.VersionTLS12, InsecureSkipVerify:true, VerifyPeerCertificate:func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts)==0 { return fmt.Errorf("agent nie przedstawił certyfikatu") }
+		sum:=sha256.Sum256(rawCerts[0]); if !equalBytes(sum[:],pin) { return fmt.Errorf("fingerprint certyfikatu nie zgadza się") }; return nil
+	}}}
+	return &http.Client{Transport:tr,Timeout:30*time.Minute},nil
+}
+func agentRequest(c RsyncAgentConfig, method, path string, body any) ([]byte,int,error) {
+	client,err:=newPinnedAgentClient(c); if err!=nil{return nil,0,err}
+	var rd io.Reader
+	if body!=nil { b,e:=json.Marshal(body); if e!=nil{return nil,0,e}; rd=bytes.NewReader(b) }
+	req,err:=http.NewRequest(method,strings.TrimRight(c.URL,"/")+path,rd); if err!=nil{return nil,0,err}
+	req.Header.Set("Authorization","Bearer "+c.Token); if body!=nil {req.Header.Set("Content-Type","application/json")}
+	resp,err:=client.Do(req); if err!=nil{return nil,0,err}; defer resp.Body.Close()
+	b,err:=io.ReadAll(io.LimitReader(resp.Body,2<<20)); return b,resp.StatusCode,err
+}
+func qbitPost(svc ArrService,path string,values url.Values) (int,error) {
+	sid,err:=qbitGetSID(svc); if err!=nil{return 0,err}
+	req,err:=http.NewRequest(http.MethodPost,strings.TrimRight(svc.URL,"/")+path,strings.NewReader(values.Encode())); if err!=nil{return 0,err}
+	req.Header.Set("Content-Type","application/x-www-form-urlencoded"); if sid!="" {req.AddCookie(&http.Cookie{Name:"SID",Value:sid})}
+	resp,err:=(&http.Client{Timeout:15*time.Second}).Do(req); if err!=nil{return 0,err}; defer resp.Body.Close(); io.Copy(io.Discard,resp.Body); return resp.StatusCode,nil
+}
+func qbitTorrentFiles(svc ArrService, sid, hash string) ([]qbitTransferFile,error) {
+	path:="/api/v2/torrents/files?hash="+url.QueryEscape(hash)
+	body,code,err:=qbitGet(svc.URL,path,sid); if err!=nil{return nil,err}; if code!=200{return nil,fmt.Errorf("qBittorrent files HTTP %d",code)}
+	var files []qbitTransferFile; if err=json.Unmarshal(body,&files); err!=nil{return nil,err}; return files,nil
+}
+func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
+	rootAbs,err:=filepath.Abs(root); if err!=nil{return "",err}
+	contentAbs,err:=filepath.Abs(contentPath); if err!=nil{return "",err}
+	candidate:=contentAbs
+	if filepath.Base(contentAbs)!=filepath.Base(fileName) || filepath.Ext(contentAbs)=="" {
+		candidate=filepath.Join(contentAbs,filepath.FromSlash(fileName))
+	}
+	candidate,err=filepath.Abs(candidate); if err!=nil{return "",err}
+	rel,err:=filepath.Rel(rootAbs,candidate); if err!=nil || rel=="." || rel==".." || strings.HasPrefix(rel,".."+string(filepath.Separator)) {return "",fmt.Errorf("plik poza katalogiem źródłowym")}
+	st,err:=os.Lstat(candidate); if err!=nil{return "",err}; if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink!=0{return "",fmt.Errorf("plik nie jest zwykłym plikiem")}
+	return filepath.ToSlash(rel),nil
+}
+func qbitTransferPoller() {
+	ticker:=time.NewTicker(30*time.Second); defer ticker.Stop()
+	for range ticker.C { runQbitTransferPass() }
+}
+func runQbitTransferPass() {
+	agent:=loadRsyncAgentConfig(); if !agent.Enabled || agent.Token=="" || agent.Fingerprint=="" {return}
+	cfg:=loadArrConfig(); var qbit,radarr *ArrService
+	for i:=range cfg.Services { s:=&cfg.Services[i]; if !s.Enabled {continue}; if s.ID=="qbit"{qbit=s}; if s.ID=="radarr"{radarr=s} }
+	if qbit==nil || radarr==nil || radarr.APIKey=="" {return}
+	sid,err:=qbitGetSID(*qbit); if err!=nil{return}
+	body,code,err:=qbitGet(qbit.URL,"/api/v2/torrents/info",sid); if err!=nil||code!=200{return}
+	var torrents []struct{Hash,Name,ContentPath,SavePath,State string; Progress float64 `json:"progress"`}
+	if json.Unmarshal(body,&torrents)!=nil{return}
+	root:=envOr("NIMBUS_QBIT_SOURCE_ROOT","/root/Downloads")
+	for _,t:=range torrents {
+		if !qbitReadyForImport(t.Progress,t.State) || len(t.Hash)<12 {continue}
+		id:=qbitTaskID(t.Hash)
+		qbitTransfer.mu.Lock(); existing:=qbitTransfer.seen[id]; qbitTransfer.mu.Unlock()
+		if existing=="verified" || existing=="scanned" {continue}
+		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil||len(files)==0||len(files)>100{continue}
+		relative:=make([]string,0,len(files)); valid:=true
+		for _,f:=range files { if f.Priority==0 || f.Progress<1 {continue}; rel,e:=qbitSourceRelative(root,t.ContentPath,f.Name); if e!=nil{valid=false;break}; relative=append(relative,rel) }
+		if !valid||len(relative)==0 {continue}
+		qbitTransfer.mu.Lock(); qbitTransfer.seen[id]="starting"; qbitTransfer.mu.Unlock()
+		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative})
+		if startErr!=nil {qbitTransfer.mu.Lock();delete(qbitTransfer.seen,id);qbitTransfer.mu.Unlock();continue}
+		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {qbitTransfer.mu.Lock();delete(qbitTransfer.seen,id);qbitTransfer.mu.Unlock();continue}
+		_ = startBody
+		qbitTransfer.mu.Lock(); qbitTransfer.seen[id]="running"; qbitTransfer.mu.Unlock()
+	}
+	// Poll running jobs on later passes; status is queried by stable transfer ID.
+	qbitTransfer.mu.Lock(); ids:=make([]string,0); for id,state:=range qbitTransfer.seen {if state=="running"{ids=append(ids,id)}}; qbitTransfer.mu.Unlock()
+	for _,id:=range ids {
+		b,status,e:=agentRequest(agent,http.MethodGet,"/api/v1/transfers/"+id,nil); if e!=nil||status!=200{continue}
+		var env nodeTransferEnvelope; if json.Unmarshal(b,&env)!=nil{continue}
+		if env.Job.Status=="error" {qbitTransfer.mu.Lock();qbitTransfer.seen[id]="error";qbitTransfer.mu.Unlock();continue}
+		if env.Job.Status!="done" || len(env.Job.SHA256)==0 {continue}
+		verified:=true
+		for rel,want:=range env.Job.SHA256 {
+			stage:=filepath.Join(agent.StagingPath,id,filepath.FromSlash(rel))
+			got,e:=hashTransferFile(stage); if e!=nil||got!=want {verified=false;break}
+		}
+		if !verified {qbitTransfer.mu.Lock();qbitTransfer.seen[id]="verify-error";qbitTransfer.mu.Unlock();continue}
+		qbitTransfer.mu.Lock();qbitTransfer.seen[id]="verified";qbitTransfer.mu.Unlock()
+		// Trigger a Radarr scan only after every staged file passes SHA-256 verification.
+		cmdBody,_:=json.Marshal(map[string]any{"name":"DownloadedMoviesScan","path":filepath.Join(agent.StagingPath,id)})
+		req,e:=http.NewRequest(http.MethodPost,strings.TrimRight(radarr.URL,"/")+"/api/v3/command",bytes.NewReader(cmdBody)); if e!=nil{continue}
+		req.Header.Set("Content-Type","application/json"); req.Header.Set("X-Api-Key",radarr.APIKey)
+		resp,e:=(&http.Client{Timeout:10*time.Second}).Do(req); if e!=nil{continue}; resp.Body.Close()
+		if resp.StatusCode==200||resp.StatusCode==201 {qbitTransfer.mu.Lock();qbitTransfer.seen[id]="scanned";qbitTransfer.mu.Unlock()}
+	}
+}
