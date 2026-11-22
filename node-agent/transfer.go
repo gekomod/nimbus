@@ -60,6 +60,11 @@ func validateTransferFiles(root string, files []string) ([]string, error) {
 		if name == "" || filepath.IsAbs(name) || strings.Contains(name, "\\") {
 			return nil, errors.New("invalid relative file path")
 		}
+		for _, component := range strings.Split(filepath.ToSlash(name), "/") {
+			if component == ".." || component == "." || component == "" {
+				return nil, errors.New("path traversal or non-canonical path rejected")
+			}
+		}
 		clean := filepath.Clean(name)
 		if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 			return nil, errors.New("path traversal rejected")
@@ -132,23 +137,25 @@ func runRsyncTransfer(job *transferJob) {
 	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
-	args := []string{"--archive", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable", "--"}
+	args := []string{"--archive", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable"}
+	if transferPass != "" {
+		st, err := os.Stat(transferPass)
+		if err != nil || st.Mode().Perm()&0077 != 0 {
+			finishTransfer(job, "", fmt.Errorf("rsync password file must exist with permissions 0600"))
+			return
+		}
+		args = append(args, "--password-file="+transferPass)
+	}
+	args = append(args, "--")
 	for _, name := range job.Files {
 		// Revalidate immediately before transfer to reduce TOCTOU exposure.
 		valid, err := validateTransferFiles(root, []string{name})
 		if err != nil { finishTransfer(job, "", err); return }
-		args = append(args, filepath.Join(root, "."+string(filepath.Separator), valid[0]))
+		args = append(args, root+string(filepath.Separator)+"."+string(filepath.Separator)+valid[0])
 	}
 	dest := transferDest + "/" + job.ID + "/"
 	args = append(args, dest)
 	cmd := exec.Command(rsync, args...)
-	if transferPass != "" {
-		st, err := os.Stat(transferPass)
-		if err != nil || st.Mode().Perm()&0077 != 0 {
-			finishTransfer(job, "", fmt.Errorf("rsync password file must exist with permissions 0600")); return
-		}
-		cmd.Env = append(os.Environ(), "RSYNC_PASSWORD_FILE="+transferPass)
-	}
 	output, err := cmd.CombinedOutput()
 	finishTransfer(job, string(output), err)
 }
