@@ -104,6 +104,8 @@ func main() {
 			"kernel_errors": commandOutput("journalctl", "-k", "-p", "err", "-n", "80", "--no-pager"),
 		})
 	})
+	mux.HandleFunc("POST /api/v1/transfers", handleTransferStart)
+	mux.HandleFunc("GET /api/v1/transfers/{id}", handleTransferStatus)
 
 	authenticated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
@@ -123,9 +125,9 @@ func main() {
 	server := &http.Server{
 		Addr: *listen, Handler: authenticated,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	fmt.Printf("Nimbus Node Agent HTTPS listening on %s (read-only API)\n", *listen)
+	fmt.Printf("Nimbus Node Agent HTTPS listening on %s (inventory and restricted rsync transfer API)\n", *listen)
 	if err := server.ListenAndServeTLS(*certFile, *keyFile); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintln(os.Stderr, "nimbus-node:", err)
 		os.Exit(1)

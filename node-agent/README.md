@@ -1,6 +1,6 @@
 # Nimbus Node Agent
 
-A separate Go process for Debian 13, packaged as a `.deb` and managed by systemd. This initial version provides a **read-only HTTPS API** for host inventory, network interfaces, block devices, ZFS status, SMART discovery, controllers and basic diagnostics.
+A separate Go process for Debian 13, packaged as a `.deb` and managed by systemd. This initial version provides an authenticated HTTPS API with read-only inventory and a restricted rsync transfer operation for host inventory, network interfaces, block devices, ZFS status, SMART discovery, controllers and basic diagnostics.
 
 ## Build a Debian package
 
@@ -76,3 +76,28 @@ A normal removal keeps `/etc/nimbus-node` and the token/certificate. To remove t
 ```sh
 sudo apt purge nimbus-node-agent
 ```
+
+
+## Restricted qBittorrent file transfer
+
+The agent can transfer an explicit list of completed files from `/root/Downloads` to a preconfigured rsync daemon module on the Nimbus server. It does not accept shell commands or arbitrary source/destination paths. Transfers are asynchronous, limited to 100 regular files per job and two concurrent jobs. Symlinks, path traversal, directories and non-regular files are rejected. The agent never deletes source files.
+
+Install rsync on both hosts. Configure the Nimbus server's rsync daemon with a dedicated write-only staging module (for example `/srv/nimbus-staging`), a dedicated transfer account/password, and network access limited to the agent host. Do not expose the rsync daemon to the internet. Configure the agent's `/etc/default/nimbus-node`:
+
+```sh
+NIMBUS_RSYNC_DEST=rsync://nimbus-transfer@192.168.31.170:873/nimbus-staging
+NIMBUS_RSYNC_PASSWORD_FILE=/etc/nimbus-node/rsync.pass
+NIMBUS_RSYNC_SOURCE_ROOT=/root/Downloads
+```
+
+The password file must be owned by root and mode 0600. The rsync module must be configured to write only into the staging directory; use a dedicated rsync account and disable module deletion. Restart the agent after configuration.
+
+Start a transfer with authenticated HTTPS:
+
+```sh
+curl --cacert tls.crt -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"id":"torrent-0123456789","files":["Release/Film.mkv","Release/Film.pl.srt"]}' \
+  https://192.168.31.213:8765/api/v1/transfers
+```
+
+Poll `GET /api/v1/transfers/{id}` until status is `done` or `error`. The endpoint only reports transfer completion; Nimbus must still verify SHA-256 and import into Radarr. Source torrents/files are not removed. Job state is held in memory and is reset if the agent restarts; retry using a new unique job ID and let rsync resume partial files.

@@ -1,0 +1,173 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+const transferMaxFiles = 100
+const transferMaxBody = 1 << 20
+
+var (
+	transferRoot = envOr("NIMBUS_RSYNC_SOURCE_ROOT", "/root/Downloads")
+	transferDest = strings.TrimRight(os.Getenv("NIMBUS_RSYNC_DEST"), "/")
+	transferPass = os.Getenv("NIMBUS_RSYNC_PASSWORD_FILE")
+	transferMu sync.RWMutex
+	transferJobs = map[string]*transferJob{}
+	jobIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,80}$`)
+)
+
+type transferRequest struct {
+	ID string `json:"id"`
+	Files []string `json:"files"`
+}
+
+type transferJob struct {
+	ID string `json:"id"`
+	Status string `json:"status"`
+	Files []string `json:"files"`
+	StartedAt time.Time `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Error string `json:"error,omitempty"`
+	Output string `json:"output,omitempty"`
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" { return v }
+	return fallback
+}
+
+func validateTransferFiles(root string, files []string) ([]string, error) {
+	if len(files) == 0 || len(files) > transferMaxFiles {
+		return nil, fmt.Errorf("files must contain 1..%d entries", transferMaxFiles)
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil { return nil, err }
+	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil { return nil, fmt.Errorf("source root unavailable: %w", err) }
+	out := make([]string, 0, len(files))
+	seen := map[string]bool{}
+	for _, name := range files {
+		if name == "" || filepath.IsAbs(name) || strings.Contains(name, "\\") {
+			return nil, errors.New("invalid relative file path")
+		}
+		clean := filepath.Clean(name)
+		if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return nil, errors.New("path traversal rejected")
+		}
+		full := filepath.Join(rootReal, clean)
+		rel, err := filepath.Rel(rootReal, full)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, errors.New("path escapes source root")
+		}
+		// Reject symlinks in every path component, not only the final file.
+		cur := rootReal
+		for _, part := range strings.Split(clean, string(filepath.Separator)) {
+			cur = filepath.Join(cur, part)
+			st, err := os.Lstat(cur)
+			if err != nil { return nil, fmt.Errorf("source file unavailable: %s", clean) }
+			if st.Mode()&os.ModeSymlink != 0 { return nil, fmt.Errorf("symlink source rejected: %s", clean) }
+		}
+		st, err := os.Stat(full)
+		if err != nil || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("only regular files are allowed: %s", clean)
+		}
+		if !seen[clean] { out = append(out, clean); seen[clean] = true }
+	}
+	return out, nil
+}
+
+func handleTransferStart(w http.ResponseWriter, r *http.Request) {
+	if transferDest == "" {
+		writeJSON(w, http.StatusServiceUnavailable, response{"error":"rsync destination is not configured"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, transferMaxBody)
+	var req transferRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, response{"error":"invalid request body"})
+		return
+	}
+	if !jobIDPattern.MatchString(req.ID) {
+		writeJSON(w, http.StatusBadRequest, response{"error":"invalid transfer id"})
+		return
+	}
+	files, err := validateTransferFiles(transferRoot, req.Files)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, response{"error":err.Error()})
+		return
+	}
+	transferMu.Lock()
+	if existing := transferJobs[req.ID]; existing != nil {
+		snapshot := *existing
+		transferMu.Unlock()
+		writeJSON(w, http.StatusConflict, snapshot)
+		return
+	}
+	active := 0
+	for _, job := range transferJobs { if job.Status == "running" { active++ } }
+	if active >= 2 {
+		transferMu.Unlock()
+		writeJSON(w, http.StatusTooManyRequests, response{"error":"transfer concurrency limit reached"})
+		return
+	}
+	job := &transferJob{ID:req.ID, Status:"running", Files:files, StartedAt:time.Now().UTC()}
+	transferJobs[req.ID] = job
+	transferMu.Unlock()
+	go runRsyncTransfer(job)
+	writeJSON(w, http.StatusAccepted, response{"job":job})
+}
+
+func runRsyncTransfer(job *transferJob) {
+	rsync, err := exec.LookPath("rsync")
+	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
+	root, err := filepath.EvalSymlinks(transferRoot)
+	if err != nil { finishTransfer(job, "", err); return }
+	args := []string{"--archive", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable", "--"}
+	for _, name := range job.Files {
+		// Revalidate immediately before transfer to reduce TOCTOU exposure.
+		valid, err := validateTransferFiles(root, []string{name})
+		if err != nil { finishTransfer(job, "", err); return }
+		args = append(args, filepath.Join(root, "."+string(filepath.Separator), valid[0]))
+	}
+	dest := transferDest + "/" + job.ID + "/"
+	args = append(args, dest)
+	cmd := exec.Command(rsync, args...)
+	if transferPass != "" {
+		st, err := os.Stat(transferPass)
+		if err != nil || st.Mode().Perm()&0077 != 0 {
+			finishTransfer(job, "", fmt.Errorf("rsync password file must exist with permissions 0600")); return
+		}
+		cmd.Env = append(os.Environ(), "RSYNC_PASSWORD_FILE="+transferPass)
+	}
+	output, err := cmd.CombinedOutput()
+	finishTransfer(job, string(output), err)
+}
+
+func finishTransfer(job *transferJob, output string, err error) {
+	transferMu.Lock()
+	defer transferMu.Unlock()
+	job.Output = strings.TrimSpace(output)
+	now := time.Now().UTC()
+	job.FinishedAt = &now
+	if err != nil { job.Status = "error"; job.Error = err.Error() } else { job.Status = "done" }
+}
+
+func handleTransferStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	transferMu.RLock()
+	job := transferJobs[id]
+	if job == nil { transferMu.RUnlock(); writeJSON(w, http.StatusNotFound, response{"error":"transfer not found"}); return }
+	snapshot := *job
+	transferMu.RUnlock()
+	writeJSON(w, http.StatusOK, response{"job":snapshot})
+}
