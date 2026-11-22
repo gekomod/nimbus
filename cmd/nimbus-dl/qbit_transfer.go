@@ -68,7 +68,7 @@ func qbitTorrentFiles(svc ArrService, sid, hash string) ([]qbitTransferFile,erro
 }
 func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
 	if strings.TrimSpace(contentPath)=="" { return "",fmt.Errorf("brak content_path z qBittorrent") }
-	if filepath.IsAbs(filepath.FromSlash(fileName)) || strings.Contains(fileName,"\\\\") { return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent") }
+	if filepath.IsAbs(filepath.FromSlash(fileName)) || strings.Contains(fileName,"\\") { return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent") }
 	for _,part:=range strings.Split(filepath.ToSlash(fileName),"/") { if part==".." || part=="." || part=="" { return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent") } }
 	rootAbs,err:=filepath.Abs(root); if err!=nil{return "",err}
 	contentAbs,err:=filepath.Abs(contentPath); if err!=nil{return "",err}
