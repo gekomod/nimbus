@@ -72,10 +72,18 @@ func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
 	for _,part:=range strings.Split(filepath.ToSlash(fileName),"/") { if part==".." || part=="." || part=="" { return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent") } }
 	rootAbs,err:=filepath.Abs(root); if err!=nil{return "",err}
 	contentAbs,err:=filepath.Abs(contentPath); if err!=nil{return "",err}
+	contentInfo,statErr:=os.Lstat(contentAbs)
 	candidate:=contentAbs
-	if filepath.Base(contentAbs)!=filepath.Base(fileName) || filepath.Ext(contentAbs)=="" {
+	if statErr!=nil { return "",statErr }
+	if contentInfo.Mode().IsRegular() {
+		if filepath.Base(contentAbs)!=filepath.Base(fileName) { return "",fmt.Errorf("nazwa pliku qBittorrent nie pasuje do content_path") }
+	} else if contentInfo.IsDir() {
 		candidate=filepath.Join(contentAbs,filepath.FromSlash(fileName))
-	}
+		if _,e:=os.Lstat(candidate); e!=nil && !filepath.IsAbs(filepath.FromSlash(fileName)) {
+			parts:=strings.Split(filepath.ToSlash(fileName),"/")
+			if len(parts)>1 && parts[0]==filepath.Base(contentAbs) { candidate=filepath.Join(filepath.Dir(contentAbs),filepath.FromSlash(fileName)) }
+		}
+	} else { return "",fmt.Errorf("content_path nie jest plikiem ani katalogiem") }
 	candidate,err=filepath.Abs(candidate); if err!=nil{return "",err}
 	rel,err:=filepath.Rel(rootAbs,candidate); if err!=nil || rel=="." || rel==".." || strings.HasPrefix(rel,".."+string(filepath.Separator)) {return "",fmt.Errorf("plik poza katalogiem źródłowym")}
 	st,err:=os.Lstat(candidate); if err!=nil{return "",err}; if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink!=0{return "",fmt.Errorf("plik nie jest zwykłym plikiem")}
