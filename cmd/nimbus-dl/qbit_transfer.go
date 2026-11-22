@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/sha256"
+	"encoding/hex"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -76,6 +78,7 @@ func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
 	st,err:=os.Lstat(candidate); if err!=nil{return "",err}; if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink!=0{return "",fmt.Errorf("plik nie jest zwykłym plikiem")}
 	return filepath.ToSlash(rel),nil
 }
+func hashLocalFile(path string) (string,error) { f,err:=os.Open(path); if err!=nil{return "",err}; defer f.Close(); h:=sha256.New(); if _,err=io.Copy(h,f); err!=nil{return "",err}; return hex.EncodeToString(h.Sum(nil)),nil }
 func qbitTransferPoller() {
 	ticker:=time.NewTicker(30*time.Second); defer ticker.Stop()
 	for range ticker.C { runQbitTransferPass() }
@@ -87,9 +90,9 @@ func runQbitTransferPass() {
 	if qbit==nil || radarr==nil || radarr.APIKey=="" {return}
 	sid,err:=qbitGetSID(*qbit); if err!=nil{return}
 	body,code,err:=qbitGet(qbit.URL,"/api/v2/torrents/info",sid); if err!=nil||code!=200{return}
-	var torrents []struct{Hash,Name,ContentPath,SavePath,State string; Progress float64 `json:"progress"`}
+	var torrents []struct{ Hash string `json:"hash"`; Name string `json:"name"`; ContentPath string `json:"content_path"`; SavePath string `json:"save_path"`; State string `json:"state"`; Progress float64 `json:"progress"` }
 	if json.Unmarshal(body,&torrents)!=nil{return}
-	root:=envOr("NIMBUS_QBIT_SOURCE_ROOT","/root/Downloads")
+	root:=strings.TrimSpace(os.Getenv("NIMBUS_QBIT_SOURCE_ROOT")); if root=="" {root="/root/Downloads"}
 	for _,t:=range torrents {
 		if !qbitReadyForImport(t.Progress,t.State) || len(t.Hash)<12 {continue}
 		id:=qbitTaskID(t.Hash)
@@ -116,7 +119,7 @@ func runQbitTransferPass() {
 		verified:=true
 		for rel,want:=range env.Job.SHA256 {
 			stage:=filepath.Join(agent.StagingPath,id,filepath.FromSlash(rel))
-			got,e:=hashTransferFile(stage); if e!=nil||got!=want {verified=false;break}
+			got,e:=hashLocalFile(stage); if e!=nil||got!=want {verified=false;break}
 		}
 		if !verified {qbitTransfer.mu.Lock();qbitTransfer.seen[id]="verify-error";qbitTransfer.mu.Unlock();continue}
 		qbitTransfer.mu.Lock();qbitTransfer.seen[id]="verified";qbitTransfer.mu.Unlock()
