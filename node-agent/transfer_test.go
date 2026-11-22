@@ -53,3 +53,12 @@ func TestRemoveTransferredSourcesDoesNotAllowMissingOnFirstAttempt(t *testing.T)
 	if err := removeTransferredSources(root, []string{"missing.mkv", "present.mkv"}); err == nil { t.Fatal("missing source should fail first cleanup attempt") }
 	if _, err := os.Stat(filepath.Join(root, "present.mkv")); err != nil { t.Fatalf("existing source was removed despite validation failure: %v", err) }
 }
+
+func TestHashTransferFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.txt")
+	if err := os.WriteFile(path, []byte("abc"), 0644); err != nil { t.Fatal(err) }
+	got, err := hashTransferFile(path)
+	if err != nil { t.Fatal(err) }
+	const want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if got != want { t.Fatalf("hash mismatch: got %s want %s", got, want) }
+}
