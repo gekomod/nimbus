@@ -146,13 +146,43 @@ func runQbitTransferPass() {
 		_ = startBody
 		setQbitTransfer(id,"running","",0,"")
 	}
+	// Poll Radarr commands and confirm that a movie file was actually imported into the staging path.
+	qbitTransfer.mu.Lock()
+	pending:=make(map[string]qbitTransferRecord)
+	for id,record:=range qbitTransfer.seen { if record.Status=="command-running" && record.CommandID>0 { pending[id]=record } }
+	qbitTransfer.mu.Unlock()
+	for id,record:=range pending {
+		cmdData,cmdCode,cmdErr:=arrHTTPGet(radarr.URL,fmt.Sprintf("/api/v3/command/%d",record.CommandID),radarr.APIKey)
+		if cmdErr!=nil || cmdCode!=200 {continue}
+		var command struct { Status string `json:"status"`; Message string `json:"message"`; ErrorMessage string `json:"errorMessage"` }
+		if json.Unmarshal(cmdData,&command)!=nil {continue}
+		switch strings.ToLower(command.Status) {
+		case "failed":
+			setQbitTransfer(id,"import-error",record.StagingPath,record.CommandID,command.ErrorMessage)
+			continue
+		case "completed":
+			moviesData,moviesCode,moviesErr:=arrHTTPGet(radarr.URL,"/api/v3/movie",radarr.APIKey)
+			if moviesErr!=nil || moviesCode!=200 {continue}
+			var movies []struct { HasFile bool `json:"hasFile"`; MovieFile struct { Path string `json:"path"` } `json:"movieFile"` }
+			if json.Unmarshal(moviesData,&movies)!=nil {continue}
+			imported:=false
+			for _,movie:=range movies {
+				if !movie.HasFile || movie.MovieFile.Path=="" {continue}
+				rel,e:=filepath.Rel(record.StagingPath,movie.MovieFile.Path)
+				if e==nil && rel!="." && rel!=".." && !strings.HasPrefix(rel,".."+string(filepath.Separator)) { imported=true; break }
+			}
+			if imported { setQbitTransfer(id,"imported",record.StagingPath,record.CommandID,"") } else { setQbitTransfer(id,"scan-completed-no-import",record.StagingPath,record.CommandID,"Radarr zakończył skan, ale nie potwierdził pliku z katalogu staging") }
+		}
+	}
 	// Poll running jobs on later passes; status is queried by stable transfer ID.
-	qbitTransfer.mu.Lock(); ids:=make([]string,0); for id,state:=range qbitTransfer.seen {if state.Status=="running" || state.Status=="verified" || state.Status=="command-running"{ids=append(ids,id)}}; qbitTransfer.mu.Unlock()
+	qbitTransfer.mu.Lock(); ids:=make([]string,0); for id,state:=range qbitTransfer.seen {if state.Status=="running" || state.Status=="verified"{ids=append(ids,id)}}; qbitTransfer.mu.Unlock()
 	for _,id:=range ids {
 		b,status,e:=agentRequest(agent,http.MethodGet,"/api/v1/transfers/"+id,nil); if e!=nil||status!=200{continue}
 		var env nodeTransferEnvelope; if json.Unmarshal(b,&env)!=nil{continue}
 		if env.Job.Status=="error" {setQbitTransfer(id,"error","",0,env.Job.Error);continue}
 		if env.Job.Status!="done" || len(env.Job.SHA256)==0 {continue}
+		qbitTransfer.mu.Lock(); prior:=qbitTransfer.seen[id].Status; qbitTransfer.mu.Unlock()
+		if prior=="command-running" || prior=="imported" || prior=="scanned" {continue}
 		verified:=true
 		for rel,want:=range env.Job.SHA256 {
 			stage:=filepath.Join(agent.StagingPath,id,filepath.FromSlash(rel))
@@ -164,7 +194,7 @@ func runQbitTransferPass() {
 		cmdBody,_:=json.Marshal(map[string]any{"name":"DownloadedMoviesScan","path":filepath.Join(agent.StagingPath,id)})
 		req,e:=http.NewRequest(http.MethodPost,strings.TrimRight(radarr.URL,"/")+"/api/v3/command",bytes.NewReader(cmdBody)); if e!=nil{continue}
 		req.Header.Set("Content-Type","application/json"); req.Header.Set("X-Api-Key",radarr.APIKey)
-		resp,e:=(&http.Client{Timeout:10*time.Second}).Do(req); if e!=nil{continue}; resp.Body.Close()
+		resp,e:=(&http.Client{Timeout:10*time.Second}).Do(req); if e!=nil{continue}
 		if resp.StatusCode==200||resp.StatusCode==201 {
 			var command struct { ID int64 `json:"id"` }
 			_ = json.NewDecoder(resp.Body).Decode(&command)
