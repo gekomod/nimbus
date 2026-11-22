@@ -106,6 +106,7 @@ func main() {
 	})
 	mux.HandleFunc("POST /api/v1/transfers", handleTransferStart)
 	mux.HandleFunc("GET /api/v1/transfers/{id}", handleTransferStatus)
+	mux.HandleFunc("POST /api/v1/transfers/{id}/cleanup", handleTransferCleanup)
 
 	authenticated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
