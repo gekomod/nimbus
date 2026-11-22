@@ -143,18 +143,6 @@ func runRsyncTransfer(job *transferJob) {
 	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
-	hashes := make(map[string]string, len(job.Files))
-	for _, name := range job.Files {
-		valid, err := validateTransferFiles(root, []string{name})
-		if err != nil { finishTransfer(job, "", err); return }
-		h, err := hashTransferFile(filepath.Join(root, valid[0]))
-		if err != nil { finishTransfer(job, "", fmt.Errorf("cannot hash source %s: %w", name, err)); return }
-		hashes[name] = h
-	}
-	transferMu.Lock()
-	job.SHA256 = hashes
-	transferMu.Unlock()
-
 	args := []string{"--archive", "--relative", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable"}
 	if transferPass != "" {
 		st, err := os.Stat(transferPass)
@@ -175,6 +163,17 @@ func runRsyncTransfer(job *transferJob) {
 	args = append(args, dest)
 	cmd := exec.Command(rsync, args...)
 	output, err := cmd.CombinedOutput()
+	if err == nil {
+		hashes := make(map[string]string, len(job.Files))
+		for _, name := range job.Files {
+			valid, hashErr := validateTransferFiles(root, []string{name})
+			if hashErr != nil { err = hashErr; break }
+			h, hashErr := hashTransferFile(filepath.Join(root, valid[0]))
+			if hashErr != nil { err = fmt.Errorf("cannot hash source %s: %w", name, hashErr); break }
+			hashes[name] = h
+		}
+		if err == nil { transferMu.Lock(); job.SHA256 = hashes; transferMu.Unlock() }
+	}
 	finishTransfer(job, string(output), err)
 }
 
