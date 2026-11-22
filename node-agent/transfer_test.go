@@ -36,3 +36,20 @@ func TestRemoveTransferredSourcesRejectsTraversalWithoutDeleting(t *testing.T) {
 	if err := removeTransferredSources(root, []string{"../keep.mkv"}); err == nil { t.Fatal("expected traversal rejection") }
 	if _, err := os.Stat(keep); err != nil { t.Fatalf("unrelated source was removed: %v", err) }
 }
+
+func TestRemoveTransferredSourcesRetryAllowsAlreadyRemovedFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a.mkv", "b.mkv"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0644); err != nil { t.Fatal(err) }
+	}
+	if err := os.Remove(filepath.Join(root, "a.mkv")); err != nil { t.Fatal(err) }
+	if err := removeTransferredSourcesRetry(root, []string{"a.mkv", "b.mkv"}, true); err != nil { t.Fatalf("retry failed: %v", err) }
+	if _, err := os.Stat(filepath.Join(root, "b.mkv")); !os.IsNotExist(err) { t.Fatalf("remaining source was not removed: %v", err) }
+}
+
+func TestRemoveTransferredSourcesDoesNotAllowMissingOnFirstAttempt(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "present.mkv"), []byte("x"), 0644); err != nil { t.Fatal(err) }
+	if err := removeTransferredSources(root, []string{"missing.mkv", "present.mkv"}); err == nil { t.Fatal("missing source should fail first cleanup attempt") }
+	if _, err := os.Stat(filepath.Join(root, "present.mkv")); err != nil { t.Fatalf("existing source was removed despite validation failure: %v", err) }
+}
