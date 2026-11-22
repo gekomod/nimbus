@@ -256,14 +256,14 @@ if [ "$SKIP_BUILD" = "0" ]; then
         info "Przeniesiono nimbus-dl.go → cmd/nimbus-dl/"
     fi
     if [ -n "$DL_SRC" ]; then
-        go build -o "$SCRIPT_DIR/nimbus-dl" "$DL_SRC/nimbus-dl.go"
+        go build -o "$SCRIPT_DIR/nimbus-dl" ./cmd/nimbus-dl
         ok "Binarka nimbus-dl gotowa"
     else
         warn "Brak nimbus-dl.go — umieść w: cmd/nimbus-dl/nimbus-dl.go"
     fi
 else
     [ -f "$SCRIPT_DIR/nimbus" ]               || die "Brak binarki 'nimbus' — uruchom make all"
-    [ -f "$SCRIPT_DIR/nimbus-dl" ]            || warn "Brak binarki nimbus-dl — Download Center bedzie niedostepny (zbuduj: go build -o nimbus-dl cmd/nimbus-dl/nimbus-dl.go)"
+    [ -f "$SCRIPT_DIR/nimbus-dl" ]            || warn "Brak binarki nimbus-dl — Download Center bedzie niedostepny (zbuduj: go build -o nimbus-dl ./cmd/nimbus-dl)"
     [ -f "$SCRIPT_DIR/web/static/bundle.js" ] || die "Brak bundle.js — uruchom make js"
     ok "Używam gotowych plików (--skip-build)"
 fi
