@@ -39,6 +39,7 @@ type transferJob struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Error string `json:"error,omitempty"`
 	Output string `json:"output,omitempty"`
+	SourceDeleted bool `json:"source_deleted,omitempty"`
 }
 
 func envOr(key, fallback string) string {
@@ -137,7 +138,7 @@ func runRsyncTransfer(job *transferJob) {
 	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
-	args := []string{"--archive", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable"}
+	args := []string{"--archive", "--relative", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable"}
 	if transferPass != "" {
 		st, err := os.Stat(transferPass)
 		if err != nil || st.Mode().Perm()&0077 != 0 {
@@ -167,6 +168,74 @@ func finishTransfer(job *transferJob, output string, err error) {
 	now := time.Now().UTC()
 	job.FinishedAt = &now
 	if err != nil { job.Status = "error"; job.Error = err.Error() } else { job.Status = "done" }
+}
+
+
+func handleTransferCleanup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	transferMu.Lock()
+	job := transferJobs[id]
+	if job == nil {
+		transferMu.Unlock()
+		writeJSON(w, http.StatusNotFound, response{"error":"transfer not found"})
+		return
+	}
+	if job.Status != "done" {
+		status := job.Status
+		transferMu.Unlock()
+		writeJSON(w, http.StatusConflict, response{"error":"source cleanup requires a completed transfer", "status":status})
+		return
+	}
+	if job.SourceDeleted {
+		snapshot := *job
+		transferMu.Unlock()
+		writeJSON(w, http.StatusOK, response{"job":snapshot})
+		return
+	}
+	// Prevent duplicate cleanup requests while the source files are being removed.
+	job.Status = "cleaning"
+	files := append([]string(nil), job.Files...)
+	transferMu.Unlock()
+
+	if err := removeTransferredSources(transferRoot, files); err != nil {
+		transferMu.Lock()
+		job.Status = "done"
+		job.Error = "source cleanup failed: " + err.Error()
+		snapshot := *job
+		transferMu.Unlock()
+		writeJSON(w, http.StatusConflict, response{"error":job.Error, "job":snapshot})
+		return
+	}
+
+	transferMu.Lock()
+	job.SourceDeleted = true
+	job.Status = "done"
+	job.Error = ""
+	snapshot := *job
+	transferMu.Unlock()
+	writeJSON(w, http.StatusOK, response{"job":snapshot})
+}
+
+func removeTransferredSources(root string, files []string) error {
+	valid, err := validateTransferFiles(root, files)
+	if err != nil { return err }
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil { return err }
+	// Validate every path before deleting any file.
+	for _, name := range valid {
+		full := filepath.Join(rootReal, name)
+		st, err := os.Lstat(full)
+		if err != nil { return fmt.Errorf("source file unavailable: %s", name) }
+		if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to remove non-regular source: %s", name)
+		}
+	}
+	for _, name := range valid {
+		if err := os.Remove(filepath.Join(rootReal, name)); err != nil {
+			return fmt.Errorf("cannot remove source %s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func handleTransferStatus(w http.ResponseWriter, r *http.Request) {
