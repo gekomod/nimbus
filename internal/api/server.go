@@ -669,6 +669,10 @@ func (s *Server) routes() {
 		"/api/downloads/arr/status",
 		"/api/downloads/arr/notify",
 		"/api/downloads/arr/queue",
+		// Nimbus Node Agent — ustawienia i test połączenia
+		"/api/downloads/rsync/config",
+		"/api/downloads/rsync/config/save",
+		"/api/downloads/rsync/test",
 		// RSS monitorowanie (nowe)
 		"/api/downloads/rss",
 		"/api/downloads/rss/save",
