@@ -191,6 +191,7 @@ func main() {
 	loadState()
 	go dlScheduler()
 	go rssPoller() // odpytuje RSS feedy co 15 minut
+	go qbitTransferPoller() // bezpieczny transfer ukończonych torrentów do stagingu
 
 	// Zatrzymaj aktywne zadania przy wyłączeniu
 	c := make(chan os.Signal, 1)
