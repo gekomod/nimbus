@@ -32,11 +32,36 @@ type nodeTransferJob struct {
 	SHA256 map[string]string `json:"sha256"`
 }
 type nodeTransferEnvelope struct { Job nodeTransferJob `json:"job"` }
+type qbitTransferRecord struct {
+	Status string `json:"status"`
+	CommandID int64 `json:"command_id,omitempty"`
+	StagingPath string `json:"staging_path,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Error string `json:"error,omitempty"`
+}
 type qbitTransferState struct {
 	mu sync.Mutex
-	seen map[string]string
+	seen map[string]qbitTransferRecord
 }
-var qbitTransfer = qbitTransferState{seen: map[string]string{}}
+var qbitTransfer = qbitTransferState{seen: map[string]qbitTransferRecord{}}
+func qbitTransferStatePath() string { return filepath.Join(*flagStateDir,"qbit-transfers.json") }
+func loadQbitTransferState() {
+	b,err:=os.ReadFile(qbitTransferStatePath()); if err!=nil{return}
+	var records map[string]qbitTransferRecord
+	if json.Unmarshal(b,&records)!=nil{return}
+	qbitTransfer.mu.Lock(); qbitTransfer.seen=records; qbitTransfer.mu.Unlock()
+}
+func saveQbitTransferStateLocked() {
+	b,err:=json.MarshalIndent(qbitTransfer.seen,"","  "); if err!=nil{return}
+	path:=qbitTransferStatePath(); tmp:=path+".tmp"
+	if os.WriteFile(tmp,b,0600)==nil { _=os.Rename(tmp,path) }
+}
+func setQbitTransfer(id,status,staging string,commandID int64,errText string) {
+	qbitTransfer.mu.Lock(); defer qbitTransfer.mu.Unlock()
+	r:=qbitTransfer.seen[id]; r.Status=status; r.UpdatedAt=time.Now().UTC()
+	if staging!=""{r.StagingPath=staging}; if commandID!=0{r.CommandID=commandID}; r.Error=errText
+	qbitTransfer.seen[id]=r; saveQbitTransferStateLocked()
+}
 
 func newPinnedAgentClient(c RsyncAgentConfig) (*http.Client, error) {
 	pin, err := hexDecodeFingerprint(c.Fingerprint); if err != nil { return nil, err }
@@ -92,6 +117,7 @@ func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
 func hashLocalFile(path string) (string,error) { f,err:=os.Open(path); if err!=nil{return "",err}; defer f.Close(); h:=sha256.New(); if _,err=io.Copy(h,f); err!=nil{return "",err}; return hex.EncodeToString(h.Sum(nil)),nil }
 func qbitTransferPoller() {
 	ticker:=time.NewTicker(30*time.Second); defer ticker.Stop()
+	loadQbitTransferState(); runQbitTransferPass()
 	for range ticker.C { runQbitTransferPass() }
 }
 func runQbitTransferPass() {
@@ -107,38 +133,43 @@ func runQbitTransferPass() {
 	for _,t:=range torrents {
 		if !qbitReadyForImport(t.Progress,t.State) || len(t.Hash)<12 {continue}
 		id:=qbitTaskID(t.Hash)
-		qbitTransfer.mu.Lock(); existing:=qbitTransfer.seen[id]; qbitTransfer.mu.Unlock()
-		if existing=="verified" || existing=="scanned" {continue}
+		qbitTransfer.mu.Lock(); existing:=qbitTransfer.seen[id].Status; qbitTransfer.mu.Unlock()
+		if existing=="verified" || existing=="command-running" || existing=="imported" || existing=="scanned" {continue}
 		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil||len(files)==0||len(files)>100{continue}
 		relative:=make([]string,0,len(files)); valid:=true
 		for _,f:=range files { if f.Priority==0 || f.Progress<1 {continue}; rel,e:=qbitSourceRelative(root,t.ContentPath,f.Name); if e!=nil{valid=false;break}; relative=append(relative,rel) }
 		if !valid||len(relative)==0 {continue}
-		qbitTransfer.mu.Lock(); qbitTransfer.seen[id]="starting"; qbitTransfer.mu.Unlock()
+		setQbitTransfer(id,"starting","",0,"")
 		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative})
-		if startErr!=nil {qbitTransfer.mu.Lock();delete(qbitTransfer.seen,id);qbitTransfer.mu.Unlock();continue}
-		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {qbitTransfer.mu.Lock();delete(qbitTransfer.seen,id);qbitTransfer.mu.Unlock();continue}
+		if startErr!=nil {setQbitTransfer(id,"retry","",0,startErr.Error());continue}
+		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {setQbitTransfer(id,"retry","",0,fmt.Sprintf("Node Agent HTTP %d",startCode));continue}
 		_ = startBody
-		qbitTransfer.mu.Lock(); qbitTransfer.seen[id]="running"; qbitTransfer.mu.Unlock()
+		setQbitTransfer(id,"running","",0,"")
 	}
 	// Poll running jobs on later passes; status is queried by stable transfer ID.
-	qbitTransfer.mu.Lock(); ids:=make([]string,0); for id,state:=range qbitTransfer.seen {if state=="running"{ids=append(ids,id)}}; qbitTransfer.mu.Unlock()
+	qbitTransfer.mu.Lock(); ids:=make([]string,0); for id,state:=range qbitTransfer.seen {if state.Status=="running" || state.Status=="verified" || state.Status=="command-running"{ids=append(ids,id)}}; qbitTransfer.mu.Unlock()
 	for _,id:=range ids {
 		b,status,e:=agentRequest(agent,http.MethodGet,"/api/v1/transfers/"+id,nil); if e!=nil||status!=200{continue}
 		var env nodeTransferEnvelope; if json.Unmarshal(b,&env)!=nil{continue}
-		if env.Job.Status=="error" {qbitTransfer.mu.Lock();qbitTransfer.seen[id]="error";qbitTransfer.mu.Unlock();continue}
+		if env.Job.Status=="error" {setQbitTransfer(id,"error","",0,env.Job.Error);continue}
 		if env.Job.Status!="done" || len(env.Job.SHA256)==0 {continue}
 		verified:=true
 		for rel,want:=range env.Job.SHA256 {
 			stage:=filepath.Join(agent.StagingPath,id,filepath.FromSlash(rel))
 			got,e:=hashLocalFile(stage); if e!=nil||got!=want {verified=false;break}
 		}
-		if !verified {qbitTransfer.mu.Lock();qbitTransfer.seen[id]="verify-error";qbitTransfer.mu.Unlock();continue}
-		qbitTransfer.mu.Lock();qbitTransfer.seen[id]="verified";qbitTransfer.mu.Unlock()
+		if !verified {setQbitTransfer(id,"verify-error","",0,"SHA-256 staging mismatch");continue}
+		setQbitTransfer(id,"verified",filepath.Join(agent.StagingPath,id),0,"")
 		// Trigger a Radarr scan only after every staged file passes SHA-256 verification.
 		cmdBody,_:=json.Marshal(map[string]any{"name":"DownloadedMoviesScan","path":filepath.Join(agent.StagingPath,id)})
 		req,e:=http.NewRequest(http.MethodPost,strings.TrimRight(radarr.URL,"/")+"/api/v3/command",bytes.NewReader(cmdBody)); if e!=nil{continue}
 		req.Header.Set("Content-Type","application/json"); req.Header.Set("X-Api-Key",radarr.APIKey)
 		resp,e:=(&http.Client{Timeout:10*time.Second}).Do(req); if e!=nil{continue}; resp.Body.Close()
-		if resp.StatusCode==200||resp.StatusCode==201 {qbitTransfer.mu.Lock();qbitTransfer.seen[id]="scanned";qbitTransfer.mu.Unlock()}
+		if resp.StatusCode==200||resp.StatusCode==201 {
+			var command struct { ID int64 `json:"id"` }
+			_ = json.NewDecoder(resp.Body).Decode(&command)
+			resp.Body.Close()
+			if command.ID>0 { setQbitTransfer(id,"command-running",filepath.Join(agent.StagingPath,id),command.ID,"") } else { setQbitTransfer(id,"command-accepted",filepath.Join(agent.StagingPath,id),0,"Radarr nie zwrócił ID polecenia") }
+		} else { resp.Body.Close(); setQbitTransfer(id,"verified",filepath.Join(agent.StagingPath,id),0,fmt.Sprintf("Radarr HTTP %d",resp.StatusCode)) }
 	}
 }
