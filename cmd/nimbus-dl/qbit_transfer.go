@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
-	"crypto/tls"
 	"crypto/sha256"
-	"encoding/hex"
+	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
