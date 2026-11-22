@@ -38,6 +38,7 @@ type qbitTransferRecord struct {
 	StagingPath string `json:"staging_path,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Error string `json:"error,omitempty"`
+	Files []string `json:"files,omitempty"`
 }
 type qbitTransferState struct {
 	mu sync.Mutex
@@ -145,6 +146,7 @@ func runQbitTransferPass() {
 		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {setQbitTransfer(id,"retry","",0,fmt.Sprintf("Node Agent HTTP %d",startCode));continue}
 		_ = startBody
 		setQbitTransfer(id,"running","",0,"")
+		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.Files=append([]string(nil),relative...); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 	}
 	// Poll Radarr commands and confirm that a movie file was actually imported into the staging path.
 	qbitTransfer.mu.Lock()
@@ -168,8 +170,7 @@ func runQbitTransferPass() {
 			imported:=false
 			for _,movie:=range movies {
 				if !movie.HasFile || movie.MovieFile.Path=="" {continue}
-				rel,e:=filepath.Rel(record.StagingPath,movie.MovieFile.Path)
-				if e==nil && rel!="." && rel!=".." && !strings.HasPrefix(rel,".."+string(filepath.Separator)) { imported=true; break }
+				for _,sourceName:=range record.Files { if strings.EqualFold(filepath.Base(sourceName),filepath.Base(movie.MovieFile.Path)) { imported=true; break } }; if imported { break }
 			}
 			if imported { setQbitTransfer(id,"imported",record.StagingPath,record.CommandID,"") } else { setQbitTransfer(id,"scan-completed-no-import",record.StagingPath,record.CommandID,"Radarr zakończył skan, ale nie potwierdził pliku z katalogu staging") }
 		}
@@ -199,7 +200,7 @@ func runQbitTransferPass() {
 			var command struct { ID int64 `json:"id"` }
 			_ = json.NewDecoder(resp.Body).Decode(&command)
 			resp.Body.Close()
-			if command.ID>0 { setQbitTransfer(id,"command-running",filepath.Join(agent.StagingPath,id),command.ID,"") } else { setQbitTransfer(id,"command-accepted",filepath.Join(agent.StagingPath,id),0,"Radarr nie zwrócił ID polecenia") }
+			if command.ID>0 { setQbitTransfer(id,"command-running",filepath.Join(agent.StagingPath,id),command.ID,"") } else { setQbitTransfer(id,"verified",filepath.Join(agent.StagingPath,id),0,"Radarr nie zwrócił ID polecenia — ponowię skan") }
 		} else { resp.Body.Close(); setQbitTransfer(id,"verified",filepath.Join(agent.StagingPath,id),0,fmt.Sprintf("Radarr HTTP %d",resp.StatusCode)) }
 	}
 }
