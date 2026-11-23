@@ -384,10 +384,21 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   record.Status="starting"; record.Error=""; record.CommandID=0; record.ImportedPath=""; record.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
   agent:=loadRsyncAgentConfig()
   if !agent.Enabled || agent.Token=="" || agent.Fingerprint=="" {
-   setQbitTransfer(id,"retry",record.StagingPath,0,"Node Agent nie jest skonfigurowany")
+   setQbitTransfer(id,"retry","",0,"Node Agent nie jest skonfigurowany")
    jsonErr(w,"Node Agent nie jest skonfigurowany",http.StatusServiceUnavailable); return
   }
-  body,status,err:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":record.Files})
+  if record.MovieID<=0 || record.MoviePath=="" {
+   cfg:=loadArrConfig(); var radarr *ArrService
+   for i:=range cfg.Services { if cfg.Services[i].ID=="radarr" && cfg.Services[i].Enabled { radarr=&cfg.Services[i]; break } }
+   if radarr==nil { setQbitTransfer(id,"retry","",0,"Brak konfiguracji Radarr"); jsonErr(w,"Brak konfiguracji Radarr",http.StatusServiceUnavailable); return }
+   movieID,movieTitle,moviePath,e:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,record.DownloadID)
+   if e!=nil { setQbitTransfer(id,"retry","",0,e.Error()); jsonErr(w,e.Error(),http.StatusConflict); return }
+   record.MovieID=movieID; record.MovieTitle=movieTitle; record.MoviePath=moviePath
+  }
+  tokenBytes:=make([]byte,32); if _,e:=rand.Read(tokenBytes); e!=nil { jsonErr(w,e.Error(),http.StatusInternalServerError); return }
+  record.UploadToken=hex.EncodeToString(tokenBytes)
+  qbitTransfer.mu.Lock(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+  body,status,err:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":record.Files,"destination":filepath.Base(filepath.Clean(record.MoviePath)),"upload_url":"http://192.168.31.170:9797/api/downloads/qbit-transfers/upload","upload_token":record.UploadToken})
   if err!=nil {
    setQbitTransfer(id,"retry",record.StagingPath,0,err.Error())
    jsonErr(w,"Nie udało się połączyć z Node Agent: "+err.Error(),http.StatusBadGateway); return
