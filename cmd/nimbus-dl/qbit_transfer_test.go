@@ -83,3 +83,14 @@ func TestCopyVerifiedFileRefusesDifferentExistingFile(t *testing.T) {
 	sum:=sha256.Sum256([]byte("new"))
 	if err:=copyVerifiedFile(src,dst,hex.EncodeToString(sum[:])); err==nil { t.Fatal("expected existing different file to be preserved") }
 }
+
+func TestFinalizeUploadedMovieFileIsReadableByRadarr(t *testing.T) {
+	path:=filepath.Join(t.TempDir(),"movie.mkv")
+	f,err:=os.CreateTemp(filepath.Dir(path),".upload-*.part")
+	if err!=nil { t.Fatal(err) }
+	if _,err=f.Write([]byte("movie")); err!=nil { t.Fatal(err) }
+	if err=finalizeUploadedMovieFile(f); err!=nil { t.Fatal(err) }
+	info,err:=os.Stat(f.Name())
+	if err!=nil { t.Fatal(err) }
+	if got:=info.Mode().Perm(); got!=0644 { t.Fatalf("upload permissions = %04o, want 0644",got) }
+}
