@@ -62,3 +62,19 @@ func TestHashTransferFile(t *testing.T) {
 	const want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	if got != want { t.Fatalf("hash mismatch: got %s want %s", got, want) }
 }
+
+func TestUpdateTransferProgress(t *testing.T) {
+	job := &transferJob{}
+	updateTransferProgress(job, "  1,048,576  25%  2.50MB/s  0:00:03")
+	if job.TransferredBytes != 1048576 { t.Fatalf("transferred bytes = %d", job.TransferredBytes) }
+	if job.ProgressPercent != 25 { t.Fatalf("progress = %v", job.ProgressPercent) }
+	if job.SpeedBytesPerSec != int64(2.5*(1<<20)) { t.Fatalf("speed = %d", job.SpeedBytesPerSec) }
+}
+
+func TestUpdateTransferProgressIgnoresUnrelatedOutput(t *testing.T) {
+	job := &transferJob{ProgressPercent: 10, TransferredBytes: 100, SpeedBytesPerSec: 20}
+	updateTransferProgress(job, "sending incremental file list")
+	if job.ProgressPercent != 10 || job.TransferredBytes != 100 || job.SpeedBytesPerSec != 20 {
+		t.Fatalf("unrelated output changed progress: %+v", job)
+	}
+}
