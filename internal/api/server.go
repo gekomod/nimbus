@@ -40,7 +40,8 @@ func NewServer(cfg Config) *Server {
 	s.dlProxy = httputil.NewSingleHostReverseProxy(dlTarget)
 	// Gdy nimbus-dl nie odpowiada — zwróć 503 zamiast domyślnego crash
 	s.dlProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		jsonErr(w, "nimbus-dl niedostępny — sprawdź: systemctl status nimbus-dl", http.StatusServiceUnavailable)
+		log.Printf("nimbus-dl proxy error %s %s: %v", r.Method, r.URL.Path, err)
+		jsonErr(w, "nimbus-dl niedostępny: "+err.Error(), http.StatusServiceUnavailable)
 	}
 
 	recoverNetworkChange()
@@ -60,8 +61,10 @@ func (s *Server) ListenAndServe() error {
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", s.cfg.Port),
 		Handler:           s.ProxyHandler(s.mux),
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		// qBittorrent may upload multi-GB movie files through this HTTP reverse proxy.
+		// Header reads remain bounded by ReadHeaderTimeout; body/response need a long window.
+		ReadTimeout:       2 * time.Hour,
+		WriteTimeout:      2 * time.Hour,
 		IdleTimeout:       120 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		MaxHeaderBytes:    1 << 20, // 1MB
