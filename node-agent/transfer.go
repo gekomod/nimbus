@@ -24,9 +24,7 @@ const transferMaxBody = 1 << 20
 var (
 	progressLine = regexp.MustCompile(`^\s*([0-9,]+)\s+([0-9]+)%\s+([0-9]+(?:\.[0-9]+)?)([KMG]?B)/s`)
 	transferRoot = envOr("NIMBUS_RSYNC_SOURCE_ROOT", "/root/Downloads")
-	transferDest = strings.TrimRight(envOr("NIMBUS_RSYNC_DEST", ""), "/")
-	transferPass = os.Getenv("NIMBUS_RSYNC_PASSWORD_FILE")
-	transferMu sync.RWMutex
+ 	transferMu sync.RWMutex
 	transferJobs = map[string]*transferJob{}
 	jobIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,80}$`)
 )
@@ -198,19 +196,56 @@ func runRsyncTransfer(job *transferJob) {
 	hashes:=make(map[string]string,len(files)); var sent int64
 	client:=&http.Client{Timeout:0}
 	for _,name:=range files {
-		src:=filepath.Join(root,name); f,e:=os.Open(src); if e!=nil { finishTransfer(job,"",e); return }
+		src:=filepath.Join(root,name)
 		target:=strings.TrimRight(job.UploadURL,"/")+"/"+url.PathEscape(job.ID)+"/"+url.PathEscape(filepath.Base(name))
-		req,e:=http.NewRequest(http.MethodPut,target,f); if e!=nil { f.Close(); finishTransfer(job,"",e); return }
-		req.Header.Set("Content-Type","application/octet-stream"); req.Header.Set("X-Nimbus-Transfer-Token",job.UploadToken)
-		st,_:=f.Stat(); if st!=nil { req.ContentLength=st.Size() }
-		resp,e:=client.Do(req); if e!=nil { f.Close(); finishTransfer(job,"",e); return }
-		io.Copy(io.Discard,io.LimitReader(resp.Body,4096)); resp.Body.Close(); f.Close()
-		if resp.StatusCode!=http.StatusCreated && resp.StatusCode!=http.StatusOK { finishTransfer(job,"",fmt.Errorf("Nimbus upload HTTP %d for %s",resp.StatusCode,name)); return }
+		if err:=uploadTransferFile(client,job,src,target); err!=nil { finishTransfer(job,"",err); return }
+		st,e:=os.Stat(src); if e!=nil { finishTransfer(job,"",e); return }
 		hash,e:=hashTransferFile(src); if e!=nil { finishTransfer(job,"",e); return }; hashes[name]=hash
 		sent+=st.Size(); transferMu.Lock(); job.TransferredBytes=sent; if total>0 {job.ProgressPercent=float64(sent)*100/float64(total)}; _=persistTransferJobsLocked(); transferMu.Unlock()
 	}
 	transferMu.Lock(); job.SHA256=hashes; job.ProgressPercent=100; job.TransferredBytes=total; _=persistTransferJobsLocked(); transferMu.Unlock()
 	finishTransfer(job,"direct HTTP upload",nil)
+}
+
+// uploadTransferFile retries transient network/proxy failures. Each retry reopens the
+// source file; the Nimbus receiver treats an identical already-committed file as HTTP 200,
+// so a lost response cannot create a duplicate or corrupt the destination.
+func uploadTransferFile(client *http.Client, job *transferJob, sourcePath, target string) error {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		f, err := os.Open(sourcePath)
+		if err != nil { return err }
+		st, err := f.Stat()
+		if err != nil { f.Close(); return err }
+		req, err := http.NewRequest(http.MethodPut, target, f)
+		if err != nil { f.Close(); return err }
+		req.ContentLength = st.Size()
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("X-Nimbus-Transfer-Token", job.UploadToken)
+		resp, err := client.Do(req)
+		if err != nil {
+			f.Close()
+			lastErr = fmt.Errorf("Nimbus upload request failed for %s: %w", filepath.Base(sourcePath), err)
+		} else {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+			status := resp.StatusCode
+			resp.Body.Close()
+			f.Close()
+			if status == http.StatusCreated || status == http.StatusOK { return nil }
+			detail := strings.TrimSpace(string(body))
+			if detail != "" {
+				lastErr = fmt.Errorf("Nimbus upload HTTP %d for %s: %s", status, filepath.Base(sourcePath), detail)
+			} else {
+				lastErr = fmt.Errorf("Nimbus upload HTTP %d for %s", status, filepath.Base(sourcePath))
+			}
+			if status != http.StatusTooManyRequests && status != http.StatusBadGateway &&
+				status != http.StatusServiceUnavailable && status != http.StatusGatewayTimeout {
+				return lastErr
+			}
+		}
+		if attempt < 4 { time.Sleep(time.Duration(1<<attempt) * time.Second) }
+	}
+	return lastErr
 }
 
 func splitRsyncProgress(data []byte, atEOF bool) (int, []byte, error) {
