@@ -78,3 +78,53 @@ func TestUpdateTransferProgressIgnoresUnrelatedOutput(t *testing.T) {
 		t.Fatalf("unrelated output changed progress: %+v", job)
 	}
 }
+
+func TestTransferStatePersistenceRoundTrip(t *testing.T) {
+	oldPath := transferStatePath
+	oldJobs := transferJobs
+	oldLast := transferLastPersist
+	transferStatePath = filepath.Join(t.TempDir(), "state", "transfers.json")
+	transferJobs = map[string]*transferJob{
+		"torrent-12345678": {
+			ID: "torrent-12345678", Status: "done",
+			Files: []string{"Film/film.mkv"},
+			ProgressPercent: 100, TransferredBytes: 1234, TotalBytes: 1234,
+			SHA256: map[string]string{"Film/film.mkv": "abc123"},
+		},
+	}
+	t.Cleanup(func() {
+		transferStatePath = oldPath
+		transferJobs = oldJobs
+		transferLastPersist = oldLast
+	})
+	transferMu.Lock()
+	if err := persistTransferJobsLocked(); err != nil {
+		transferMu.Unlock()
+		t.Fatalf("persist state: %v", err)
+	}
+	transferJobs = map[string]*transferJob{}
+	transferMu.Unlock()
+
+	if err := loadTransferJobs(); err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	transferMu.RLock()
+	defer transferMu.RUnlock()
+	got := transferJobs["torrent-12345678"]
+	if got == nil {
+		t.Fatal("persisted transfer was not restored")
+	}
+	if got.Status != "done" || got.ProgressPercent != 100 || got.TransferredBytes != 1234 {
+		t.Fatalf("restored transfer differs: %+v", got)
+	}
+	if got.SHA256["Film/film.mkv"] != "abc123" {
+		t.Fatalf("SHA-256 was not restored: %+v", got.SHA256)
+	}
+	info, err := os.Stat(transferStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("state file permissions = %o, want 600", info.Mode().Perm())
+	}
+}
