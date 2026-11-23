@@ -33,11 +33,6 @@ jobs:
         run: go build -trimpath -o nimbus-dl ./cmd/nimbus-dl
       - name: Test API proxy
         run: go test ./internal/api
-      - name: Upload Download Center binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: nimbus-download-center-linux-amd64
-          path: nimbus-dl
 
   node-agent:
     runs-on: ubuntu-latest
@@ -55,8 +50,3 @@ jobs:
         run: go test ./... -v
       - name: Build Node Agent
         run: go build -trimpath -o nimbus-node-agent .
-      - name: Upload Node Agent binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: nimbus-node-agent-linux-amd64
-          path: node-agent/nimbus-node-agent
