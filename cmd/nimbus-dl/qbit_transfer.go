@@ -285,8 +285,30 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   id:=input["id"]; qbitTransfer.mu.Lock(); record,ok:=qbitTransfer.seen[id]
   if !ok { qbitTransfer.mu.Unlock(); jsonErr(w,"nie znaleziono transferu",http.StatusNotFound); return }
   switch record.Status { case "imported": qbitTransfer.mu.Unlock(); jsonErr(w,"plik został już zaimportowany przez Radarr",http.StatusConflict); return; case "starting","running","verified","command-running": qbitTransfer.mu.Unlock(); jsonErr(w,"transfer jest już w toku",http.StatusConflict); return }
-  record.Status="retry"; record.Error=""; record.CommandID=0; record.ImportedPath=""; record.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-  jsonOK(w,map[string]any{"ok":true,"id":id,"status":"retry"})
+  if len(record.Files)==0 {
+   record.Status="retry"; record.Error="Brak zapamiętanej listy plików — Nimbus ponownie wykryje torrent podczas następnego cyklu"; record.CommandID=0; record.ImportedPath=""; record.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+   jsonOK(w,map[string]any{"ok":true,"id":id,"status":"retry","message":record.Error}); return
+  }
+  record.Status="starting"; record.Error=""; record.CommandID=0; record.ImportedPath=""; record.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+  agent:=loadRsyncAgentConfig()
+  if !agent.Enabled || agent.Token=="" || agent.Fingerprint=="" {
+   setQbitTransfer(id,"retry",record.StagingPath,0,"Node Agent nie jest skonfigurowany")
+   jsonErr(w,"Node Agent nie jest skonfigurowany",http.StatusServiceUnavailable); return
+  }
+  body,status,err:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":record.Files})
+  if err!=nil {
+   setQbitTransfer(id,"retry",record.StagingPath,0,err.Error())
+   jsonErr(w,"Nie udało się połączyć z Node Agent: "+err.Error(),http.StatusBadGateway); return
+  }
+  if status!=http.StatusAccepted && status!=http.StatusConflict {
+   message:=fmt.Sprintf("Node Agent HTTP %d",status)
+   var responseBody map[string]any
+   if json.Unmarshal(body,&responseBody)==nil { if detail,ok:=responseBody["error"].(string); ok && detail!="" {message=detail} }
+   setQbitTransfer(id,"retry",record.StagingPath,0,message)
+   jsonErr(w,message,http.StatusBadGateway); return
+  }
+  setQbitTransfer(id,"running",record.StagingPath,0,"")
+  jsonOK(w,map[string]any{"ok":true,"id":id,"status":"running"})
  default: jsonErr(w,"method not allowed",http.StatusMethodNotAllowed)
  }
 }
