@@ -250,6 +250,7 @@ func authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		if r.URL.Path == "/api/downloads/qbit-transfers/upload" || strings.HasPrefix(r.URL.Path,"/api/downloads/qbit-transfers/upload/") { next.ServeHTTP(w,r); return }
 		// Sprawdź token: X-Dl-Token header lub ?token= query param
 		token := r.Header.Get("X-Dl-Token")
 		if token == "" {
@@ -313,6 +314,7 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/downloads/rsync/config/save", handleRsyncConfigSave)
 	mux.HandleFunc("/api/downloads/rsync/test", handleRsyncTest)
 	mux.HandleFunc("/api/downloads/qbit-transfers", handleQbitTransfers)
+	mux.HandleFunc("/api/downloads/qbit-transfers/upload/", handleQbitTransferUpload)
 
 	// RSS monitorowanie
 	mux.HandleFunc("/api/downloads/rss",             handleRSSList)    // GET lista feedów
