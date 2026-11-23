@@ -126,6 +126,25 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 	}
 	transferMu.Lock()
 	if existing := transferJobs[req.ID]; existing != nil {
+		if existing.Status == "interrupted" {
+			existing.Status = "running"
+			existing.Error = ""
+			existing.FinishedAt = nil
+			existing.ProgressPercent = 0
+			existing.TransferredBytes = 0
+			existing.SpeedBytesPerSec = 0
+			existing.TotalBytes = 0
+			existing.Output = ""
+			if err := persistTransferJobsLocked(); err != nil {
+				transferMu.Unlock()
+				writeJSON(w, http.StatusInternalServerError, response{"error":"cannot persist transfer state"})
+				return
+			}
+			transferMu.Unlock()
+			go runRsyncTransfer(existing)
+			writeJSON(w, http.StatusAccepted, response{"job":existing})
+			return
+		}
 		snapshot := *existing
 		transferMu.Unlock()
 		writeJSON(w, http.StatusConflict, snapshot)
