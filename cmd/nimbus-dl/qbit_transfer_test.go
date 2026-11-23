@@ -31,3 +31,29 @@ func TestQbitSourceRelativeRejectsSymlink(t *testing.T) {
 	if err:=os.Symlink(outside,link); err!=nil {t.Skipf("symlink unavailable: %v",err)}
 	if _,err:=qbitSourceRelative(root,root,"link.mkv"); err==nil {t.Fatal("expected symlink rejection")}
 }
+
+func TestFindRadarrImportedPathRequiresSourceInsideStaging(t *testing.T) {
+	records := []struct {
+		EventType string `json:"eventType"`
+		Data map[string]string `json:"data"`
+	}{
+		{EventType:"movieFileImported", Data:map[string]string{"droppedPath":"/srv/staging-other/job/file.mkv","importedPath":"/movies/file.mkv"}},
+		{EventType:"downloadFolderImported", Data:map[string]string{"droppedPath":"/srv/staging/job","importedPath":"/movies/Film (2026)/Film.mkv"}},
+	}
+	got,ok:=findRadarrImportedPath(records,"/srv/staging/job")
+	if !ok || got!="/movies/Film (2026)/Film.mkv" {
+		t.Fatalf("expected matching imported path, got %q, %v",got,ok)
+	}
+}
+
+func TestFindRadarrImportedPathRejectsUnrelatedHistory(t *testing.T) {
+	records := []struct {
+		EventType string `json:"eventType"`
+		Data map[string]string `json:"data"`
+	}{
+		{EventType:"downloadFolderImported", Data:map[string]string{"droppedPath":"/srv/staging/job-old","importedPath":"/movies/old.mkv"}},
+	}
+	if got,ok:=findRadarrImportedPath(records,"/srv/staging/job"); ok {
+		t.Fatalf("unexpected import match: %q",got)
+	}
+}
