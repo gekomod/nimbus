@@ -307,6 +307,8 @@ func runQbitTransferPass() {
 		} else { resp.Body.Close(); setQbitTransfer(id,"refresh-error",filepath.Join(agent.StagingPath,id),0,fmt.Sprintf("Radarr RefreshMovie HTTP %d",resp.StatusCode)) }
 	}
 
+}
+
 func findRadarrMovieForDownload(baseURL,apiKey,downloadID string) (int64,string,string,error) {
 	data,code,err:=arrHTTPGet(baseURL,"/api/v3/history?page=1&pageSize=1000&sortKey=date&sortDirection=descending",apiKey)
 	if err!=nil { return 0,"","",err }; if code!=200 { return 0,"","",fmt.Errorf("Radarr history HTTP %d",code) }
