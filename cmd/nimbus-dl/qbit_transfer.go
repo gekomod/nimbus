@@ -200,9 +200,15 @@ func runQbitTransferPass() {
 		if existing=="starting" || existing=="running" || existing=="verified" || existing=="command-running" || existing=="imported" || existing=="scanned" || existing=="scan-completed-no-import" || existing=="import-error" || existing=="error" || existing=="verify-error" {continue}
 		updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Odczyt plików ukończonego torrentu" })
 		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil { setQbitTransfer(id,"retry","",0,err.Error()); continue }; if len(files)==0||len(files)>100 { setQbitTransfer(id,"retry","",0,"Nieprawidłowa liczba plików torrentu"); continue }
-		relative:=make([]string,0,len(files)); valid:=true
-		for _,f:=range files { if f.Priority==0 || f.Progress<1 {continue}; rel,e:=qbitSourceRelative(root,t.ContentPath,f.Name); if e!=nil{valid=false;break}; relative=append(relative,rel) }
-		if !valid||len(relative)==0 { setQbitTransfer(id,"retry","",0,"Nie znaleziono dostępnych plików w katalogu źródłowym"); continue }
+		relative:=make([]string,0,len(files)); var pathErr error
+		for _,f:=range files {
+			if f.Priority==0 || f.Progress<1 {continue}
+			rel,e:=qbitSourceRelative(root,t.ContentPath,f.Name)
+			if e!=nil {pathErr=fmt.Errorf("%s: %w",f.Name,e);break}
+			relative=append(relative,rel)
+		}
+		if pathErr!=nil { setQbitTransfer(id,"retry","",0,"Nie można wyznaczyć ścieżki źródłowej: "+pathErr.Error()); continue }
+		if len(relative)==0 { setQbitTransfer(id,"retry","",0,"qBittorrent nie zwrócił żadnego ukończonego pliku o priorytecie większym od zera"); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Przekazywanie plików do Node Agenta" })
 		setQbitTransfer(id,"starting","",0,"")
 		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative})
