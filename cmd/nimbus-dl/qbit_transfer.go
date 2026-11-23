@@ -136,7 +136,7 @@ func runQbitTransferPass() {
 		if !qbitReadyForImport(t.Progress,t.State) || len(t.Hash)<12 {continue}
 		id:=qbitTaskID(t.Hash)
 		qbitTransfer.mu.Lock(); existing:=qbitTransfer.seen[id].Status; qbitTransfer.mu.Unlock()
-		if existing=="verified" || existing=="command-running" || existing=="imported" || existing=="scanned" || existing=="scan-completed-no-import" {continue}
+		if existing=="starting" || existing=="running" || existing=="verified" || existing=="command-running" || existing=="imported" || existing=="scanned" || existing=="scan-completed-no-import" || existing=="import-error" || existing=="error" || existing=="verify-error" {continue}
 		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil||len(files)==0||len(files)>100{continue}
 		relative:=make([]string,0,len(files)); valid:=true
 		for _,f:=range files { if f.Priority==0 || f.Progress<1 {continue}; rel,e:=qbitSourceRelative(root,t.ContentPath,f.Name); if e!=nil{valid=false;break}; relative=append(relative,rel) }
@@ -221,4 +221,22 @@ func findRadarrImportedPath(records []struct {
 		if err==nil && (rel=="." || (rel!=".." && !strings.HasPrefix(rel,".."+string(filepath.Separator)))) {return imported,true}
 	}
 	return "",false
+}
+
+// handleQbitTransfers exposes persisted pipeline state and allows manual retry.
+func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
+ switch r.Method {
+ case http.MethodGet:
+  qbitTransfer.mu.Lock(); records:=make(map[string]qbitTransferRecord,len(qbitTransfer.seen)); for id,record:=range qbitTransfer.seen { records[id]=record }; qbitTransfer.mu.Unlock()
+  jsonOK(w,map[string]any{"transfers":records})
+ case http.MethodPost:
+  var input map[string]string
+  if err:=json.NewDecoder(http.MaxBytesReader(w,r.Body,16<<10)).Decode(&input); err!=nil || strings.TrimSpace(input["id"])=="" { jsonErr(w,"nieprawidłowe ID transferu",http.StatusBadRequest); return }
+  id:=input["id"]; qbitTransfer.mu.Lock(); record,ok:=qbitTransfer.seen[id]
+  if !ok { qbitTransfer.mu.Unlock(); jsonErr(w,"nie znaleziono transferu",http.StatusNotFound); return }
+  switch record.Status { case "imported": qbitTransfer.mu.Unlock(); jsonErr(w,"plik został już zaimportowany przez Radarr",http.StatusConflict); return; case "starting","running","verified","command-running": qbitTransfer.mu.Unlock(); jsonErr(w,"transfer jest już w toku",http.StatusConflict); return }
+  record.Status="retry"; record.Error=""; record.CommandID=0; record.ImportedPath=""; record.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+  jsonOK(w,map[string]any{"ok":true,"id":id,"status":"retry"})
+ default: jsonErr(w,"method not allowed",http.StatusMethodNotAllowed)
+ }
 }
