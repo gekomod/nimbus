@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,4 +57,29 @@ func TestFindRadarrImportedPathRejectsUnrelatedHistory(t *testing.T) {
 	if got,ok:=findRadarrImportedPath(records,"/srv/staging/job"); ok {
 		t.Fatalf("unexpected import match: %q",got)
 	}
+}
+
+func TestCopyVerifiedFileCreatesMovieDirectoryAndVerifiesHash(t *testing.T) {
+	root:=t.TempDir()
+	src:=filepath.Join(root,"staging","Film.mkv")
+	dst:=filepath.Join(root,"library","dysk1","Film (2026)","Film.mkv")
+	if err:=os.MkdirAll(filepath.Dir(src),0755); err!=nil { t.Fatal(err) }
+	payload:=[]byte("verified movie payload")
+	if err:=os.WriteFile(src,payload,0644); err!=nil { t.Fatal(err) }
+	sum:=sha256.Sum256(payload)
+	want:=hex.EncodeToString(sum[:])
+	if err:=copyVerifiedFile(src,dst,want); err!=nil { t.Fatal(err) }
+	got,err:=hashLocalFile(dst); if err!=nil { t.Fatal(err) }
+	if got!=want { t.Fatalf("destination hash %s != %s",got,want) }
+	if err:=copyVerifiedFile(src,dst,want); err!=nil { t.Fatalf("idempotent copy failed: %v",err) }
+}
+func TestCopyVerifiedFileRefusesDifferentExistingFile(t *testing.T) {
+	root:=t.TempDir()
+	src:=filepath.Join(root,"source.mkv")
+	dst:=filepath.Join(root,"movie","Film.mkv")
+	if err:=os.MkdirAll(filepath.Dir(dst),0755); err!=nil { t.Fatal(err) }
+	if err:=os.WriteFile(src,[]byte("new"),0644); err!=nil { t.Fatal(err) }
+	if err:=os.WriteFile(dst,[]byte("different"),0644); err!=nil { t.Fatal(err) }
+	sum:=sha256.Sum256([]byte("new"))
+	if err:=copyVerifiedFile(src,dst,hex.EncodeToString(sum[:])); err==nil { t.Fatal("expected existing different file to be preserved") }
 }
