@@ -63,6 +63,7 @@ type qbitPipelineHealth struct {
 	AgentStatus string `json:"agent_status"`
 	RadarrStatus string `json:"radarr_status"`
 	TorrentCount int `json:"torrent_count"`
+	CompletedCount int `json:"completed_count"`
 	EligibleCount int `json:"eligible_count"`
 }
 var qbitHealth = struct { sync.RWMutex; value qbitPipelineHealth }{
@@ -172,8 +173,12 @@ func runQbitTransferPass() {
 	body,code,err:=qbitGet(qbit.URL,"/api/v2/torrents/info",sid); if err!=nil { qbitPipelineFailure("Błąd odczytu qBittorrent",err); return }; if code!=200 { qbitPipelineFailure("qBittorrent zwrócił błąd",fmt.Errorf("HTTP %d",code)); return }
 	var torrents []struct{ Hash string `json:"hash"`; Name string `json:"name"`; ContentPath string `json:"content_path"`; SavePath string `json:"save_path"`; State string `json:"state"`; Progress float64 `json:"progress"` }
 	if err=json.Unmarshal(body,&torrents); err!=nil { qbitPipelineFailure("Nieprawidłowa odpowiedź qBittorrent",err); return }
-	eligible:=0; for _,t:=range torrents { if qbitReadyForImport(t.Progress,t.State) { eligible++ } }
-	updateQbitHealth(func(h *qbitPipelineHealth) { h.TorrentCount=len(torrents); h.EligibleCount=eligible; h.LastSuccessAt=time.Now().UTC(); h.Stage="Analiza ukończonych torrentów" })
+	completed,eligible:=0,0
+	for _,t:=range torrents {
+		if t.Progress >= 0.999999 { completed++ }
+		if qbitReadyForImport(t.Progress,t.State) { eligible++ }
+	}
+	updateQbitHealth(func(h *qbitPipelineHealth) { h.TorrentCount=len(torrents); h.CompletedCount=completed; h.EligibleCount=eligible; h.LastSuccessAt=time.Now().UTC(); h.Stage="Analiza ukończonych torrentów" })
 	root:=strings.TrimSpace(os.Getenv("NIMBUS_QBIT_SOURCE_ROOT")); if root=="" {root="/root/Downloads"}
 	for _,t:=range torrents {
 		if !qbitReadyForImport(t.Progress,t.State) || len(t.Hash)<12 {continue}
