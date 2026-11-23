@@ -215,7 +215,7 @@ func main() {
 		Addr:              addr,
 		Handler:           corsMiddleware(authMiddleware(mux)),
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      120 * time.Second, // długie dla streaming install-tool
+		WriteTimeout:      30 * time.Minute, // direct movie uploads may take longer than two minutes
 		IdleTimeout:       120 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
