@@ -212,6 +212,7 @@ func runRsyncTransfer(job *transferJob) {
 	go func() { defer close(stdoutDone); buf:=make([]byte,4096); for { n,e:=stdout.Read(buf); if n>0 { outputMu.Lock(); if output.Len()<64*1024 { output.Write(buf[:n]) }; outputMu.Unlock() }; if e!=nil { return } } }()
 	scanner:=bufio.NewScanner(stderr)
 	scanner.Buffer(make([]byte,4096),64*1024)
+	scanner.Split(splitRsyncProgress)
 	for scanner.Scan() { line:=scanner.Text(); outputMu.Lock(); if output.Len()<64*1024 { output.WriteString(line+"\\n") }; outputMu.Unlock(); updateTransferProgress(job,line) }
 	scanErr:=scanner.Err()
 	waitErr:=cmd.Wait()
@@ -233,6 +234,20 @@ func runRsyncTransfer(job *transferJob) {
 	}
 	finishTransfer(job, outputText, err)
 }
+
+
+ // rsync --info=progress2 refreshes one terminal line with carriage returns.
+ // Split on both CR and LF to publish progress during the transfer.
+ func splitRsyncProgress(data []byte, atEOF bool) (int, []byte, error) {
+  for i, b := range data {
+   if b == '\r' || b == '\n' {
+    if i == 0 { return 1, nil, nil }
+    return i + 1, data[:i], nil
+   }
+  }
+  if atEOF && len(data) > 0 { return len(data), data, nil }
+  return 0, nil, nil
+ }
 
 func updateTransferProgress(job *transferJob, line string) {
 	match:=progressLine.FindStringSubmatch(strings.TrimSpace(line))
