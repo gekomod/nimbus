@@ -66,7 +66,7 @@ func TestHashTransferFile(t *testing.T) {
 }
 
 func TestSplitRsyncProgressOnCarriageReturn(t *testing.T) {
-	input := "  1,048,576  25%  2.50MB/s  0:00:03\\r  2,097,152  50%  3.00MB/s  0:00:02\\r\\n"
+	input := "  1,048,576  25%  2.50MB/s  0:00:03\r  2,097,152  50%  3.00MB/s  0:00:02\r\n"
 	scanner := bufio.NewScanner(strings.NewReader(input))
 	scanner.Split(splitRsyncProgress)
 	var lines []string
