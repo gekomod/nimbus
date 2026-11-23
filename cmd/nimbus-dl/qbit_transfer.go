@@ -204,7 +204,30 @@ func runQbitTransferPass() {
 	for _,t:=range torrents {
 		if !qbitReadyForImport(t.Progress,t.State) || len(t.Hash)<12 {continue}
 		id:=qbitTaskID(t.Hash)
-		qbitTransfer.mu.Lock(); existing:=qbitTransfer.seen[id].Status; qbitTransfer.mu.Unlock()
+		qbitTransfer.mu.Lock(); previous:=qbitTransfer.seen[id]; existing:=previous.Status; qbitTransfer.mu.Unlock()
+		// scan-wait is only valid while every expected destination file still exists.
+		// If a previous attempt left no file (or a partial set), retry the transfer
+		// instead of waiting forever for Radarr to index something that is not there.
+		if existing=="scan-wait" || existing=="destination-error" {
+			allPresent:=len(previous.ExpectedFiles)>0
+			for path,wantHash:=range previous.ExpectedFiles {
+				gotHash,hashErr:=hashLocalFile(path)
+				if hashErr!=nil || !strings.EqualFold(gotHash,wantHash) { allPresent=false; break }
+			}
+			if !allPresent {
+				qbitTransfer.mu.Lock()
+				current:=qbitTransfer.seen[id]
+				current.Status="retry"
+				current.Error="Brak kompletnego pliku w katalogu Radarr — ponawiam tworzenie katalogu i transfer"
+				current.ImportedPath=""
+				current.ExpectedFiles=nil
+				current.UpdatedAt=time.Now().UTC()
+				qbitTransfer.seen[id]=current
+				_ = saveQbitTransferStateLocked()
+				qbitTransfer.mu.Unlock()
+				existing="retry"
+			}
+		}
 		if existing=="starting" || existing=="running" || existing=="verified" || existing=="command-running" || existing=="refresh-running" || existing=="scan-wait" || existing=="destination-error" || existing=="movie-match-error" || existing=="movie-path-error" || existing=="imported" || existing=="scanned" || existing=="scan-completed-no-import" || existing=="import-error" || existing=="error" || existing=="verify-error" {continue}
 		updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Odczyt plików ukończonego torrentu" })
 		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil { setQbitTransfer(id,"retry","",0,err.Error()); continue }; if len(files)==0||len(files)>100 { setQbitTransfer(id,"retry","",0,"Nieprawidłowa liczba plików torrentu"); continue }
