@@ -1,7 +1,5 @@
 # Listen on all IPv4 interfaces. Use 127.0.0.1:8765 to restrict access to this host.
 LISTEN_ADDR=0.0.0.0:8765
 
-# Set NIMBUS_RSYNC_DEST to the existing rsync daemon/module configured on the Nimbus host.
-# Keep the deployment's existing value; no default username or module is assumed.
-NIMBUS_RSYNC_PASSWORD_FILE=/etc/nimbus-node/rsync.pass
+# qBittorrent download root on this Debian node; uploads go directly to Radarr's final movie path.
 NIMBUS_RSYNC_SOURCE_ROOT=/root/Downloads
