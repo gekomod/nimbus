@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,8 @@ type transferRequest struct {
 	ID string `json:"id"`
 	Files []string `json:"files"`
 	Destination string `json:"destination"`
+	UploadURL string `json:"upload_url"`
+	UploadToken string `json:"upload_token"`
 }
 
 type transferJob struct {
@@ -43,6 +46,8 @@ type transferJob struct {
 	Status string `json:"status"`
 	Files []string `json:"files"`
 	Destination string `json:"destination"`
+	UploadURL string `json:"upload_url,omitempty"`
+	UploadToken string `json:"upload_token,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Error string `json:"error,omitempty"`
@@ -107,10 +112,6 @@ func validateTransferFiles(root string, files []string) ([]string, error) {
 }
 
 func handleTransferStart(w http.ResponseWriter, r *http.Request) {
-	if transferDest == "" {
-		writeJSON(w, http.StatusServiceUnavailable, response{"error":"rsync destination is not configured"})
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, transferMaxBody)
 	var req transferRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -121,7 +122,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, response{"error":"invalid transfer id"})
 		return
 	}
-	if req.Destination == "" || filepath.IsAbs(req.Destination) || strings.Contains(req.Destination, "\\") {
+	if req.Destination == "" || filepath.IsAbs(req.Destination) || strings.Contains(req.Destination, "\\") || req.UploadURL == "" || req.UploadToken == "" {
 		writeJSON(w, http.StatusBadRequest, response{"error":"invalid destination"})
 		return
 	}
@@ -142,6 +143,8 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 			existing.Status = "running"
 			existing.Files = append([]string(nil), files...)
 			existing.Destination = req.Destination
+			existing.UploadURL = req.UploadURL
+			existing.UploadToken = req.UploadToken
 			existing.Error = ""
 			existing.FinishedAt = nil
 			existing.ProgressPercent = 0
@@ -173,7 +176,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusTooManyRequests, response{"error":"transfer concurrency limit reached"})
 		return
 	}
-	job := &transferJob{ID:req.ID, Status:"running", Files:files, Destination:req.Destination, StartedAt:time.Now().UTC()}
+	job := &transferJob{ID:req.ID, Status:"running", Files:files, Destination:req.Destination, UploadURL:req.UploadURL, UploadToken:req.UploadToken, StartedAt:time.Now().UTC()}
 	transferJobs[req.ID] = job
 	if err := persistTransferJobsLocked(); err != nil {
 		delete(transferJobs, req.ID)
@@ -187,71 +190,32 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func runRsyncTransfer(job *transferJob) {
-	rsync, err := exec.LookPath("rsync")
-	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
-	args := []string{"--archive", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable", "--info=progress2"}
-	if transferPass != "" {
-		st, err := os.Stat(transferPass)
-		if err != nil || st.Mode().Perm()&0077 != 0 {
-			finishTransfer(job, "", fmt.Errorf("rsync password file must exist with permissions 0600"))
-			return
-		}
-		args = append(args, "--password-file="+transferPass)
-	}
-	args = append(args, "--")
-	var totalBytes int64
-	for _, name := range job.Files {
-		valid, err := validateTransferFiles(root, []string{name})
-		if err != nil { finishTransfer(job, "", err); return }
-		st, statErr := os.Stat(filepath.Join(root, valid[0]))
-		if statErr != nil { finishTransfer(job, "", statErr); return }
-		totalBytes += st.Size()
-		args = append(args, filepath.Join(root, valid[0]))
-	}
-	transferMu.Lock(); job.TotalBytes = totalBytes; _ = persistTransferJobsLocked(); transferMu.Unlock()
-	dest := transferDest + "/" + job.Destination + "/"
-	args = append(args, dest)
-	cmd := exec.Command(rsync, args...)
-	stdout, err := cmd.StdoutPipe()
+	files, err := validateTransferFiles(root, job.Files)
 	if err != nil { finishTransfer(job, "", err); return }
-	stderr, err := cmd.StderrPipe()
-	if err != nil { finishTransfer(job, "", err); return }
-	if err = cmd.Start(); err != nil { finishTransfer(job, "", err); return }
-	var output strings.Builder
-	var outputMu sync.Mutex
-	stdoutDone := make(chan struct{})
-	go func() { defer close(stdoutDone); buf:=make([]byte,4096); for { n,e:=stdout.Read(buf); if n>0 { outputMu.Lock(); if output.Len()<64*1024 { output.Write(buf[:n]) }; outputMu.Unlock() }; if e!=nil { return } } }()
-	scanner:=bufio.NewScanner(stderr)
-	scanner.Buffer(make([]byte,4096),64*1024)
-	scanner.Split(splitRsyncProgress)
-	for scanner.Scan() { line:=scanner.Text(); outputMu.Lock(); if output.Len()<64*1024 { output.WriteString(line+"\\n") }; outputMu.Unlock(); updateTransferProgress(job,line) }
-	scanErr:=scanner.Err()
-	waitErr:=cmd.Wait()
-	<-stdoutDone
-	outputMu.Lock(); outputText:=output.String(); outputMu.Unlock()
-	if scanErr!=nil && waitErr==nil { waitErr=scanErr }
-	err=waitErr
-	if err==nil { transferMu.Lock(); job.ProgressPercent=100; job.TransferredBytes=job.TotalBytes; job.SpeedBytesPerSec=0; transferMu.Unlock() }
-	if err == nil {
-		hashes := make(map[string]string, len(job.Files))
-		for _, name := range job.Files {
-			valid, hashErr := validateTransferFiles(root, []string{name})
-			if hashErr != nil { err = hashErr; break }
-			h, hashErr := hashTransferFile(filepath.Join(root, valid[0]))
-			if hashErr != nil { err = fmt.Errorf("cannot hash source %s: %w", name, hashErr); break }
-			hashes[name] = h
-		}
-		if err == nil { transferMu.Lock(); job.SHA256 = hashes; _ = persistTransferJobsLocked(); transferMu.Unlock() }
+	var total int64
+	for _, name := range files { st,e:=os.Stat(filepath.Join(root,name)); if e!=nil { finishTransfer(job,"",e); return }; total+=st.Size() }
+	transferMu.Lock(); job.TotalBytes=total; _=persistTransferJobsLocked(); transferMu.Unlock()
+	hashes:=make(map[string]string,len(files)); var sent int64
+	client:=&http.Client{Timeout:0}
+	for _,name:=range files {
+		src:=filepath.Join(root,name); f,e:=os.Open(src); if e!=nil { finishTransfer(job,"",e); return }
+		target:=strings.TrimRight(job.UploadURL,"/")+"/"+url.PathEscape(job.ID)+"/"+url.PathEscape(filepath.Base(name))
+		req,e:=http.NewRequest(http.MethodPut,target,f); if e!=nil { f.Close(); finishTransfer(job,"",e); return }
+		req.Header.Set("Content-Type","application/octet-stream"); req.Header.Set("X-Nimbus-Transfer-Token",job.UploadToken)
+		st,_:=f.Stat(); if st!=nil { req.ContentLength=st.Size() }
+		resp,e:=client.Do(req); if e!=nil { f.Close(); finishTransfer(job,"",e); return }
+		io.Copy(io.Discard,io.LimitReader(resp.Body,4096)); resp.Body.Close(); f.Close()
+		if resp.StatusCode!=http.StatusCreated && resp.StatusCode!=http.StatusOK { finishTransfer(job,"",fmt.Errorf("Nimbus upload HTTP %d for %s",resp.StatusCode,name)); return }
+		hash,e:=hashTransferFile(src); if e!=nil { finishTransfer(job,"",e); return }; hashes[name]=hash
+		sent+=st.Size(); transferMu.Lock(); job.TransferredBytes=sent; if total>0 {job.ProgressPercent=float64(sent)*100/float64(total)}; _=persistTransferJobsLocked(); transferMu.Unlock()
 	}
-	finishTransfer(job, outputText, err)
+	transferMu.Lock(); job.SHA256=hashes; job.ProgressPercent=100; job.TransferredBytes=total; _=persistTransferJobsLocked(); transferMu.Unlock()
+	finishTransfer(job,"direct HTTP upload",nil)
 }
 
-
- // rsync --info=progress2 refreshes one terminal line with carriage returns.
- // Split on both CR and LF to publish progress during the transfer.
- func splitRsyncProgress(data []byte, atEOF bool) (int, []byte, error) {
+func splitRsyncProgress(data []byte, atEOF bool) (int, []byte, error) {
   for i, b := range data {
    if b == '\r' || b == '\n' {
     if i == 0 { return 1, nil, nil }
