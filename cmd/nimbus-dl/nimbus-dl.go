@@ -2955,11 +2955,14 @@ func qbitTaskID(hash string) string {
 
 // qbitReadyForImport odrzuca stany pośrednie, nawet gdy progress chwilowo wynosi 100%.
 func qbitReadyForImport(progress float64, state string) bool {
-	if progress < 1 {
+	if progress < 0.999999 {
 		return false
 	}
+	// qBittorrent may keep a finished torrent paused or queued instead of seeding.
+	// Accept terminal upload/paused states; reject checking and active download states.
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "uploading", "stalledup", "pausedup", "forcedup", "queuedup":
+	case "uploading", "stalledup", "pausedup", "forcedup", "queuedup",
+		"pauseddl", "queuedl", "forceddl":
 		return true
 	default:
 		return false
