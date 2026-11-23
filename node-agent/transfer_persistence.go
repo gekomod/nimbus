@@ -13,7 +13,7 @@ const transferStateMaxBytes = 8 << 20
 
 var transferStatePath = envOr("NIMBUS_TRANSFER_STATE_FILE", "/var/lib/nimbus-node/transfers.json")
 var transferPersistMu = sync.Mutex{}
-var transferLastPersist time.Time{}
+var transferLastPersist time.Time
 
 // initTransferState restores completed jobs and marks work interrupted by a
 // process restart. The rsync child process cannot be resumed automatically.
