@@ -416,6 +416,13 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
  }
 }
 
+
+func finalizeUploadedMovieFile(tmp *os.File) error {
+	if err:=tmp.Chmod(0644); err!=nil { _=tmp.Close(); return fmt.Errorf("cannot set Radarr-readable file permissions: %w",err) }
+	if err:=tmp.Sync(); err!=nil { _=tmp.Close(); return err }
+	return tmp.Close()
+}
+
 func handleQbitTransferUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut { jsonErr(w,"method not allowed",http.StatusMethodNotAllowed); return }
 	rest:=strings.TrimPrefix(r.URL.Path,"/api/downloads/qbit-transfers/upload/")
@@ -433,7 +440,7 @@ func handleQbitTransferUpload(w http.ResponseWriter, r *http.Request) {
 	tmp,err:=os.CreateTemp(record.MoviePath,".nimbus-upload-*.part"); if err!=nil { jsonErr(w,"cannot create temporary file",http.StatusInternalServerError); return }
 	tmpName:=tmp.Name(); defer os.Remove(tmpName)
 	h:=sha256.New(); written,copyErr:=io.Copy(io.MultiWriter(tmp,h),io.LimitReader(r.Body,100<<30))
-	if copyErr==nil { copyErr=tmp.Sync() }; closeErr:=tmp.Close(); if copyErr==nil {copyErr=closeErr}
+	if copyErr==nil { copyErr=finalizeUploadedMovieFile(tmp) } else { _=tmp.Close() }
 	if copyErr!=nil || written!=r.ContentLength { jsonErr(w,"upload failed or size mismatch",http.StatusBadRequest); return }
 	if existingHash,e:=hashLocalFile(dst); e==nil {
 		if !strings.EqualFold(existingHash,hex.EncodeToString(h.Sum(nil))) { jsonErr(w,"destination file already exists with different content",http.StatusConflict); return }
