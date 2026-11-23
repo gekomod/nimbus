@@ -35,12 +35,14 @@ var (
 type transferRequest struct {
 	ID string `json:"id"`
 	Files []string `json:"files"`
+	Destination string `json:"destination"`
 }
 
 type transferJob struct {
 	ID string `json:"id"`
 	Status string `json:"status"`
 	Files []string `json:"files"`
+	Destination string `json:"destination"`
 	StartedAt time.Time `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Error string `json:"error,omitempty"`
@@ -119,6 +121,16 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, response{"error":"invalid transfer id"})
 		return
 	}
+	if req.Destination == "" || filepath.IsAbs(req.Destination) || strings.Contains(req.Destination, "\\") {
+		writeJSON(w, http.StatusBadRequest, response{"error":"invalid destination"})
+		return
+	}
+	for _, part := range strings.Split(filepath.ToSlash(req.Destination), "/") {
+		if part == "" || part == "." || part == ".." {
+			writeJSON(w, http.StatusBadRequest, response{"error":"destination traversal rejected"})
+			return
+		}
+	}
 	files, err := validateTransferFiles(transferRoot, req.Files)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, response{"error":err.Error()})
@@ -129,6 +141,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		if existing.Status == "interrupted" || existing.Status == "error" {
 			existing.Status = "running"
 			existing.Files = append([]string(nil), files...)
+			existing.Destination = req.Destination
 			existing.Error = ""
 			existing.FinishedAt = nil
 			existing.ProgressPercent = 0
@@ -160,7 +173,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusTooManyRequests, response{"error":"transfer concurrency limit reached"})
 		return
 	}
-	job := &transferJob{ID:req.ID, Status:"running", Files:files, StartedAt:time.Now().UTC()}
+	job := &transferJob{ID:req.ID, Status:"running", Files:files, Destination:req.Destination, StartedAt:time.Now().UTC()}
 	transferJobs[req.ID] = job
 	if err := persistTransferJobsLocked(); err != nil {
 		delete(transferJobs, req.ID)
@@ -178,7 +191,7 @@ func runRsyncTransfer(job *transferJob) {
 	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
-	args := []string{"--archive", "--relative", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable", "--info=progress2"}
+	args := []string{"--archive", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable", "--info=progress2"}
 	if transferPass != "" {
 		st, err := os.Stat(transferPass)
 		if err != nil || st.Mode().Perm()&0077 != 0 {
@@ -195,10 +208,10 @@ func runRsyncTransfer(job *transferJob) {
 		st, statErr := os.Stat(filepath.Join(root, valid[0]))
 		if statErr != nil { finishTransfer(job, "", statErr); return }
 		totalBytes += st.Size()
-		args = append(args, root+string(filepath.Separator)+"."+string(filepath.Separator)+valid[0])
+		args = append(args, filepath.Join(root, valid[0]))
 	}
 	transferMu.Lock(); job.TotalBytes = totalBytes; _ = persistTransferJobsLocked(); transferMu.Unlock()
-	dest := transferDest + "/" + job.ID + "/"
+	dest := transferDest + "/" + job.Destination + "/"
 	args = append(args, dest)
 	cmd := exec.Command(rsync, args...)
 	stdout, err := cmd.StdoutPipe()
