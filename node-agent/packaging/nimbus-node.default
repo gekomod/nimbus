@@ -2,4 +2,4 @@
 LISTEN_ADDR=0.0.0.0:8765
 
 # qBittorrent download root on this Debian node; uploads go directly to Radarr's final movie path.
-NIMBUS_RSYNC_SOURCE_ROOT=/root/Downloads
+NIMBUS_TRANSFER_SOURCE_ROOT=/root/Downloads
