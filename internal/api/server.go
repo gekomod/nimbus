@@ -673,6 +673,8 @@ func (s *Server) routes() {
 		"/api/downloads/rsync/config",
 		"/api/downloads/rsync/config/save",
 		"/api/downloads/rsync/test",
+		// Automatyczny transfer qBittorrent → Node Agent → Radarr
+		"/api/downloads/qbit-transfers",
 		// RSS monitorowanie (nowe)
 		"/api/downloads/rss",
 		"/api/downloads/rss/save",
