@@ -78,26 +78,16 @@ sudo apt purge nimbus-node-agent
 ```
 
 
-## Restricted qBittorrent file transfer
+## Direct qBittorrent-to-Radarr upload
 
-The agent can transfer an explicit list of completed files from `/root/Downloads` to a preconfigured rsync daemon module on the Nimbus server. It does not accept shell commands or arbitrary source/destination paths. Transfers are asynchronous, limited to 100 regular files per job and two concurrent jobs. Symlinks, path traversal, directories and non-regular files are rejected. The agent never deletes source files.
+The agent sends an explicit list of completed regular files from `/root/Downloads` over authenticated HTTP directly to the Nimbus upload endpoint. Nimbus resolves the final movie directory from Radarr's movie record (for example `/dysk9/Filmy/Film (2013)`), creates that directory when it is missing, writes each file through a temporary file in that same directory, and atomically renames it into place. There is no rsync daemon, staging directory, or second copy step. The agent does not accept shell commands or arbitrary absolute destination paths. Transfers are asynchronous, limited to 100 regular files per job and two concurrent jobs. Symlinks, path traversal, directories and non-regular files are rejected. The source files are retained until the Nimbus pipeline confirms the import.
 
-Install rsync on both hosts. Configure the Nimbus server's rsync daemon with a dedicated write-only staging module (for example `/srv/nimbus-staging`), a dedicated transfer account/password, and network access limited to the agent host. Do not expose the rsync daemon to the internet. Configure the agent's `/etc/default/nimbus-node`:
+Configure the agent's `/etc/default/nimbus-node` with the qBittorrent source directory:
 
 ```sh
-NIMBUS_RSYNC_DEST=rsync://nimbus-transfer@192.168.31.170:873/nimbus-staging
-NIMBUS_RSYNC_PASSWORD_FILE=/etc/nimbus-node/rsync.pass
 NIMBUS_RSYNC_SOURCE_ROOT=/root/Downloads
 ```
 
-The password file must be owned by root and mode 0600. The rsync module must be configured to write only into the staging directory; use a dedicated rsync account and disable module deletion. Restart the agent after configuration.
+The Node Agent API remains authenticated HTTPS on port 8765. The file payload itself is sent over the existing Nimbus HTTP endpoint on port 80; do not change this to HTTPS or expose the agent API publicly without its token and certificate fingerprint.
 
-Start a transfer with authenticated HTTPS:
-
-```sh
-curl --cacert tls.crt -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"id":"torrent-0123456789","files":["Release/Film.mkv","Release/Film.pl.srt"]}' \
-  https://192.168.31.213:8765/api/v1/transfers
-```
-
-Poll `GET /api/v1/transfers/{id}` until status is `done` or `error`. The endpoint only reports transfer completion; Nimbus must still verify SHA-256 and import into Radarr. Source torrents/files are not removed. Transfer job state is persisted atomically in `/var/lib/nimbus-node/transfers.json` (directory mode 0700, file mode 0600). Set `NIMBUS_TRANSFER_STATE_FILE` in `/etc/default/nimbus-node` to use another location. Completed jobs and progress are restored after restart. Jobs that were `running` or `cleaning` are marked `interrupted` because the rsync process cannot survive an Agent restart. Partial destination files are retained; resubmit the same transfer ID to resume that job's staging directory with rsync `--partial --append-verify`. Progress is checkpointed at most every five seconds, with state also saved at job transitions.
+The Nimbus receiver verifies the transfer token, writes the upload into the exact Radarr movie directory, and returns success only after the file is committed. The Node Agent retries transient HTTP 429/502/503/504 and network errors. Nimbus then verifies SHA-256 at the final destination before requesting a movie refresh from Radarr. Source torrents/files are not deleted by the agent. Transfer job state is persisted atomically in `/var/lib/nimbus-node/transfers.json` (directory mode 0700, file mode 0600). Set `NIMBUS_TRANSFER_STATE_FILE` in `/etc/default/nimbus-node` to use another location. Completed jobs and progress are restored after restart.
