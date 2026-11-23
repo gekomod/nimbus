@@ -136,7 +136,7 @@ func runQbitTransferPass() {
 		if !qbitReadyForImport(t.Progress,t.State) || len(t.Hash)<12 {continue}
 		id:=qbitTaskID(t.Hash)
 		qbitTransfer.mu.Lock(); existing:=qbitTransfer.seen[id].Status; qbitTransfer.mu.Unlock()
-		if existing=="verified" || existing=="command-running" || existing=="imported" || existing=="scanned" {continue}
+		if existing=="verified" || existing=="command-running" || existing=="imported" || existing=="scanned" || existing=="scan-completed-no-import" {continue}
 		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil||len(files)==0||len(files)>100{continue}
 		relative:=make([]string,0,len(files)); valid:=true
 		for _,f:=range files { if f.Priority==0 || f.Progress<1 {continue}; rel,e:=qbitSourceRelative(root,t.ContentPath,f.Name); if e!=nil{valid=false;break}; relative=append(relative,rel) }
