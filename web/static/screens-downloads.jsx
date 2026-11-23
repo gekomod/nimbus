@@ -2035,7 +2035,8 @@ const Downloads = () => {
             <div style={{display:"flex",gap:16,flexWrap:"wrap",fontSize:10,color:"var(--fg-dim)"}}>
               <span>Etap: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.stage||"Oczekiwanie na pierwszy cykl"}</strong></span>
               <span>Torrenty: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.torrent_count??"—"}</strong></span>
-              <span>Ukończone: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.eligible_count??"—"}</strong></span>
+              <span>Ukończone: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.completed_count??"—"}</strong></span>
+              <span>Gotowe do transferu: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.eligible_count??"—"}</strong></span>
               <span>Ostatni odczyt: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.last_poll_at?new Date(qbitPipeline.last_poll_at).toLocaleString():"jeszcze nie wykonano"}</strong></span>
             </div>
             {!qbitPipeline?.last_poll_at && <div className="dlw-error" role="alert">Monitor transferów nie wykonał jeszcze żadnego cyklu. To oznacza, że uruchomiony backend nimbus-dl nie zawiera aktywnego pollera albo proces wymaga restartu po aktualizacji.</div>}
