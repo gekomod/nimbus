@@ -140,6 +140,12 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 	}
 	job := &transferJob{ID:req.ID, Status:"running", Files:files, StartedAt:time.Now().UTC()}
 	transferJobs[req.ID] = job
+	if err := persistTransferJobsLocked(); err != nil {
+		delete(transferJobs, req.ID)
+		transferMu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, response{"error":"cannot persist transfer state"})
+		return
+	}
 	transferMu.Unlock()
 	go runRsyncTransfer(job)
 	writeJSON(w, http.StatusAccepted, response{"job":job})
@@ -169,7 +175,7 @@ func runRsyncTransfer(job *transferJob) {
 		totalBytes += st.Size()
 		args = append(args, root+string(filepath.Separator)+"."+string(filepath.Separator)+valid[0])
 	}
-	transferMu.Lock(); job.TotalBytes = totalBytes; transferMu.Unlock()
+	transferMu.Lock(); job.TotalBytes = totalBytes; _ = persistTransferJobsLocked(); transferMu.Unlock()
 	dest := transferDest + "/" + job.ID + "/"
 	args = append(args, dest)
 	cmd := exec.Command(rsync, args...)
@@ -201,7 +207,7 @@ func runRsyncTransfer(job *transferJob) {
 			if hashErr != nil { err = fmt.Errorf("cannot hash source %s: %w", name, hashErr); break }
 			hashes[name] = h
 		}
-		if err == nil { transferMu.Lock(); job.SHA256 = hashes; transferMu.Unlock() }
+		if err == nil { transferMu.Lock(); job.SHA256 = hashes; _ = persistTransferJobsLocked(); transferMu.Unlock() }
 	}
 	finishTransfer(job, outputText, err)
 }
@@ -215,7 +221,7 @@ func updateTransferProgress(job *transferJob, line string) {
 	speed,err:=strconv.ParseFloat(match[3],64); if err!=nil{return}
 	multiplier:=float64(1)
 	switch match[4] { case "KB": multiplier=1<<10; case "MB": multiplier=1<<20; case "GB": multiplier=1<<30 }
-	transferMu.Lock(); job.TransferredBytes=transferred; job.ProgressPercent=percent; job.SpeedBytesPerSec=int64(speed*multiplier); transferMu.Unlock()
+	transferMu.Lock(); job.TransferredBytes=transferred; job.ProgressPercent=percent; job.SpeedBytesPerSec=int64(speed*multiplier); _ = persistTransferJobsThrottledLocked(); transferMu.Unlock()
 }
 
 func hashTransferFile(path string) (string, error) {
@@ -234,6 +240,7 @@ func finishTransfer(job *transferJob, output string, err error) {
 	now := time.Now().UTC()
 	job.FinishedAt = &now
 	if err != nil { job.Status = "error"; job.Error = err.Error() } else { job.Status = "done" }
+	_ = persistTransferJobsLocked()
 }
 
 
@@ -262,6 +269,7 @@ func handleTransferCleanup(w http.ResponseWriter, r *http.Request) {
 	allowMissing := job.CleanupStarted
 	job.Status = "cleaning"
 	job.CleanupStarted = true
+	_ = persistTransferJobsLocked()
 	files := append([]string(nil), job.Files...)
 	transferMu.Unlock()
 
@@ -269,6 +277,7 @@ func handleTransferCleanup(w http.ResponseWriter, r *http.Request) {
 		transferMu.Lock()
 		job.Status = "done"
 		job.Error = "source cleanup failed: " + err.Error()
+		_ = persistTransferJobsLocked()
 		snapshot := *job
 		transferMu.Unlock()
 		writeJSON(w, http.StatusConflict, response{"error":job.Error, "job":snapshot})
@@ -279,6 +288,7 @@ func handleTransferCleanup(w http.ResponseWriter, r *http.Request) {
 	job.SourceDeleted = true
 	job.Status = "done"
 	job.Error = ""
+	_ = persistTransferJobsLocked()
 	snapshot := *job
 	transferMu.Unlock()
 	writeJSON(w, http.StatusOK, response{"job":snapshot})
