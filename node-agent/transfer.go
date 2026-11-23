@@ -25,7 +25,7 @@ const transferMaxBody = 1 << 20
 var (
 	progressLine = regexp.MustCompile(`^\s*([0-9,]+)\s+([0-9]+)%\s+([0-9]+(?:\.[0-9]+)?)([KMG]?B)/s`)
 	transferRoot = envOr("NIMBUS_RSYNC_SOURCE_ROOT", "/root/Downloads")
-	transferDest = strings.TrimRight(os.Getenv("NIMBUS_RSYNC_DEST"), "/")
+	transferDest = strings.TrimRight(envOr("NIMBUS_RSYNC_DEST", "rsync://nimbus-transfer@192.168.31.170:873/nimbus-staging"), "/")
 	transferPass = os.Getenv("NIMBUS_RSYNC_PASSWORD_FILE")
 	transferMu sync.RWMutex
 	transferJobs = map[string]*transferJob{}
