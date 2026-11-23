@@ -276,7 +276,8 @@ func runQbitTransferPass() {
 			if e!=nil || !strings.EqualFold(got,want) { allVerified=false; break }
 		}
 		if !allVerified { setQbitTransfer(id,"verify-error",filepath.Join(agent.StagingPath,id),0,"SHA-256 staging mismatch"); continue }
-		movieID,movieTitle,moviePath,e:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,rec.DownloadID)
+		downloadID:=strings.TrimSpace(rec.DownloadID); if downloadID=="" { downloadID=strings.TrimPrefix(id,"qbit-") }
+		movieID,movieTitle,moviePath,e:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,downloadID)
 		if e!=nil { setQbitTransfer(id,"movie-match-error",filepath.Join(agent.StagingPath,id),0,e.Error()); continue }
 		if !filepath.IsAbs(moviePath) { setQbitTransfer(id,"movie-path-error",filepath.Join(agent.StagingPath,id),0,"Radarr zwrócił nieprawidłową ścieżkę katalogu filmu"); continue }
 		rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath)
