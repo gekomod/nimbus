@@ -16,14 +16,14 @@ func TestQbitTaskID(t *testing.T) {
 }
 
 func TestQbitReadyForImport(t *testing.T) {
-	for _, state := range []string{"uploading", "stalledUP", "pausedUP", "forcedUP", "queuedUP", "pausedDL", "queuedDL", "forcedDL"} {
+	for _, state := range []string{"uploading", "stalledUP", "pausedUP", "forcedUP", "queuedUP", "pausedDL", "queuedDL", "stoppedUP", "paused", "stopped"} {
 		if !qbitReadyForImport(1, state) {
 			t.Errorf("expected %q to be import-ready", state)
 		}
 	}
 	for _, tc := range []struct{ progress float64; state string }{
 		{0.99, "uploading"}, {1, "checkingUP"}, {1, "checkingDL"},
-		{1, "downloading"}, {1, "moving"}, {1, "error"}, {1, "missingFiles"},
+		{1, "downloading"}, {1, "stalledDL"}, {1, "forcedDL"}, {1, "checkingResumeData"}, {1, "moving"}, {1, "error"}, {1, "missingFiles"},
 	} {
 		if qbitReadyForImport(tc.progress, tc.state) {
 			t.Errorf("unexpected import-ready: progress=%v state=%q", tc.progress, tc.state)
