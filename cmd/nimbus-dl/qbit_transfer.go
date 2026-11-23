@@ -192,7 +192,7 @@ func runQbitTransferPass() {
 		if !verified {setQbitTransfer(id,"verify-error","",0,"SHA-256 staging mismatch");continue}
 		setQbitTransfer(id,"verified",filepath.Join(agent.StagingPath,id),0,"")
 		// Trigger a Radarr scan only after every staged file passes SHA-256 verification.
-		cmdBody,_:=json.Marshal(map[string]any{"name":"DownloadedMoviesScan","path":filepath.Join(agent.StagingPath,id)})
+		cmdBody,_:=json.Marshal(map[string]any{"name":"DownloadedMoviesScan","path":filepath.Join(agent.RadarrStagingPath,id)})
 		req,e:=http.NewRequest(http.MethodPost,strings.TrimRight(radarr.URL,"/")+"/api/v3/command",bytes.NewReader(cmdBody)); if e!=nil{continue}
 		req.Header.Set("Content-Type","application/json"); req.Header.Set("X-Api-Key",radarr.APIKey)
 		resp,e:=(&http.Client{Timeout:10*time.Second}).Do(req); if e!=nil{continue}
