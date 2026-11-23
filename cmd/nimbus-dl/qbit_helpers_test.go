@@ -16,7 +16,7 @@ func TestQbitTaskID(t *testing.T) {
 }
 
 func TestQbitReadyForImport(t *testing.T) {
-	for _, state := range []string{"uploading", "stalledUP", "pausedUP", "forcedUP", "queuedUP"} {
+	for _, state := range []string{"uploading", "stalledUP", "pausedUP", "forcedUP", "queuedUP", "pausedDL", "queuedDL", "forcedDL"} {
 		if !qbitReadyForImport(1, state) {
 			t.Errorf("expected %q to be import-ready", state)
 		}
