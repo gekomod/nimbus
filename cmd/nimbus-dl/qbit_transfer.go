@@ -43,6 +43,7 @@ type qbitTransferRecord struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Error string `json:"error,omitempty"`
 	ImportedPath string `json:"imported_path,omitempty"`
+	DownloadID string `json:"download_id,omitempty"`
 	MovieID int64 `json:"movie_id,omitempty"`
 	MovieTitle string `json:"movie_title,omitempty"`
 	MoviePath string `json:"movie_path,omitempty"`
@@ -214,6 +215,7 @@ func runQbitTransferPass() {
 		if len(relative)==0 { setQbitTransfer(id,"retry","",0,"qBittorrent nie zwrócił żadnego ukończonego pliku o priorytecie większym od zera"); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Przekazywanie plików do Node Agenta" })
 		setQbitTransfer(id,"starting","",0,"")
+		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative})
 		if startErr!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); setQbitTransfer(id,"retry","",0,startErr.Error()); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Połączono"})
@@ -274,7 +276,7 @@ func runQbitTransferPass() {
 			if e!=nil || !strings.EqualFold(got,want) { allVerified=false; break }
 		}
 		if !allVerified { setQbitTransfer(id,"verify-error",filepath.Join(agent.StagingPath,id),0,"SHA-256 staging mismatch"); continue }
-		movieID,movieTitle,moviePath,e:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,id)
+		movieID,movieTitle,moviePath,e:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,record.DownloadID)
 		if e!=nil { setQbitTransfer(id,"movie-match-error",filepath.Join(agent.StagingPath,id),0,e.Error()); continue }
 		if !filepath.IsAbs(moviePath) { setQbitTransfer(id,"movie-path-error",filepath.Join(agent.StagingPath,id),0,"Radarr zwrócił nieprawidłową ścieżkę katalogu filmu"); continue }
 		rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath)
