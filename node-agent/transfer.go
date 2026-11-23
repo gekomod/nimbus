@@ -156,7 +156,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			transferMu.Unlock()
-			go runRsyncTransfer(existing)
+			go runDirectUpload(existing)
 			writeJSON(w, http.StatusAccepted, response{"job":existing})
 			return
 		}
@@ -181,11 +181,11 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	transferMu.Unlock()
-	go runRsyncTransfer(job)
+	go runDirectUpload(job)
 	writeJSON(w, http.StatusAccepted, response{"job":job})
 }
 
-func runRsyncTransfer(job *transferJob) {
+func runDirectUpload(job *transferJob) {
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
 	files, err := validateTransferFiles(root, job.Files)
