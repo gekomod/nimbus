@@ -231,7 +231,7 @@ func runQbitTransferPass() {
 		}
 		_ = startBody
 		setQbitTransfer(id,"running","",0,"")
-		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.Files=append([]string(nil),relative...); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.Files=append([]string(nil),relative...); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 	}
 	updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Monitorowanie transferów i importu"; h.LastSuccessAt=time.Now().UTC() })
 	// Poll movie-specific RefreshMovie commands.
