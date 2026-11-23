@@ -235,7 +235,7 @@ func runQbitTransferPass() {
 		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative,"destination":destination,"upload_url":"http://192.168.31.170:9797/api/downloads/qbit-transfers/upload","upload_token":tokenValue})
 		if startErr!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); setQbitTransfer(id,"retry","",0,startErr.Error()); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Połączono"})
-		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {
+		if startCode!=http.StatusAccepted {
 			message:=fmt.Sprintf("Node Agent HTTP %d",startCode)
 			var responseBody map[string]any
 			if json.Unmarshal(startBody,&responseBody)==nil {
@@ -470,7 +470,8 @@ func handleQbitTransferUpload(w http.ResponseWriter, r *http.Request) {
 	if !ok || record.UploadToken=="" || len(provided)!=len(record.UploadToken) || subtle.ConstantTimeCompare([]byte(provided),[]byte(record.UploadToken))!=1 { jsonErr(w,"invalid transfer token",http.StatusUnauthorized); return }
 	if record.MovieID<=0 || !filepath.IsAbs(record.MoviePath) { jsonErr(w,"invalid movie destination",http.StatusConflict); return }
 	if r.ContentLength<0 || r.ContentLength>100<<30 { jsonErr(w,"invalid upload size",http.StatusBadRequest); return }
-	if err=os.MkdirAll(record.MoviePath,0755); err!=nil { jsonErr(w,"cannot create movie directory: "+err.Error(),http.StatusInternalServerError); return }
+	if err=os.MkdirAll(record.MoviePath,0755); err!=nil { jsonErr(w,"cannot create movie directory on Nimbus host: "+record.MoviePath+": "+err.Error(),http.StatusInternalServerError); return }
+	if err=os.Chmod(record.MoviePath,0755); err!=nil { jsonErr(w,"cannot set movie directory permissions on Nimbus host: "+record.MoviePath+": "+err.Error(),http.StatusInternalServerError); return }
 	dst:=filepath.Join(record.MoviePath,name)
 	tmp,err:=os.CreateTemp(record.MoviePath,".nimbus-upload-*.part"); if err!=nil { jsonErr(w,"cannot create temporary file",http.StatusInternalServerError); return }
 	tmpName:=tmp.Name(); defer os.Remove(tmpName)
