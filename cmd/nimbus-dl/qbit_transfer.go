@@ -38,6 +38,7 @@ type qbitTransferRecord struct {
 	StagingPath string `json:"staging_path,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Error string `json:"error,omitempty"`
+	ImportedPath string `json:"imported_path,omitempty"`
 	Files []string `json:"files,omitempty"`
 }
 type qbitTransferState struct {
@@ -163,16 +164,16 @@ func runQbitTransferPass() {
 			setQbitTransfer(id,"import-error",record.StagingPath,record.CommandID,command.ErrorMessage)
 			continue
 		case "completed":
-			moviesData,moviesCode,moviesErr:=arrHTTPGet(radarr.URL,"/api/v3/movie",radarr.APIKey)
-			if moviesErr!=nil || moviesCode!=200 {continue}
-			var movies []struct { HasFile bool `json:"hasFile"`; MovieFile struct { Path string `json:"path"` } `json:"movieFile"` }
-			if json.Unmarshal(moviesData,&movies)!=nil {continue}
-			imported:=false
-			for _,movie:=range movies {
-				if !movie.HasFile || movie.MovieFile.Path=="" {continue}
-				for _,sourceName:=range record.Files { if strings.EqualFold(filepath.Base(sourceName),filepath.Base(movie.MovieFile.Path)) { imported=true; break } }; if imported { break }
+			historyData,historyCode,historyErr:=arrHTTPGet(radarr.URL,"/api/v3/history?page=1&pageSize=100&sortKey=date&sortDirection=descending",radarr.APIKey)
+			if historyErr!=nil || historyCode!=200 {continue}
+			var history struct { Records []struct { EventType string `json:"eventType"`; Data map[string]string `json:"data"` } `json:"records"` }
+			if json.Unmarshal(historyData,&history)!=nil {continue}
+			importedPath,ok:=findRadarrImportedPath(history.Records,record.StagingPath)
+			if ok {
+				qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.Status="imported"; current.ImportedPath=importedPath; current.Error=""; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+			} else {
+				setQbitTransfer(id,"scan-completed-no-import",record.StagingPath,record.CommandID,"Radarr zakończył skan, ale historia Radarr nie potwierdziła importu z tego katalogu")
 			}
-			if imported { setQbitTransfer(id,"imported",record.StagingPath,record.CommandID,"") } else { setQbitTransfer(id,"scan-completed-no-import",record.StagingPath,record.CommandID,"Radarr zakończył skan, ale nie potwierdził pliku z katalogu staging") }
 		}
 	}
 	// Poll running jobs on later passes; status is queried by stable transfer ID.
@@ -203,4 +204,21 @@ func runQbitTransferPass() {
 			if command.ID>0 { setQbitTransfer(id,"command-running",filepath.Join(agent.StagingPath,id),command.ID,"") } else { setQbitTransfer(id,"verified",filepath.Join(agent.StagingPath,id),0,"Radarr nie zwrócił ID polecenia — ponowię skan") }
 		} else { resp.Body.Close(); setQbitTransfer(id,"verified",filepath.Join(agent.StagingPath,id),0,fmt.Sprintf("Radarr HTTP %d",resp.StatusCode)) }
 	}
+}
+
+func findRadarrImportedPath(records []struct {
+	EventType string `json:"eventType"`
+	Data map[string]string `json:"data"`
+}, stagingPath string) (string,bool) {
+	root:=filepath.Clean(stagingPath)
+	for _,record:=range records {
+		if !strings.EqualFold(record.EventType,"downloadFolderImported") && !strings.EqualFold(record.EventType,"movieFileImported") {continue}
+		dropped:=strings.TrimSpace(record.Data["droppedPath"])
+		imported:=strings.TrimSpace(record.Data["importedPath"])
+		if dropped=="" || imported=="" {continue}
+		dropped=filepath.Clean(dropped)
+		rel,err:=filepath.Rel(root,dropped)
+		if err==nil && (rel=="." || (rel!=".." && !strings.HasPrefix(rel,".."+string(filepath.Separator)))) {return imported,true}
+	}
+	return "",false
 }
