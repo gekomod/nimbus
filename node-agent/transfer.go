@@ -22,7 +22,7 @@ const transferMaxFiles = 100
 const transferMaxBody = 1 << 20
 
 var (
-	progressLine = regexp.MustCompile(\`^\s*([0-9,]+)\s+([0-9]+)%\s+([0-9]+(?:\.[0-9]+)?)([KMG]?B)/s\`)
+	progressLine = regexp.MustCompile(`^\s*([0-9,]+)\s+([0-9]+)%\s+([0-9]+(?:\.[0-9]+)?)([KMG]?B)/s`)
 	transferRoot = envOr("NIMBUS_TRANSFER_SOURCE_ROOT", envOr("NIMBUS_RSYNC_SOURCE_ROOT", "/root/Downloads"))
  	transferMu sync.RWMutex
 	transferJobs = map[string]*transferJob{}
