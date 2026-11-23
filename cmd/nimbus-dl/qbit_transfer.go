@@ -129,26 +129,39 @@ func qbitTorrentFiles(svc ArrService, sid, hash string) ([]qbitTransferFile,erro
 	var files []qbitTransferFile; if err=json.Unmarshal(body,&files); err!=nil{return nil,err}; return files,nil
 }
 func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
-	if strings.TrimSpace(contentPath)=="" { return "",fmt.Errorf("brak content_path z qBittorrent") }
-	if filepath.IsAbs(filepath.FromSlash(fileName)) || strings.Contains(fileName,"\\") { return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent") }
-	for _,part:=range strings.Split(filepath.ToSlash(fileName),"/") { if part==".." || part=="." || part=="" { return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent") } }
-	rootAbs,err:=filepath.Abs(root); if err!=nil{return "",err}
-	contentAbs,err:=filepath.Abs(contentPath); if err!=nil{return "",err}
-	contentInfo,statErr:=os.Lstat(contentAbs)
+	if strings.TrimSpace(root)=="" || strings.TrimSpace(contentPath)=="" {
+		return "",fmt.Errorf("brak katalogu źródłowego lub content_path z qBittorrent")
+	}
+	name:=filepath.ToSlash(strings.TrimSpace(fileName))
+	if name=="" || filepath.IsAbs(filepath.FromSlash(name)) || strings.Contains(name,"\\") {
+		return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent: %q",fileName)
+	}
+	for _,part:=range strings.Split(name,"/") {
+		if part==".." || part=="." || part=="" { return "",fmt.Errorf("nieprawidłowa ścieżka pliku torrent: %q",fileName) }
+	}
+	rootAbs,err:=filepath.Abs(filepath.Clean(root)); if err!=nil{return "",err}
+	contentAbs,err:=filepath.Abs(filepath.Clean(contentPath)); if err!=nil{return "",err}
+	// qBittorrent's content_path is the complete file path for single-file
+	// torrents and the release directory for multi-file torrents. Do not stat
+	// it on Nimbus: qBittorrent and the Node Agent may see the same mount while
+	// the Nimbus process itself runs in a different container namespace.
 	candidate:=contentAbs
-	if statErr!=nil { return "",statErr }
-	if contentInfo.Mode().IsRegular() {
-		if filepath.Base(contentAbs)!=filepath.Base(fileName) { return "",fmt.Errorf("nazwa pliku qBittorrent nie pasuje do content_path") }
-	} else if contentInfo.IsDir() {
-		candidate=filepath.Join(contentAbs,filepath.FromSlash(fileName))
-		if _,e:=os.Lstat(candidate); e!=nil && !filepath.IsAbs(filepath.FromSlash(fileName)) {
-			parts:=strings.Split(filepath.ToSlash(fileName),"/")
-			if len(parts)>1 && parts[0]==filepath.Base(contentAbs) { candidate=filepath.Join(filepath.Dir(contentAbs),filepath.FromSlash(fileName)) }
+	if filepath.Base(contentAbs)==filepath.Base(filepath.FromSlash(name)) {
+		// Single-file torrent: content_path already names the file.
+	} else {
+		candidate=filepath.Join(contentAbs,filepath.FromSlash(name))
+		// Some qBittorrent versions include the release directory in file.name
+		// even though content_path already points at that directory.
+		parts:=strings.Split(name,"/")
+		if len(parts)>1 && parts[0]==filepath.Base(contentAbs) {
+			candidate=filepath.Join(filepath.Dir(contentAbs),filepath.FromSlash(name))
 		}
-	} else { return "",fmt.Errorf("content_path nie jest plikiem ani katalogiem") }
-	candidate,err=filepath.Abs(candidate); if err!=nil{return "",err}
-	rel,err:=filepath.Rel(rootAbs,candidate); if err!=nil || rel=="." || rel==".." || strings.HasPrefix(rel,".."+string(filepath.Separator)) {return "",fmt.Errorf("plik poza katalogiem źródłowym")}
-	st,err:=os.Lstat(candidate); if err!=nil{return "",err}; if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink!=0{return "",fmt.Errorf("plik nie jest zwykłym plikiem")}
+	}
+	candidate,err=filepath.Abs(filepath.Clean(candidate)); if err!=nil{return "",err}
+	rel,err:=filepath.Rel(rootAbs,candidate)
+	if err!=nil || rel=="." || rel==".." || strings.HasPrefix(rel,".."+string(filepath.Separator)) {
+		return "",fmt.Errorf("plik %q poza katalogiem źródłowym %q",candidate,rootAbs)
+	}
 	return filepath.ToSlash(rel),nil
 }
 func hashLocalFile(path string) (string,error) { f,err:=os.Open(path); if err!=nil{return "",err}; defer f.Close(); h:=sha256.New(); if _,err=io.Copy(h,f); err!=nil{return "",err}; return hex.EncodeToString(h.Sum(nil)),nil }
