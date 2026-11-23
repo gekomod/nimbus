@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -22,8 +21,7 @@ const transferMaxFiles = 100
 const transferMaxBody = 1 << 20
 
 var (
-	progressLine = regexp.MustCompile(`^\s*([0-9,]+)\s+([0-9]+)%\s+([0-9]+(?:\.[0-9]+)?)([KMG]?B)/s`)
-	transferRoot = envOr("NIMBUS_RSYNC_SOURCE_ROOT", "/root/Downloads")
+	transferRoot = envOr("NIMBUS_TRANSFER_SOURCE_ROOT", envOr("NIMBUS_RSYNC_SOURCE_ROOT", "/root/Downloads"))
  	transferMu sync.RWMutex
 	transferJobs = map[string]*transferJob{}
 	jobIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,80}$`)
@@ -246,29 +244,6 @@ func uploadTransferFile(client *http.Client, job *transferJob, sourcePath, targe
 		if attempt < 4 { time.Sleep(time.Duration(1<<attempt) * time.Second) }
 	}
 	return lastErr
-}
-
-func splitRsyncProgress(data []byte, atEOF bool) (int, []byte, error) {
-  for i, b := range data {
-   if b == '\r' || b == '\n' {
-    if i == 0 { return 1, nil, nil }
-    return i + 1, data[:i], nil
-   }
-  }
-  if atEOF && len(data) > 0 { return len(data), data, nil }
-  return 0, nil, nil
- }
-
-func updateTransferProgress(job *transferJob, line string) {
-	match:=progressLine.FindStringSubmatch(strings.TrimSpace(line))
-	if len(match)!=5 { return }
-	bytesText:=strings.ReplaceAll(match[1],",","")
-	transferred,err:=strconv.ParseInt(bytesText,10,64); if err!=nil{return}
-	percent,err:=strconv.ParseFloat(match[2],64); if err!=nil{return}
-	speed,err:=strconv.ParseFloat(match[3],64); if err!=nil{return}
-	multiplier:=float64(1)
-	switch match[4] { case "KB": multiplier=1<<10; case "MB": multiplier=1<<20; case "GB": multiplier=1<<30 }
-	transferMu.Lock(); job.TransferredBytes=transferred; job.ProgressPercent=percent; job.SpeedBytesPerSec=int64(speed*multiplier); _ = persistTransferJobsThrottledLocked(); transferMu.Unlock()
 }
 
 func hashTransferFile(path string) (string, error) {
