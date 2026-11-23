@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"strconv"
+	"bufio"
 	"sync"
 	"time"
 )
@@ -21,6 +23,7 @@ const transferMaxFiles = 100
 const transferMaxBody = 1 << 20
 
 var (
+	progressLine = regexp.MustCompile(`^\s*([0-9,]+)\s+([0-9]+)%\s+([0-9]+(?:\.[0-9]+)?)([KMG]?B)/s`)
 	transferRoot = envOr("NIMBUS_RSYNC_SOURCE_ROOT", "/root/Downloads")
 	transferDest = strings.TrimRight(os.Getenv("NIMBUS_RSYNC_DEST"), "/")
 	transferPass = os.Getenv("NIMBUS_RSYNC_PASSWORD_FILE")
@@ -44,6 +47,10 @@ type transferJob struct {
 	Output string `json:"output,omitempty"`
 	SourceDeleted bool `json:"source_deleted,omitempty"`
 	SHA256 map[string]string `json:"sha256,omitempty"`
+	ProgressPercent float64 `json:"progress_percent"`
+	TransferredBytes int64 `json:"transferred_bytes"`
+	TotalBytes int64 `json:"total_bytes"`
+	SpeedBytesPerSec int64 `json:"speed_bytes_per_sec"`
 	CleanupStarted bool `json:"cleanup_started,omitempty"`
 }
 
@@ -143,7 +150,7 @@ func runRsyncTransfer(job *transferJob) {
 	if err != nil { finishTransfer(job, "", fmt.Errorf("rsync is not installed")); return }
 	root, err := filepath.EvalSymlinks(transferRoot)
 	if err != nil { finishTransfer(job, "", err); return }
-	args := []string{"--archive", "--relative", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable"}
+	args := []string{"--archive", "--relative", "--partial", "--append-verify", "--checksum", "--protect-args", "--timeout=120", "--human-readable", "--info=progress2"}
 	if transferPass != "" {
 		st, err := os.Stat(transferPass)
 		if err != nil || st.Mode().Perm()&0077 != 0 {
@@ -153,16 +160,38 @@ func runRsyncTransfer(job *transferJob) {
 		args = append(args, "--password-file="+transferPass)
 	}
 	args = append(args, "--")
+	var totalBytes int64
 	for _, name := range job.Files {
-		// Revalidate immediately before transfer to reduce TOCTOU exposure.
 		valid, err := validateTransferFiles(root, []string{name})
 		if err != nil { finishTransfer(job, "", err); return }
+		st, statErr := os.Stat(filepath.Join(root, valid[0]))
+		if statErr != nil { finishTransfer(job, "", statErr); return }
+		totalBytes += st.Size()
 		args = append(args, root+string(filepath.Separator)+"."+string(filepath.Separator)+valid[0])
 	}
+	transferMu.Lock(); job.TotalBytes = totalBytes; transferMu.Unlock()
 	dest := transferDest + "/" + job.ID + "/"
 	args = append(args, dest)
 	cmd := exec.Command(rsync, args...)
-	output, err := cmd.CombinedOutput()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil { finishTransfer(job, "", err); return }
+	stderr, err := cmd.StderrPipe()
+	if err != nil { finishTransfer(job, "", err); return }
+	if err = cmd.Start(); err != nil { finishTransfer(job, "", err); return }
+	var output strings.Builder
+	var outputMu sync.Mutex
+	stdoutDone := make(chan struct{})
+	go func() { defer close(stdoutDone); buf:=make([]byte,4096); for { n,e:=stdout.Read(buf); if n>0 { outputMu.Lock(); if output.Len()<64*1024 { output.Write(buf[:n]) }; outputMu.Unlock() }; if e!=nil { return } } }()
+	scanner:=bufio.NewScanner(stderr)
+	scanner.Buffer(make([]byte,4096),64*1024)
+	for scanner.Scan() { line:=scanner.Text(); outputMu.Lock(); if output.Len()<64*1024 { output.WriteString(line+"\\n") }; outputMu.Unlock(); updateTransferProgress(job,line) }
+	scanErr:=scanner.Err()
+	waitErr:=cmd.Wait()
+	<-stdoutDone
+	outputMu.Lock(); outputText:=output.String(); outputMu.Unlock()
+	if scanErr!=nil && waitErr==nil { waitErr=scanErr }
+	err=waitErr
+	if err==nil { transferMu.Lock(); job.ProgressPercent=100; job.TransferredBytes=job.TotalBytes; job.SpeedBytesPerSec=0; transferMu.Unlock() }
 	if err == nil {
 		hashes := make(map[string]string, len(job.Files))
 		for _, name := range job.Files {
@@ -174,7 +203,19 @@ func runRsyncTransfer(job *transferJob) {
 		}
 		if err == nil { transferMu.Lock(); job.SHA256 = hashes; transferMu.Unlock() }
 	}
-	finishTransfer(job, string(output), err)
+	finishTransfer(job, outputText, err)
+}
+
+func updateTransferProgress(job *transferJob, line string) {
+	match:=progressLine.FindStringSubmatch(strings.TrimSpace(line))
+	if len(match)!=5 { return }
+	bytesText:=strings.ReplaceAll(match[1],",","")
+	transferred,err:=strconv.ParseInt(bytesText,10,64); if err!=nil{return}
+	percent,err:=strconv.ParseFloat(match[2],64); if err!=nil{return}
+	speed,err:=strconv.ParseFloat(match[3],64); if err!=nil{return}
+	multiplier:=float64(1)
+	switch match[4] { case "KB": multiplier=1<<10; case "MB": multiplier=1<<20; case "GB": multiplier=1<<30 }
+	transferMu.Lock(); job.TransferredBytes=transferred; job.ProgressPercent=percent; job.SpeedBytesPerSec=int64(speed*multiplier); transferMu.Unlock()
 }
 
 func hashTransferFile(path string) (string, error) {
