@@ -37,9 +37,3 @@ jobs:
           sudo apt-get install -y dpkg-dev
           cd node-agent
           bash ./build-deb.sh
-      - name: Upload Debian package
-        uses: actions/upload-artifact@v4
-        with:
-          name: nimbus-node-agent-debian
-          path: node-agent/dist/*.deb
-          if-no-files-found: error
