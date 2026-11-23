@@ -686,6 +686,10 @@ func (s *Server) routes() {
 		a(path, s.handleDownloadsProxy)
 	}
 
+	// Direct Node Agent upload: the per-transfer random token is the authorization.
+	// Do not require a browser session cookie; proxy still injects NIMBUS_DL_TOKEN.
+	s.mux.HandleFunc("/api/downloads/qbit-transfers/upload/", s.handleDownloadsProxy)
+
 	// Optional application catalog and streamed installs
 	a("/api/optional-apps", s.handleOptionalApps)
 	a("/api/optional-apps/install", s.handleOptionalAppInstall)
