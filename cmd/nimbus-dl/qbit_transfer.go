@@ -291,19 +291,19 @@ func runQbitTransferPass() {
 		}
 		rec.ImportedPath=filepath.Join(rec.MoviePath,filepath.Base(filepath.FromSlash(rec.Files[0])))
 		qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.ImportedPath=rec.ImportedPath; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-		updateQbitHealth(func(h *qbitPipelineHealth){h.Stage="Odświeżanie filmu "+movieTitle+" w Radarr"})
-		body,_:=json.Marshal(map[string]any{"name":"RefreshMovie","movieId":movieID})
+		updateQbitHealth(func(h *qbitPipelineHealth){h.Stage="Odświeżanie filmu "+rec.MovieTitle+" w Radarr"})
+		body,_:=json.Marshal(map[string]any{"name":"RefreshMovie","movieId":rec.MovieID})
 		req,e:=http.NewRequest(http.MethodPost,strings.TrimRight(radarr.URL,"/")+"/api/v3/command",bytes.NewReader(body))
-		if e!=nil { setQbitTransfer(id,"refresh-error",filepath.Join(agent.StagingPath,id),0,e.Error()); continue }
+		if e!=nil { setQbitTransfer(id,"refresh-error","",0,e.Error()); continue }
 		req.Header.Set("Content-Type","application/json"); req.Header.Set("X-Api-Key",radarr.APIKey)
 		resp,e:=(&http.Client{Timeout:15*time.Second}).Do(req)
-		if e!=nil { setQbitTransfer(id,"refresh-error",filepath.Join(agent.StagingPath,id),0,e.Error()); continue }
+		if e!=nil { setQbitTransfer(id,"refresh-error","",0,e.Error()); continue }
 		if resp.StatusCode==200 || resp.StatusCode==201 {
 			var result struct { ID int64 `json:"id"` }; _=json.NewDecoder(resp.Body).Decode(&result); resp.Body.Close()
 			if result.ID>0 {
 				qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.Status="refresh-running"; current.CommandID=result.ID;  current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-			} else { setQbitTransfer(id,"refresh-error",filepath.Join(agent.StagingPath,id),0,"Radarr nie zwrócił ID RefreshMovie") }
-		} else { resp.Body.Close(); setQbitTransfer(id,"refresh-error",filepath.Join(agent.StagingPath,id),0,fmt.Sprintf("Radarr RefreshMovie HTTP %d",resp.StatusCode)) }
+			} else { setQbitTransfer(id,"refresh-error","",0,"Radarr nie zwrócił ID RefreshMovie") }
+		} else { resp.Body.Close(); setQbitTransfer(id,"refresh-error","",0,fmt.Sprintf("Radarr RefreshMovie HTTP %d",resp.StatusCode)) }
 	}
 
 }
