@@ -312,6 +312,7 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/downloads/rsync/config", handleRsyncConfig)
 	mux.HandleFunc("/api/downloads/rsync/config/save", handleRsyncConfigSave)
 	mux.HandleFunc("/api/downloads/rsync/test", handleRsyncTest)
+	mux.HandleFunc("/api/downloads/qbit-transfers", handleQbitTransfers)
 
 	// RSS monitorowanie
 	mux.HandleFunc("/api/downloads/rss",             handleRSSList)    // GET lista feedów
