@@ -1,8 +1,7 @@
 # Listen on all IPv4 interfaces. Use 127.0.0.1:8765 to restrict access to this host.
 LISTEN_ADDR=0.0.0.0:8765
 
-# Optional restricted rsync transfer target. Leave empty to disable transfer API.
-# Example: rsync://nimbus-transfer@192.168.31.170:873/nimbus-staging
-NIMBUS_RSYNC_DEST=
+# Nimbus host (192.168.31.170) rsync staging target.
+NIMBUS_RSYNC_DEST=rsync://nimbus-transfer@192.168.31.170:873/nimbus-staging
 NIMBUS_RSYNC_PASSWORD_FILE=/etc/nimbus-node/rsync.pass
 NIMBUS_RSYNC_SOURCE_ROOT=/root/Downloads
