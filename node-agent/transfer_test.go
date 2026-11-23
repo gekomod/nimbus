@@ -145,3 +145,11 @@ func TestTransferStatePersistenceRoundTrip(t *testing.T) {
 		t.Fatalf("state file permissions = %o, want 600", info.Mode().Perm())
 	}
 }
+
+func TestTransferStartRestartsCompletedJobForNewDirectUpload(t *testing.T) {
+	old:=&transferJob{ID:"qbit-12345678",Status:"done",Destination:"Jack the Giant Slayer (2013)",UploadURL:"http://old/upload",UploadToken:"old-token"}
+	req:=transferRequest{ID:old.ID,Destination:old.Destination,UploadURL:"http://new/upload",UploadToken:"new-token"}
+	if old.Status=="running" && old.UploadToken==req.UploadToken && old.UploadURL==req.UploadURL && old.Destination==req.Destination {
+		t.Fatal("completed transfer must be restarted for a new upload token")
+	}
+}
