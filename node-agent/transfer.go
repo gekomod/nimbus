@@ -196,7 +196,7 @@ func runDirectUpload(job *transferJob) {
 	for _,name:=range files {
 		src:=filepath.Join(root,name)
 		target:=strings.TrimRight(job.UploadURL,"/")+"/"+url.PathEscape(job.ID)+"/"+url.PathEscape(filepath.Base(name))
-		if err:=uploadTransferFile(client,job,src,target); err!=nil { finishTransfer(job,"",err); return }
+		if err:=uploadTransferFile(client,job,src,target,sent,total); err!=nil { finishTransfer(job,"",err); return }
 		st,e:=os.Stat(src); if e!=nil { finishTransfer(job,"",e); return }
 		hash,e:=hashTransferFile(src); if e!=nil { finishTransfer(job,"",e); return }; hashes[name]=hash
 		sent+=st.Size(); transferMu.Lock(); job.TransferredBytes=sent; if total>0 {job.ProgressPercent=float64(sent)*100/float64(total)}; _=persistTransferJobsLocked(); transferMu.Unlock()
@@ -208,14 +208,53 @@ func runDirectUpload(job *transferJob) {
 // uploadTransferFile retries transient network/proxy failures. Each retry reopens the
 // source file; the Nimbus receiver treats an identical already-committed file as HTTP 200,
 // so a lost response cannot create a duplicate or corrupt the destination.
-func uploadTransferFile(client *http.Client, job *transferJob, sourcePath, target string) error {
+type uploadProgressReader struct {
+	source io.Reader
+	job *transferJob
+	baseBytes int64
+	totalBytes int64
+	currentBytes int64
+	lastBytes int64
+	lastAt time.Time
+}
+
+func (p *uploadProgressReader) Read(buf []byte) (int, error) {
+	n, err := p.source.Read(buf)
+	if n > 0 {
+		p.currentBytes += int64(n)
+		now := time.Now()
+		transferMu.Lock()
+		p.job.TransferredBytes = p.baseBytes + p.currentBytes
+		if p.totalBytes > 0 { p.job.ProgressPercent = float64(p.job.TransferredBytes) * 100 / float64(p.totalBytes) }
+		if elapsed := now.Sub(p.lastAt); elapsed >= time.Second {
+			p.job.SpeedBytesPerSec = int64(float64(p.currentBytes-p.lastBytes) / elapsed.Seconds())
+			p.lastAt = now
+			p.lastBytes = p.currentBytes
+		}
+		_ = persistTransferJobsThrottledLocked()
+		transferMu.Unlock()
+	}
+	return n, err
+}
+
+// uploadTransferFile retries transient network/proxy failures. Each retry reopens the
+// source file; the Nimbus receiver treats an identical already-committed file as HTTP 200,
+// so a lost response cannot create a duplicate or corrupt the destination.
+func uploadTransferFile(client *http.Client, job *transferJob, sourcePath, target string, baseBytes, totalBytes int64) error {
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		f, err := os.Open(sourcePath)
 		if err != nil { return err }
 		st, err := f.Stat()
 		if err != nil { f.Close(); return err }
-		req, err := http.NewRequest(http.MethodPut, target, f)
+		transferMu.Lock()
+		job.TransferredBytes = baseBytes
+		if totalBytes > 0 { job.ProgressPercent = float64(baseBytes) * 100 / float64(totalBytes) }
+		job.SpeedBytesPerSec = 0
+		_ = persistTransferJobsThrottledLocked()
+		transferMu.Unlock()
+		progress := &uploadProgressReader{source:f, job:job, baseBytes:baseBytes, totalBytes:totalBytes, lastAt:time.Now()}
+		req, err := http.NewRequest(http.MethodPut, target, progress)
 		if err != nil { f.Close(); return err }
 		req.ContentLength = st.Size()
 		req.Header.Set("Content-Type", "application/octet-stream")
