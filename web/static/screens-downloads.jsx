@@ -1978,6 +1978,9 @@ const Downloads = () => {
   const [tab, setTab]                   = useState("queue");
   const [tasks, setTasks]               = useState([]);
   const [arrTasks, setArrTasks]         = useState([]);
+  const [qbitTransfers,setQbitTransfers] = useState({});
+  const [qbitRetryBusy,setQbitRetryBusy] = useState("");
+  const [qbitRetryError,setQbitRetryError] = useState("");
   const [loading, setLoading]           = useState(true);
   const [defaultDir, setDefaultDir]     = useState("/var/lib/nimbus/downloads");
   const [showArrQueue, setShowArrQueue] = useState(true);
@@ -1987,14 +1990,15 @@ const Downloads = () => {
   const loadTasks = useCallback(async () => {
     if(inFlight.current)return;inFlight.current=true;
     try {
-      const [dl, arr] = await Promise.all([
+      const [dl, arr, pipeline] = await Promise.all([
         api("/api/downloads"),
         api("/api/downloads/arr/queue").catch(() => ({ tasks: [] })),
+        api("/api/downloads/qbit-transfers").catch(() => ({ transfers: {} })),
       ]);
       if(!alive.current)return;
       if(!Array.isArray(dl.tasks))throw new Error("Brak listy zadań w odpowiedzi");
       setTasks(dl.tasks);setFreeBytes(dl.free_bytes??null);setSpaceDir(dl.default_dir||"");
-      setArrTasks(arr.tasks || []);setLoadError("");
+      setArrTasks(arr.tasks || []);setQbitTransfers(pipeline.transfers || {});setLoadError("");
     } catch(e) {if(alive.current)setLoadError(e.message)}
     finally{inFlight.current=false;if(alive.current)setLoading(false)}
   }, []);
@@ -2014,11 +2018,30 @@ const Downloads = () => {
 
   const action=async(kind,id)=>{if(busy)return;if(id&&!tasks.some(t=>t.id===id)){setActionError('To zadanie jest zarządzane przez klienta zewnętrznego.');return;}setBusy(id||kind);setActionError('');try{await apiPost('/api/downloads/'+kind,id?{id}:{});await loadTasks()}catch(e){setActionError(e.message)}finally{setBusy('')}};
   const handleCancel=id=>action('cancel',id),handleDelete=id=>action('delete',id),handleRetry=id=>action('retry',id),handleClearDone=()=>action('clear-done');
+  const retryQbitTransfer=async id=>{if(qbitRetryBusy)return;setQbitRetryBusy(id);setQbitRetryError("");try{await apiPost("/api/downloads/qbit-transfers",{id});await loadTasks()}catch(e){setQbitRetryError(e.message||"Nie udało się ponowić transferu")}finally{setQbitRetryBusy("")}};
 
   return (
     <div className="col" style={{ gap: "var(--gutter)" }}>
       <style>{`@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.45} }`}</style>
 
+      {tab === "queue" && Object.keys(qbitTransfers).length > 0 && (
+        <section className="card" aria-label="Transfery qBittorrent do Radarr">
+          <div className="card-head"><div><div className="card-title">Transfery qBittorrent → Nimbus → Radarr</div><div className="card-sub">Staging · kontrola SHA-256 · potwierdzenie importu</div></div><button className="btn sm" onClick={loadTasks}>Odśwież</button></div>
+          <div className="card-body col" style={{gap:10}}>
+            {qbitRetryError && <div className="dlw-error" role="alert">{qbitRetryError}</div>}
+            {Object.entries(qbitTransfers).sort((a,b)=>new Date(b[1].updated_at)-new Date(a[1].updated_at)).map(([id,t])=>{
+              const labels={starting:"Przygotowanie",running:"Kopiowanie",verified:"SHA-256 poprawny","command-running":"Radarr skanuje",imported:"Zaimportowano",scanned:"Skan zakończony","scan-completed-no-import":"Brak potwierdzenia importu","import-error":"Błąd importu",error:"Błąd transferu","verify-error":"Błąd SHA-256",retry:"Oczekuje na ponowienie"};
+              const done=t.status==="imported",bad=["error","verify-error","import-error","scan-completed-no-import"].includes(t.status);
+              return <div key={id} style={{padding:"10px 12px",border:"1px solid var(--line)",borderRadius:8,display:"grid",gridTemplateColumns:"minmax(0,1fr) auto",gap:10,alignItems:"center"}}>
+                <div style={{minWidth:0}}><div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><strong style={{fontSize:12}}>{labels[t.status]||t.status}</strong><span className="mono" style={{fontSize:10,color:"var(--fg-dim)"}}>{id}</span><span style={{fontSize:10,color:done?"var(--ok)":bad?"var(--err)":"var(--fg-dim)"}}>{done?"✓ Import potwierdzony":bad?"Wymaga uwagi":""}</span></div>
+                  <div style={{fontSize:10,color:"var(--fg-dim)",marginTop:5,overflowWrap:"anywhere"}}>{t.files?.length?t.files.length+" plików · ":""}{t.imported_path?"Radarr: "+t.imported_path:t.staging_path?"Staging: "+t.staging_path:"Oczekiwanie na transfer"}</div>
+                  {t.error&&<div style={{fontSize:11,color:"var(--err)",marginTop:5}}>{t.error}</div>}<div style={{fontSize:9,color:"var(--fg-dim)",marginTop:4}}>Aktualizacja: {t.updated_at?new Date(t.updated_at).toLocaleString():"—"}</div></div>
+                {bad&&<button className="btn sm" disabled={!!qbitRetryBusy} onClick={()=>retryQbitTransfer(id)}>{qbitRetryBusy===id?"Wysyłanie…":"Ponów"}</button>}
+              </div>;
+            })}
+          </div>
+        </section>
+      )}
       <DownloadTabs value={tab} onChange={setTab} counts={{
         queue: tasks.length > 0 ? tasks.length : undefined,
       }}/>
