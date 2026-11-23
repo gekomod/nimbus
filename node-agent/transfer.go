@@ -126,8 +126,9 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 	}
 	transferMu.Lock()
 	if existing := transferJobs[req.ID]; existing != nil {
-		if existing.Status == "interrupted" {
+		if existing.Status == "interrupted" || existing.Status == "error" {
 			existing.Status = "running"
+			existing.Files = append([]string(nil), files...)
 			existing.Error = ""
 			existing.FinishedAt = nil
 			existing.ProgressPercent = 0
@@ -135,6 +136,8 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 			existing.SpeedBytesPerSec = 0
 			existing.TotalBytes = 0
 			existing.Output = ""
+			existing.SHA256 = nil
+			existing.StartedAt = time.Now().UTC()
 			if err := persistTransferJobsLocked(); err != nil {
 				transferMu.Unlock()
 				writeJSON(w, http.StatusInternalServerError, response{"error":"cannot persist transfer state"})
