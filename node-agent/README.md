@@ -1,6 +1,6 @@
 # Nimbus Node Agent
 
-A separate Go process for Debian 13, packaged as a `.deb` and managed by systemd. This initial version provides an authenticated HTTPS API with read-only inventory and a restricted rsync transfer operation for host inventory, network interfaces, block devices, ZFS status, SMART discovery, controllers and basic diagnostics.
+A separate Go process for Debian 13, packaged as a `.deb` and managed by systemd. It provides an authenticated HTTPS API for host inventory, network interfaces, block devices, ZFS status, SMART discovery, controllers and basic diagnostics, plus direct HTTP upload of completed qBittorrent files to their final Radarr movie directories.
 
 ## Build a Debian package
 
@@ -85,7 +85,7 @@ The agent sends an explicit list of completed regular files from `/root/Download
 Configure the agent's `/etc/default/nimbus-node` with the qBittorrent source directory:
 
 ```sh
-NIMBUS_RSYNC_SOURCE_ROOT=/root/Downloads
+NIMBUS_TRANSFER_SOURCE_ROOT=/root/Downloads
 ```
 
 The Node Agent API remains authenticated HTTPS on port 8765. The file payload itself is sent over the existing Nimbus HTTP endpoint on port 80; do not change this to HTTPS or expose the agent API publicly without its token and certificate fingerprint.
