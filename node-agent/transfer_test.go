@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"os"
+	"strings"
 	"path/filepath"
 	"testing"
 )
@@ -61,6 +63,21 @@ func TestHashTransferFile(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	const want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	if got != want { t.Fatalf("hash mismatch: got %s want %s", got, want) }
+}
+
+func TestSplitRsyncProgressOnCarriageReturn(t *testing.T) {
+	input := "  1,048,576  25%  2.50MB/s  0:00:03\\r  2,097,152  50%  3.00MB/s  0:00:02\\r\\n"
+	scanner := bufio.NewScanner(strings.NewReader(input))
+	scanner.Split(splitRsyncProgress)
+	var lines []string
+	for scanner.Scan() { lines = append(lines, scanner.Text()) }
+	if err := scanner.Err(); err != nil { t.Fatal(err) }
+	if len(lines) != 2 { t.Fatalf("got %d progress updates, want 2: %#v", len(lines), lines) }
+	job := &transferJob{}
+	updateTransferProgress(job, lines[0])
+	if job.ProgressPercent != 25 || job.TransferredBytes != 1048576 { t.Fatalf("first progress not parsed: %+v", job) }
+	updateTransferProgress(job, lines[1])
+	if job.ProgressPercent != 50 || job.TransferredBytes != 2097152 { t.Fatalf("second progress not parsed: %+v", job) }
 }
 
 func TestUpdateTransferProgress(t *testing.T) {
