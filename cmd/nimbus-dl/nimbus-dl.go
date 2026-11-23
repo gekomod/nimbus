@@ -2962,10 +2962,16 @@ func qbitReadyForImport(progress float64, state string) bool {
 	// Accept terminal upload/paused states; reject checking and active download states.
 	switch strings.ToLower(strings.TrimSpace(state)) {
 	case "uploading", "stalledup", "pausedup", "forcedup", "queuedup",
-		"pauseddl", "queuedl", "forceddl":
+		"stoppedup", "paused", "stopped", "pauseddl", "queuedl":
 		return true
-	default:
+	case "checkingdl", "checkingup", "checkingresumedata", "queuedforchecking",
+		"downloading", "stalleddl", "forceddl", "metadl", "forcedmetadl",
+		"allocating", "moving", "error", "missingfiles", "unknown":
 		return false
+	default:
+		// New/unknown qBittorrent states should not hide a 100% completed torrent.
+		// Known active or invalid states are rejected explicitly above.
+		return true
 	}
 }
 
