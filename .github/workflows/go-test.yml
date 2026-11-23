@@ -29,7 +29,12 @@ jobs:
       - name: Test Download Center
         run: go test ./cmd/nimbus-dl -v
       - name: Build Download Center
-        run: go build -o /tmp/nimbus-dl ./cmd/nimbus-dl
+        run: go build -trimpath -o nimbus-dl ./cmd/nimbus-dl
+      - name: Upload Download Center binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: nimbus-download-center-linux-amd64
+          path: nimbus-dl
 
   node-agent:
     runs-on: ubuntu-latest
@@ -46,4 +51,9 @@ jobs:
       - name: Test Node Agent
         run: go test ./... -v
       - name: Build Node Agent
-        run: go build ./...
+        run: go build -trimpath -o nimbus-node-agent .
+      - name: Upload Node Agent binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: nimbus-node-agent-linux-amd64
+          path: node-agent/nimbus-node-agent
