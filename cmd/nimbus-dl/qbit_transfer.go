@@ -214,7 +214,16 @@ func runQbitTransferPass() {
 		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative})
 		if startErr!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); setQbitTransfer(id,"retry","",0,startErr.Error()); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Połączono"})
-		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {setQbitTransfer(id,"retry","",0,fmt.Sprintf("Node Agent HTTP %d",startCode));continue}
+		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {
+			message:=fmt.Sprintf("Node Agent HTTP %d",startCode)
+			var responseBody map[string]any
+			if json.Unmarshal(startBody,&responseBody)==nil {
+				if detail,ok:=responseBody["error"].(string); ok && strings.TrimSpace(detail)!="" { message=detail }
+			}
+			setQbitTransfer(id,"retry","",0,message)
+			updateQbitHealth(func(h *qbitPipelineHealth){h.Stage="Node Agent odrzucił transfer";h.LastError=message})
+			continue
+		}
 		_ = startBody
 		setQbitTransfer(id,"running","",0,"")
 		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.Files=append([]string(nil),relative...); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
