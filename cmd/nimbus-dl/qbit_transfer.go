@@ -224,7 +224,7 @@ func runQbitTransferPass() {
 		}
 		// NIMBUS_RSYNC_DEST wskazuje istniejący moduł rsync z katalogiem głównym biblioteki Radarr.
 		destination:=filepath.Base(filepath.Clean(moviePath))
-		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative,"destination":destination})
 		if startErr!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); setQbitTransfer(id,"retry","",0,startErr.Error()); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Połączono"})
