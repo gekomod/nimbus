@@ -131,6 +131,19 @@ func qbitPost(svc ArrService,path string,values url.Values) (int,error) {
 	req.Header.Set("Content-Type","application/x-www-form-urlencoded"); if sid!="" {req.AddCookie(&http.Cookie{Name:"SID",Value:sid})}
 	resp,err:=(&http.Client{Timeout:15*time.Second}).Do(req); if err!=nil{return 0,err}; defer resp.Body.Close(); io.Copy(io.Discard,resp.Body); return resp.StatusCode,nil
 }
+// qbitDeleteTorrent removes a torrent from qBittorrent and deletes its downloaded data.
+// qBittorrent also removes the corresponding torrent metadata from its managed session.
+func qbitDeleteTorrent(svc ArrService, hash string) error {
+	if strings.TrimSpace(hash)=="" { return fmt.Errorf("brak hash torrenta do usunięcia") }
+	status,err:=qbitPost(svc,"/api/v2/torrents/delete",url.Values{
+		"hashes": []string{hash},
+		"deleteFiles": []string{"true"},
+	})
+	if err!=nil { return fmt.Errorf("qBittorrent delete request: %w",err) }
+	if status!=http.StatusOK { return fmt.Errorf("qBittorrent delete HTTP %d",status) }
+	return nil
+}
+
 func qbitTorrentFiles(svc ArrService, sid, hash string) ([]qbitTransferFile,error) {
 	path:="/api/v2/torrents/files?hash="+url.QueryEscape(hash)
 	body,code,err:=qbitGet(svc.URL,path,sid); if err!=nil{return nil,err}; if code!=200{return nil,fmt.Errorf("qBittorrent files HTTP %d",code)}
@@ -194,6 +207,37 @@ func runQbitTransferPass() {
 	body,code,err:=qbitGet(qbit.URL,"/api/v2/torrents/info",sid); if err!=nil { qbitPipelineFailure("Błąd odczytu qBittorrent",err); return }; if code!=200 { qbitPipelineFailure("qBittorrent zwrócił błąd",fmt.Errorf("HTTP %d",code)); return }
 	var torrents []struct{ Hash string `json:"hash"`; Name string `json:"name"`; ContentPath string `json:"content_path"`; SavePath string `json:"save_path"`; State string `json:"state"`; Progress float64 `json:"progress"` }
 	if err=json.Unmarshal(body,&torrents); err!=nil { qbitPipelineFailure("Nieprawidłowa odpowiedź qBittorrent",err); return }
+	// Delete only torrents whose files have already been verified and indexed by Radarr.
+	// Recover cleanup after a restart: "cleanup-running" is retried, and a missing hash
+	// means qBittorrent has already removed the torrent and its data.
+	present:=make(map[string]bool,len(torrents))
+	for _,t:=range torrents { present[strings.ToLower(t.Hash)]=true }
+	qbitTransfer.mu.Lock()
+	cleanupPending:=make(map[string]qbitTransferRecord)
+	for id,record:=range qbitTransfer.seen {
+		if record.Status=="imported" || record.Status=="cleanup-error" || record.Status=="cleanup-running" {
+			cleanupPending[id]=record
+		}
+	}
+	qbitTransfer.mu.Unlock()
+	for id,record:=range cleanupPending {
+		hash:=strings.TrimSpace(record.DownloadID)
+		if hash=="" {
+			setQbitTransfer(id,"cleanup-error","",0,"Brak hash torrenta — nie można bezpiecznie usunąć źródła")
+			continue
+		}
+		if !present[strings.ToLower(hash)] {
+			setQbitTransfer(id,"cleaned","",0,"")
+			continue
+		}
+		setQbitTransfer(id,"cleanup-running","",0,"")
+		if deleteErr:=qbitDeleteTorrent(*qbit,hash); deleteErr!=nil {
+			setQbitTransfer(id,"cleanup-error","",0,deleteErr.Error())
+			updateQbitHealth(func(h *qbitPipelineHealth){h.Stage="Import zakończony, błąd usuwania torrenta";h.LastError=deleteErr.Error()})
+			continue
+		}
+		setQbitTransfer(id,"cleaned","",0,"")
+	}
 	completed,eligible:=0,0
 	for _,t:=range torrents {
 		if t.Progress >= 0.999999 { completed++ }
@@ -228,7 +272,7 @@ func runQbitTransferPass() {
 				existing="retry"
 			}
 		}
-		if existing=="starting" || existing=="running" || existing=="verified" || existing=="command-running" || existing=="refresh-running" || existing=="scan-wait" || existing=="destination-error" || existing=="movie-match-error" || existing=="movie-path-error" || existing=="imported" || existing=="scanned" || existing=="scan-completed-no-import" || existing=="import-error" || existing=="error" || existing=="verify-error" {continue}
+		if existing=="starting" || existing=="running" || existing=="verified" || existing=="command-running" || existing=="refresh-running" || existing=="scan-wait" || existing=="destination-error" || existing=="movie-match-error" || existing=="movie-path-error" || existing=="imported" || existing=="cleanup-running" || existing=="cleanup-error" || existing=="cleaned" || existing=="scanned" || existing=="scan-completed-no-import" || existing=="import-error" || existing=="error" || existing=="verify-error" {continue}
 		updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Odczyt plików ukończonego torrentu" })
 		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil { setQbitTransfer(id,"retry","",0,err.Error()); continue }; if len(files)==0||len(files)>100 { setQbitTransfer(id,"retry","",0,"Nieprawidłowa liczba plików torrentu"); continue }
 		relative:=make([]string,0,len(files)); var pathErr error
@@ -434,7 +478,7 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   if err:=json.NewDecoder(http.MaxBytesReader(w,r.Body,16<<10)).Decode(&input); err!=nil || strings.TrimSpace(input["id"])=="" { jsonErr(w,"nieprawidłowe ID transferu",http.StatusBadRequest); return }
   id:=input["id"]; qbitTransfer.mu.Lock(); record,ok:=qbitTransfer.seen[id]
   if !ok { qbitTransfer.mu.Unlock(); jsonErr(w,"nie znaleziono transferu",http.StatusNotFound); return }
-  switch record.Status { case "imported": qbitTransfer.mu.Unlock(); jsonErr(w,"plik został już zaimportowany przez Radarr",http.StatusConflict); return; case "starting","running","verified","command-running": qbitTransfer.mu.Unlock(); jsonErr(w,"transfer jest już w toku",http.StatusConflict); return }
+  switch record.Status { case "imported","cleanup-running","cleanup-error","cleaned": qbitTransfer.mu.Unlock(); jsonErr(w,"plik został już zaimportowany przez Radarr; czyszczenie torrenta jest obsługiwane automatycznie",http.StatusConflict); return; case "starting","running","verified","command-running": qbitTransfer.mu.Unlock(); jsonErr(w,"transfer jest już w toku",http.StatusConflict); return }
   if len(record.Files)==0 {
    record.Status="retry"; record.Error="Brak zapamiętanej listy plików — Nimbus ponownie wykryje torrent podczas następnego cyklu"; record.CommandID=0; record.ImportedPath=""; record.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
    jsonOK(w,map[string]any{"ok":true,"id":id,"status":"retry","message":record.Error}); return
