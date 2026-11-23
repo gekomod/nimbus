@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -52,6 +54,7 @@ type qbitTransferRecord struct {
 	TransferredBytes int64 `json:"transferred_bytes,omitempty"`
 	TotalBytes int64 `json:"total_bytes,omitempty"`
 	SpeedBytesPerSec int64 `json:"speed_bytes_per_sec,omitempty"`
+	UploadToken string `json:"upload_token,omitempty"`
 }
 type qbitTransferState struct {
 	mu sync.Mutex
@@ -225,7 +228,10 @@ func runQbitTransferPass() {
 		// NIMBUS_RSYNC_DEST wskazuje istniejący moduł rsync z katalogiem głównym biblioteki Radarr.
 		destination:=filepath.Base(filepath.Clean(moviePath))
 		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative,"destination":destination})
+		uploadToken:=make([]byte,32); if _,e:=rand.Read(uploadToken); e!=nil { setQbitTransfer(id,"retry","",0,e.Error()); continue }
+		tokenValue:=hex.EncodeToString(uploadToken)
+		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.UploadToken=tokenValue; qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative,"destination":destination,"upload_url":"http://192.168.31.170:9797/api/downloads/qbit-transfers/upload","upload_token":tokenValue})
 		if startErr!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); setQbitTransfer(id,"retry","",0,startErr.Error()); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Połączono"})
 		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {
@@ -397,4 +403,31 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   jsonOK(w,map[string]any{"ok":true,"id":id,"status":"running"})
  default: jsonErr(w,"method not allowed",http.StatusMethodNotAllowed)
  }
+}
+
+func handleQbitTransferUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut { jsonErr(w,"method not allowed",http.StatusMethodNotAllowed); return }
+	rest:=strings.TrimPrefix(r.URL.Path,"/api/downloads/qbit-transfers/upload/")
+	parts:=strings.Split(rest,"/")
+	if len(parts)!=2 { jsonErr(w,"invalid upload path",http.StatusBadRequest); return }
+	id,err:=url.PathUnescape(parts[0]); if err!=nil { jsonErr(w,"invalid transfer id",http.StatusBadRequest); return }
+	name,err:=url.PathUnescape(parts[1]); if err!=nil || name=="" || filepath.Base(name)!=name || name=="." || name==".." || strings.ContainsAny(name,"/\\\\") { jsonErr(w,"invalid filename",http.StatusBadRequest); return }
+	qbitTransfer.mu.Lock(); record,ok:=qbitTransfer.seen[id]; qbitTransfer.mu.Unlock()
+	provided:=r.Header.Get("X-Nimbus-Transfer-Token")
+	if !ok || record.UploadToken=="" || len(provided)!=len(record.UploadToken) || subtle.ConstantTimeCompare([]byte(provided),[]byte(record.UploadToken))!=1 { jsonErr(w,"invalid transfer token",http.StatusUnauthorized); return }
+	if record.MovieID<=0 || !filepath.IsAbs(record.MoviePath) { jsonErr(w,"invalid movie destination",http.StatusConflict); return }
+	if r.ContentLength<0 || r.ContentLength>100<<30 { jsonErr(w,"invalid upload size",http.StatusBadRequest); return }
+	if err=os.MkdirAll(record.MoviePath,0755); err!=nil { jsonErr(w,"cannot create movie directory: "+err.Error(),http.StatusInternalServerError); return }
+	dst:=filepath.Join(record.MoviePath,name)
+	tmp,err:=os.CreateTemp(record.MoviePath,".nimbus-upload-*.part"); if err!=nil { jsonErr(w,"cannot create temporary file",http.StatusInternalServerError); return }
+	tmpName:=tmp.Name(); defer os.Remove(tmpName)
+	h:=sha256.New(); written,copyErr:=io.Copy(io.MultiWriter(tmp,h),io.LimitReader(r.Body,100<<30))
+	if copyErr==nil { copyErr=tmp.Sync() }; closeErr:=tmp.Close(); if copyErr==nil {copyErr=closeErr}
+	if copyErr!=nil || written!=r.ContentLength { jsonErr(w,"upload failed or size mismatch",http.StatusBadRequest); return }
+	if existingHash,e:=hashLocalFile(dst); e==nil {
+		if !strings.EqualFold(existingHash,hex.EncodeToString(h.Sum(nil))) { jsonErr(w,"destination file already exists with different content",http.StatusConflict); return }
+		w.WriteHeader(http.StatusOK); return
+	} else if !os.IsNotExist(e) { jsonErr(w,"cannot inspect destination file",http.StatusInternalServerError); return }
+	if err=os.Rename(tmpName,dst); err!=nil { jsonErr(w,"cannot commit uploaded file",http.StatusInternalServerError); return }
+	w.WriteHeader(http.StatusCreated)
 }
