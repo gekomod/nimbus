@@ -216,7 +216,16 @@ func runQbitTransferPass() {
 		updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Przekazywanie plików do Node Agenta" })
 		setQbitTransfer(id,"starting","",0,"")
 		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative})
+		downloadID:=strings.TrimSpace(t.Hash)
+		movieID,movieTitle,moviePath,matchErr:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,downloadID)
+		if matchErr!=nil { setQbitTransfer(id,"movie-match-error","",0,matchErr.Error()); continue }
+		if !filepath.IsAbs(moviePath) || filepath.Base(filepath.Clean(moviePath))=="." {
+			setQbitTransfer(id,"movie-path-error","",0,"Radarr zwrócił nieprawidłową ścieżkę katalogu filmu"); continue
+		}
+		// NIMBUS_RSYNC_DEST wskazuje istniejący moduł rsync z katalogiem głównym biblioteki Radarr.
+		destination:=filepath.Base(filepath.Clean(moviePath))
+		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative,"destination":destination})
 		if startErr!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); setQbitTransfer(id,"retry","",0,startErr.Error()); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Połączono"})
 		if startCode!=http.StatusAccepted && startCode!=http.StatusConflict {
@@ -255,7 +264,7 @@ func runQbitTransferPass() {
 			for _,file:=range files { if filepath.Clean(file.Path)==filepath.Clean(record.ImportedPath) { found=true; break } }
 			if found {
 				qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.Status="imported"; current.Error=""; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-			} else { setQbitTransfer(id,"refresh-running",record.StagingPath,record.CommandID,"Radarr odświeżył film, ale nie widzi jeszcze pliku w bibliotece") }
+			} else { setQbitTransfer(id,"refresh-running","",record.CommandID,"Radarr odświeżył film, ale nie widzi jeszcze pliku w bibliotece") }
 		}
 	}
 	// Poll Node Agent and move verified files from temporary staging into the exact Radarr movie folder.
@@ -270,28 +279,18 @@ func runQbitTransferPass() {
 		if env.Job.Status=="interrupted" { setQbitTransfer(id,"interrupted","",0,env.Job.Error); continue }
 		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.ProgressPercent=env.Job.ProgressPercent; rec.TransferredBytes=env.Job.TransferredBytes; rec.TotalBytes=env.Job.TotalBytes; rec.SpeedBytesPerSec=env.Job.SpeedBytesPerSec; rec.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		if env.Job.Status!="done" || len(env.Job.SHA256)==0 { continue }
-		allVerified:=true
-		for rel,want:=range env.Job.SHA256 {
-			got,e:=hashLocalFile(filepath.Join(agent.StagingPath,id,filepath.FromSlash(rel)))
-			if e!=nil || !strings.EqualFold(got,want) { allVerified=false; break }
+		// Agent wysyła pliki bezpośrednio do folderu filmu w bibliotece Radarr.
+		// Brak lokalnego stagingu i wtórnego kopiowania na serwerze Nimbus.
+		if rec.MovieID<=0 || rec.MoviePath=="" {
+			setQbitTransfer(id,"movie-match-error","",0,"Brak zapamiętanego celu Radarr dla transferu")
+			continue
 		}
-		if !allVerified { setQbitTransfer(id,"verify-error",filepath.Join(agent.StagingPath,id),0,"SHA-256 staging mismatch"); continue }
-		downloadID:=strings.TrimSpace(rec.DownloadID); if downloadID=="" { downloadID=strings.TrimPrefix(id,"qbit-") }
-		movieID,movieTitle,moviePath,e:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,downloadID)
-		if e!=nil { setQbitTransfer(id,"movie-match-error",filepath.Join(agent.StagingPath,id),0,e.Error()); continue }
-		if !filepath.IsAbs(moviePath) { setQbitTransfer(id,"movie-path-error",filepath.Join(agent.StagingPath,id),0,"Radarr zwrócił nieprawidłową ścieżkę katalogu filmu"); continue }
-		rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath)
-		qbitTransfer.mu.Lock(); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-		moved:=0
-		for rel,want:=range env.Job.SHA256 {
-			src:=filepath.Join(agent.StagingPath,id,filepath.FromSlash(rel))
-			dst:=filepath.Join(rec.MoviePath,filepath.Base(filepath.FromSlash(rel)))
-			if e:=copyVerifiedFile(src,dst,want); e!=nil { setQbitTransfer(id,"destination-error",filepath.Join(agent.StagingPath,id),0,e.Error()); moved=0; break }
-			if moved==0 { rec.ImportedPath=dst }
-			moved++
+		if len(rec.Files)==0 {
+			setQbitTransfer(id,"destination-error","",0,"Brak listy plików transferu")
+			continue
 		}
-		if moved==0 { continue }
-		qbitTransfer.mu.Lock(); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		rec.ImportedPath=filepath.Join(rec.MoviePath,filepath.Base(filepath.FromSlash(rec.Files[0])))
+		qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.ImportedPath=rec.ImportedPath; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		updateQbitHealth(func(h *qbitPipelineHealth){h.Stage="Odświeżanie filmu "+movieTitle+" w Radarr"})
 		body,_:=json.Marshal(map[string]any{"name":"RefreshMovie","movieId":movieID})
 		req,e:=http.NewRequest(http.MethodPost,strings.TrimRight(radarr.URL,"/")+"/api/v3/command",bytes.NewReader(body))
@@ -302,7 +301,7 @@ func runQbitTransferPass() {
 		if resp.StatusCode==200 || resp.StatusCode==201 {
 			var result struct { ID int64 `json:"id"` }; _=json.NewDecoder(resp.Body).Decode(&result); resp.Body.Close()
 			if result.ID>0 {
-				qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.Status="refresh-running"; current.CommandID=result.ID; current.StagingPath=filepath.Join(agent.StagingPath,id); current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+				qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.Status="refresh-running"; current.CommandID=result.ID;  current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 			} else { setQbitTransfer(id,"refresh-error",filepath.Join(agent.StagingPath,id),0,"Radarr nie zwrócił ID RefreshMovie") }
 		} else { resp.Body.Close(); setQbitTransfer(id,"refresh-error",filepath.Join(agent.StagingPath,id),0,fmt.Sprintf("Radarr RefreshMovie HTTP %d",resp.StatusCode)) }
 	}
