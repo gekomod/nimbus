@@ -41,7 +41,7 @@ type nodeTransferEnvelope struct { Job nodeTransferJob `json:"job"` }
 type qbitTransferRecord struct {
 	Status string `json:"status"`
 	CommandID int64 `json:"command_id,omitempty"`
-	StagingPath string `json:"staging_path,omitempty"`
+	StagingPath string `json:"-"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Error string `json:"error,omitempty"`
 	ImportedPath string `json:"imported_path,omitempty"`
@@ -494,7 +494,6 @@ func handleQbitTransferUpload(w http.ResponseWriter, r *http.Request) {
 	if record.MovieID<=0 || !filepath.IsAbs(record.MoviePath) { jsonErr(w,"invalid movie destination",http.StatusConflict); return }
 	if r.ContentLength<0 || r.ContentLength>100<<30 { jsonErr(w,"invalid upload size",http.StatusBadRequest); return }
 	if err=os.MkdirAll(record.MoviePath,0755); err!=nil { jsonErr(w,"cannot create movie directory on Nimbus host: "+record.MoviePath+": "+err.Error(),http.StatusInternalServerError); return }
-	if err=os.Chmod(record.MoviePath,0755); err!=nil { jsonErr(w,"cannot set movie directory permissions on Nimbus host: "+record.MoviePath+": "+err.Error(),http.StatusInternalServerError); return }
 	dst:=filepath.Join(record.MoviePath,name)
 	tmp,err:=os.CreateTemp(record.MoviePath,".nimbus-upload-*.part"); if err!=nil { jsonErr(w,"cannot create temporary file",http.StatusInternalServerError); return }
 	tmpName:=tmp.Name(); defer os.Remove(tmpName)
