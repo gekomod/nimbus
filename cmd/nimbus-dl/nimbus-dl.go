@@ -191,7 +191,7 @@ func main() {
 	loadState()
 	go dlScheduler()
 	go rssPoller() // odpytuje RSS feedy co 15 minut
-	go qbitTransferPoller() // bezpieczny transfer ukończonych torrentów do stagingu
+	go qbitTransferPoller() // bezpośredni transfer ukończonych torrentów do katalogu filmu Radarr
 
 	// Zatrzymaj aktywne zadania przy wyłączeniu
 	c := make(chan os.Signal, 1)
@@ -214,8 +214,9 @@ func main() {
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           corsMiddleware(authMiddleware(mux)),
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Minute, // direct movie uploads may take longer than two minutes
+		// Direct movie uploads may be multi-GB; allow the complete request body and response.
+		ReadTimeout:       2 * time.Hour,
+		WriteTimeout:      2 * time.Hour,
 		IdleTimeout:       120 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -3624,23 +3625,19 @@ type RsyncAgentConfig struct {
 	URL string `json:"url"`
 	Token string `json:"token"`
 	Fingerprint string `json:"fingerprint"`
-	StagingPath string `json:"staging_path"` // host path on Nimbus server, used for SHA-256 verification
-	RadarrStagingPath string `json:"radarr_staging_path"` // same directory as visible inside the Radarr container
-	Enabled bool `json:"enabled"`
+ 	Enabled bool `json:"enabled"`
 }
 func rsyncConfigFile() string { return filepath.Join(filepath.Dir(arrPath), "rsync-agent.json") }
 func loadRsyncAgentConfig() RsyncAgentConfig {
 	var c RsyncAgentConfig
 	b, err := os.ReadFile(rsyncConfigFile()); if err == nil { _ = json.Unmarshal(b, &c) }
 	if c.URL == "" { c.URL = "https://192.168.31.213:8765" }
-	if c.StagingPath == "" { c.StagingPath = "/srv/nimbus-staging" }
-	if c.RadarrStagingPath == "" { c.RadarrStagingPath = c.StagingPath }
-	return c
+ 	return c
 }
 func handleRsyncConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { jsonErr(w,"method not allowed",http.StatusMethodNotAllowed); return }
 	c:=loadRsyncAgentConfig()
-	jsonOK(w,map[string]any{"url":c.URL,"fingerprint":c.Fingerprint,"staging_path":c.StagingPath,"radarr_staging_path":c.RadarrStagingPath,"enabled":c.Enabled,"has_token":c.Token!=""})
+	jsonOK(w,map[string]any{"url":c.URL,"fingerprint":c.Fingerprint,"enabled":c.Enabled,"has_token":c.Token!=""})
 }
 func handleRsyncConfigSave(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w,r) { return }
@@ -3653,13 +3650,7 @@ func handleRsyncConfigSave(w http.ResponseWriter, r *http.Request) {
 	if in.Token=="" { in.Token=old.Token }
 	in.URL=strings.TrimRight(in.URL,"/")
 	in.Fingerprint=strings.ToLower(strings.ReplaceAll(strings.TrimSpace(in.Fingerprint),":",""))
-	if in.StagingPath=="" { in.StagingPath=old.StagingPath }
-	if in.RadarrStagingPath=="" { in.RadarrStagingPath=old.RadarrStagingPath }
-	if in.RadarrStagingPath=="" { in.RadarrStagingPath=in.StagingPath }
-	if !filepath.IsAbs(in.StagingPath) || !filepath.IsAbs(in.RadarrStagingPath) { jsonErr(w,"Ścieżki staging muszą być bezwzględne",400); return }
-	in.StagingPath=filepath.Clean(in.StagingPath)
-	in.RadarrStagingPath=filepath.Clean(in.RadarrStagingPath)
-	if in.Fingerprint!="" && (len(in.Fingerprint)!=64 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.Fingerprint)) { jsonErr(w,"Odcisk certyfikatu musi mieć 64 znaki SHA-256",400); return }
+ 	if in.Fingerprint!="" && (len(in.Fingerprint)!=64 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.Fingerprint)) { jsonErr(w,"Odcisk certyfikatu musi mieć 64 znaki SHA-256",400); return }
 	b,_:=json.MarshalIndent(in,"","  ")
 	if err:=os.WriteFile(rsyncConfigFile(),b,0600); err!=nil { jsonErr(w,err.Error(),500); return }
 	jsonOK(w,map[string]any{"ok":true})
