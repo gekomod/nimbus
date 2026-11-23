@@ -30,6 +30,10 @@ type nodeTransferJob struct {
 	Files []string `json:"files"`
 	Error string `json:"error"`
 	SHA256 map[string]string `json:"sha256"`
+	ProgressPercent float64 `json:"progress_percent"`
+	TransferredBytes int64 `json:"transferred_bytes"`
+	TotalBytes int64 `json:"total_bytes"`
+	SpeedBytesPerSec int64 `json:"speed_bytes_per_sec"`
 }
 type nodeTransferEnvelope struct { Job nodeTransferJob `json:"job"` }
 type qbitTransferRecord struct {
@@ -40,6 +44,10 @@ type qbitTransferRecord struct {
 	Error string `json:"error,omitempty"`
 	ImportedPath string `json:"imported_path,omitempty"`
 	Files []string `json:"files,omitempty"`
+	ProgressPercent float64 `json:"progress_percent,omitempty"`
+	TransferredBytes int64 `json:"transferred_bytes,omitempty"`
+	TotalBytes int64 `json:"total_bytes,omitempty"`
+	SpeedBytesPerSec int64 `json:"speed_bytes_per_sec,omitempty"`
 }
 type qbitTransferState struct {
 	mu sync.Mutex
@@ -182,6 +190,7 @@ func runQbitTransferPass() {
 		b,status,e:=agentRequest(agent,http.MethodGet,"/api/v1/transfers/"+id,nil); if e!=nil||status!=200{continue}
 		var env nodeTransferEnvelope; if json.Unmarshal(b,&env)!=nil{continue}
 		if env.Job.Status=="error" {setQbitTransfer(id,"error","",0,env.Job.Error);continue}
+		qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.ProgressPercent=env.Job.ProgressPercent; current.TransferredBytes=env.Job.TransferredBytes; current.TotalBytes=env.Job.TotalBytes; current.SpeedBytesPerSec=env.Job.SpeedBytesPerSec; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		if env.Job.Status!="done" || len(env.Job.SHA256)==0 {continue}
 		qbitTransfer.mu.Lock(); prior:=qbitTransfer.seen[id].Status; qbitTransfer.mu.Unlock()
 		if prior=="command-running" || prior=="imported" || prior=="scanned" {continue}
