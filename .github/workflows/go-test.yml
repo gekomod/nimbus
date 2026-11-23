@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - "cmd/nimbus-dl/**"
+      - "internal/api/**"
       - "node-agent/**"
       - "go.mod"
       - "go.sum"
@@ -30,6 +31,8 @@ jobs:
         run: go test ./cmd/nimbus-dl -v
       - name: Build Download Center
         run: go build -trimpath -o nimbus-dl ./cmd/nimbus-dl
+      - name: Test API proxy
+        run: go test ./internal/api
       - name: Upload Download Center binary
         uses: actions/upload-artifact@v4
         with:
