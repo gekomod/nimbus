@@ -230,6 +230,7 @@ func runQbitTransferPass() {
 		b,status,e:=agentRequest(agent,http.MethodGet,"/api/v1/transfers/"+id,nil); if e!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); qbitPipelineFailure("Błąd odczytu postępu Node Agent",e); continue }; if status!=200 { qbitPipelineFailure("Node Agent zwrócił błąd",fmt.Errorf("HTTP %d",status)); continue }
 		var env nodeTransferEnvelope; if json.Unmarshal(b,&env)!=nil{continue}
 		if env.Job.Status=="error" {setQbitTransfer(id,"error","",0,env.Job.Error); qbitPipelineFailure("Node Agent zgłosił błąd transferu",fmt.Errorf("%s",env.Job.Error)); continue}
+		if env.Job.Status=="interrupted" {setQbitTransfer(id,"interrupted","",0,env.Job.Error); qbitPipelineFailure("Transfer przerwany po restarcie Node Agent",fmt.Errorf("%s",env.Job.Error)); continue}
 		qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.ProgressPercent=env.Job.ProgressPercent; current.TransferredBytes=env.Job.TransferredBytes; current.TotalBytes=env.Job.TotalBytes; current.SpeedBytesPerSec=env.Job.SpeedBytesPerSec; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		if env.Job.Status!="done" || len(env.Job.SHA256)==0 {continue}
 		qbitTransfer.mu.Lock(); prior:=qbitTransfer.seen[id].Status; qbitTransfer.mu.Unlock()
