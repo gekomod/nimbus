@@ -2038,9 +2038,10 @@ const Downloads = () => {
               <span>Ukończone: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.eligible_count??"—"}</strong></span>
               <span>Ostatni odczyt: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.last_poll_at?new Date(qbitPipeline.last_poll_at).toLocaleString():"jeszcze nie wykonano"}</strong></span>
             </div>
+            {!qbitPipeline?.last_poll_at && <div className="dlw-error" role="alert">Monitor transferów nie wykonał jeszcze żadnego cyklu. To oznacza, że uruchomiony backend nimbus-dl nie zawiera aktywnego pollera albo proces wymaga restartu po aktualizacji.</div>}
             {qbitPipeline?.last_error && <div className="dlw-error" role="alert">{qbitPipeline.last_error}</div>}
             {qbitRetryError && <div className="dlw-error" role="alert">{qbitRetryError}</div>}
-            {Object.keys(qbitTransfers).length===0 && <div style={{padding:"14px 12px",border:"1px dashed var(--line)",borderRadius:7,textAlign:"center",fontSize:11,color:"var(--fg-dim)"}}>Brak transferów do Radarr. Nimbus monitoruje qBittorrent i pokaże tutaj torrent po wykryciu ukończonego pobierania.</div>}
+            {Object.keys(qbitTransfers).length===0 && <div style={{padding:"14px 12px",border:"1px dashed var(--line)",borderRadius:7,textAlign:"center",fontSize:11,color:"var(--fg-dim)"}}>{qbitPipeline?.last_poll_at ? (qbitPipeline?.last_error ? "Ostatni cykl monitorowania zakończył się błędem. Szczegóły znajdują się powyżej." : "Monitor działa. Nie wykryto jeszcze transferu oczekującego na obsługę.") : "Brak potwierdzenia działania monitora — sprawdź status backendu nimbus-dl."}</div>}
             {Object.entries(qbitTransfers).sort((a,b)=>new Date(b[1].updated_at)-new Date(a[1].updated_at)).map(([id,t])=>{
               const labels={starting:"Przygotowanie",running:"Kopiowanie",verified:"SHA-256 poprawny","command-running":"Radarr skanuje",imported:"Zaimportowano",scanned:"Skan zakończony","scan-completed-no-import":"Brak potwierdzenia importu","import-error":"Błąd importu",error:"Błąd transferu","verify-error":"Błąd SHA-256",retry:"Oczekuje na ponowienie",interrupted:"Transfer przerwany"};
               const done=t.status==="imported",bad=["error","verify-error","import-error","scan-completed-no-import","retry","interrupted"].includes(t.status);
