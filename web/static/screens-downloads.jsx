@@ -1979,6 +1979,7 @@ const Downloads = () => {
   const [tasks, setTasks]               = useState([]);
   const [arrTasks, setArrTasks]         = useState([]);
   const [qbitTransfers,setQbitTransfers] = useState({});
+  const [qbitPipeline,setQbitPipeline] = useState(null);
   const [qbitRetryBusy,setQbitRetryBusy] = useState("");
   const [qbitRetryError,setQbitRetryError] = useState("");
   const [loading, setLoading]           = useState(true);
@@ -1993,12 +1994,12 @@ const Downloads = () => {
       const [dl, arr, pipeline] = await Promise.all([
         api("/api/downloads"),
         api("/api/downloads/arr/queue").catch(() => ({ tasks: [] })),
-        api("/api/downloads/qbit-transfers").catch(() => ({ transfers: {} })),
+        api("/api/downloads/qbit-transfers").catch(() => ({ transfers: {}, pipeline: null })),
       ]);
       if(!alive.current)return;
       if(!Array.isArray(dl.tasks))throw new Error("Brak listy zadań w odpowiedzi");
       setTasks(dl.tasks);setFreeBytes(dl.free_bytes??null);setSpaceDir(dl.default_dir||"");
-      setArrTasks(arr.tasks || []);setQbitTransfers(pipeline.transfers || {});setLoadError("");
+      setArrTasks(arr.tasks || []);setQbitTransfers(pipeline.transfers || {});setQbitPipeline(pipeline.pipeline || null);setLoadError("");
     } catch(e) {if(alive.current)setLoadError(e.message)}
     finally{inFlight.current=false;if(alive.current)setLoading(false)}
   }, []);
@@ -2024,11 +2025,22 @@ const Downloads = () => {
     <div className="col" style={{ gap: "var(--gutter)" }}>
       <style>{`@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.45} }`}</style>
 
-      {tab === "queue" && Object.keys(qbitTransfers).length > 0 && (
+      {tab === "queue" && (
         <section className="card" aria-label="Transfery qBittorrent do Radarr">
-          <div className="card-head"><div><div className="card-title">Transfery qBittorrent → Nimbus → Radarr</div><div className="card-sub">Staging · kontrola SHA-256 · potwierdzenie importu</div></div><button className="btn sm" onClick={loadTasks}>Odśwież</button></div>
+          <div className="card-head"><div><div className="card-title">Transfery qBittorrent → Nimbus → Radarr</div><div className="card-sub">Automatyczny nadzór · staging · SHA-256 · potwierdzenie importu</div></div><button className="btn sm" onClick={loadTasks}>Odśwież</button></div>
           <div className="card-body col" style={{gap:10}}>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:8}}>
+              {[["qBittorrent",qbitPipeline?.qbit_status],["Node Agent",qbitPipeline?.agent_status],["Radarr",qbitPipeline?.radarr_status]].map(([name,status])=><div key={name} style={{padding:"9px 11px",border:"1px solid var(--line)",borderRadius:7,background:"var(--bg-2)"}}><div style={{fontSize:10,color:"var(--fg-dim)"}}>{name}</div><div style={{fontSize:12,fontWeight:600,marginTop:3,color:status==="Połączono"?"var(--ok)":status==="Błąd połączenia"?"var(--err)":"var(--fg)"}}>{status||"Oczekiwanie na status"}</div></div>)}
+            </div>
+            <div style={{display:"flex",gap:16,flexWrap:"wrap",fontSize:10,color:"var(--fg-dim)"}}>
+              <span>Etap: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.stage||"Oczekiwanie na pierwszy cykl"}</strong></span>
+              <span>Torrenty: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.torrent_count??"—"}</strong></span>
+              <span>Ukończone: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.eligible_count??"—"}</strong></span>
+              <span>Ostatni odczyt: <strong style={{color:"var(--fg)"}}>{qbitPipeline?.last_poll_at?new Date(qbitPipeline.last_poll_at).toLocaleString():"jeszcze nie wykonano"}</strong></span>
+            </div>
+            {qbitPipeline?.last_error && <div className="dlw-error" role="alert">{qbitPipeline.last_error}</div>}
             {qbitRetryError && <div className="dlw-error" role="alert">{qbitRetryError}</div>}
+            {Object.keys(qbitTransfers).length===0 && <div style={{padding:"14px 12px",border:"1px dashed var(--line)",borderRadius:7,textAlign:"center",fontSize:11,color:"var(--fg-dim)"}}>Brak transferów do Radarr. Nimbus monitoruje qBittorrent i pokaże tutaj torrent po wykryciu ukończonego pobierania.</div>}
             {Object.entries(qbitTransfers).sort((a,b)=>new Date(b[1].updated_at)-new Date(a[1].updated_at)).map(([id,t])=>{
               const labels={starting:"Przygotowanie",running:"Kopiowanie",verified:"SHA-256 poprawny","command-running":"Radarr skanuje",imported:"Zaimportowano",scanned:"Skan zakończony","scan-completed-no-import":"Brak potwierdzenia importu","import-error":"Błąd importu",error:"Błąd transferu","verify-error":"Błąd SHA-256",retry:"Oczekuje na ponowienie"};
               const done=t.status==="imported",bad=["error","verify-error","import-error","scan-completed-no-import"].includes(t.status);
