@@ -223,7 +223,7 @@ func runQbitTransferPass() {
 				current.ExpectedFiles=nil
 				current.UpdatedAt=time.Now().UTC()
 				qbitTransfer.seen[id]=current
-				_ = saveQbitTransferStateLocked()
+				saveQbitTransferStateLocked()
 				qbitTransfer.mu.Unlock()
 				existing="retry"
 			}
