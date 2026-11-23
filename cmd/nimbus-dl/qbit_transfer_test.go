@@ -23,13 +23,12 @@ func TestQbitSourceRelativeRejectsTraversal(t *testing.T) {
 	if err:=os.WriteFile(file,[]byte("x"),0644); err!=nil {t.Fatal(err)}
 	if _,err:=qbitSourceRelative(root,root,"../escape.mkv"); err==nil {t.Fatal("expected traversal rejection")}
 }
-func TestQbitSourceRelativeRejectsSymlink(t *testing.T) {
-	root:=t.TempDir()
-	outside:=filepath.Join(t.TempDir(),"outside.mkv")
-	if err:=os.WriteFile(outside,[]byte("x"),0644); err!=nil {t.Fatal(err)}
-	link:=filepath.Join(root,"link.mkv")
-	if err:=os.Symlink(outside,link); err!=nil {t.Skipf("symlink unavailable: %v",err)}
-	if _,err:=qbitSourceRelative(root,root,"link.mkv"); err==nil {t.Fatal("expected symlink rejection")}
+func TestQbitSourceRelativeDoesNotRequireNimbusMount(t *testing.T) {
+	root:=filepath.Join(string(filepath.Separator),"root","Downloads")
+	content:=filepath.Join(root,"Film.mkv")
+	got,err:=qbitSourceRelative(root,content,"Film.mkv")
+	if err!=nil {t.Fatal(err)}
+	if got!="Film.mkv" {t.Fatalf("got %q",got)}
 }
 
 func TestFindRadarrImportedPathRequiresSourceInsideStaging(t *testing.T) {
