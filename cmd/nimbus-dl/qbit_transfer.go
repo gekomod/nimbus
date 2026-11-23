@@ -55,6 +55,7 @@ type qbitTransferRecord struct {
 	TotalBytes int64 `json:"total_bytes,omitempty"`
 	SpeedBytesPerSec int64 `json:"speed_bytes_per_sec,omitempty"`
 	UploadToken string `json:"upload_token,omitempty"`
+	ExpectedFiles map[string]string `json:"expected_files,omitempty"`
 }
 type qbitTransferState struct {
 	mu sync.Mutex
@@ -270,10 +271,27 @@ func runQbitTransferPass() {
 			for _,file:=range files { if filepath.Clean(file.Path)==filepath.Clean(record.ImportedPath) { found=true; break } }
 			if found {
 				qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.Status="imported"; current.Error=""; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-			} else { setQbitTransfer(id,"refresh-running","",record.CommandID,"Radarr odświeżył film, ale nie widzi jeszcze pliku w bibliotece") }
+			} else { setQbitTransfer(id,"scan-wait","",record.CommandID,"Plik jest na dysku, Radarr jeszcze go nie zaindeksował") }
 		}
 	}
-	// Poll Node Agent and move verified files from temporary staging into the exact Radarr movie folder.
+	// Radarr scan wait: check moviefile without issuing another RefreshMovie command.
+	qbitTransfer.mu.Lock()
+	scanPending:=make(map[string]qbitTransferRecord)
+	for id,record:=range qbitTransfer.seen { if record.Status=="scan-wait" { scanPending[id]=record } }
+	qbitTransfer.mu.Unlock()
+	for id,record:=range scanPending {
+		data,code,e:=arrHTTPGet(radarr.URL,fmt.Sprintf("/api/v3/moviefile?movieId=%d",record.MovieID),radarr.APIKey)
+		if e!=nil || code!=200 { continue }
+		var files []struct { Path string `json:"path"` }
+		if json.Unmarshal(data,&files)!=nil { continue }
+		for _,file:=range files {
+			if filepath.Clean(file.Path)==filepath.Clean(record.ImportedPath) {
+				setQbitTransfer(id,"imported","",record.CommandID,"")
+				break
+			}
+		}
+	}
+	// Poll Node Agent and verify each uploaded file at the exact host path shared with Radarr.
 	qbitTransfer.mu.Lock(); ids:=make([]string,0)
 	for id,state:=range qbitTransfer.seen { if state.Status=="running" { ids=append(ids,id) } }
 	qbitTransfer.mu.Unlock()
@@ -295,9 +313,26 @@ func runQbitTransferPass() {
 			setQbitTransfer(id,"destination-error","",0,"Brak listy plików transferu")
 			continue
 		}
-		rec.ImportedPath=filepath.Join(rec.MoviePath,filepath.Base(filepath.FromSlash(rec.Files[0])))
-		qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.ImportedPath=rec.ImportedPath; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-		updateQbitHealth(func(h *qbitPipelineHealth){h.Stage="Odświeżanie filmu "+rec.MovieTitle+" w Radarr"})
+		rec.ExpectedFiles=make(map[string]string,len(env.Job.SHA256))
+		for sourceName,wantHash:=range env.Job.SHA256 {
+			base:=filepath.Base(filepath.FromSlash(sourceName))
+			target:=filepath.Join(rec.MoviePath,base)
+			gotHash,hashErr:=hashLocalFile(target)
+			if hashErr!=nil {
+				setQbitTransfer(id,"destination-error","",0,fmt.Sprintf("Upload zakończony, ale plik nie istnieje na hoście w katalogu Radarr: %s (%v)",target,hashErr))
+				continue
+			}
+			if !strings.EqualFold(gotHash,wantHash) {
+				setQbitTransfer(id,"destination-error","",0,fmt.Sprintf("SHA-256 pliku docelowego nie zgadza się: %s",target))
+				continue
+			}
+			rec.ExpectedFiles[target]=wantHash
+		}
+		if len(rec.ExpectedFiles)!=len(env.Job.SHA256) { continue }
+		first:=""; for path:=range rec.ExpectedFiles { if first=="" { first=path } }
+		rec.ImportedPath=first
+		qbitTransfer.mu.Lock(); current:=qbitTransfer.seen[id]; current.ImportedPath=rec.ImportedPath; current.ExpectedFiles=rec.ExpectedFiles; current.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=current; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		updateQbitHealth(func(h *qbitPipelineHealth){h.Stage="Weryfikacja plików na dysku i odświeżanie Radarr: "+rec.MovieTitle})
 		body,_:=json.Marshal(map[string]any{"name":"RefreshMovie","movieId":rec.MovieID})
 		req,e:=http.NewRequest(http.MethodPost,strings.TrimRight(radarr.URL,"/")+"/api/v3/command",bytes.NewReader(body))
 		if e!=nil { setQbitTransfer(id,"refresh-error","",0,e.Error()); continue }
