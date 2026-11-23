@@ -137,7 +137,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 	}
 	transferMu.Lock()
 	if existing := transferJobs[req.ID]; existing != nil {
-		if existing.Status == "interrupted" || existing.Status == "error" {
+		if existing.Status != "running" || existing.UploadToken != req.UploadToken || existing.UploadURL != req.UploadURL || existing.Destination != req.Destination {
 			existing.Status = "running"
 			existing.Files = append([]string(nil), files...)
 			existing.Destination = req.Destination
