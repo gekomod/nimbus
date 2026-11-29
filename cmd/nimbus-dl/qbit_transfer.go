@@ -428,7 +428,7 @@ func findSonarrSeriesForDownload(baseURL,apiKey,downloadID string) (int64,string
  var series struct{ID int64;Title string;Path string}
  if err=json.Unmarshal(data,&series);err!=nil{return 0,"","",0,err};if series.ID<=0||!filepath.IsAbs(series.Path){return 0,"","",0,fmt.Errorf("Sonarr nie zwrócił prawidłowej ścieżki serialu")}
  filesData,filesCode,filesErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episodefile?seriesId=%d",seriesID),apiKey)
- if filesErr==nil&&filesCode==http.StatusOK{var existing []struct{Path string;SeasonNumber int};if json.Unmarshal(filesData,&existing)==nil{for _,f:=range existing{if f.SeasonNumber==season&&filepath.IsAbs(f.Path){return series.ID,series.Title,filepath.Dir(f.Path),season,nil}}}
+ if filesErr==nil&&filesCode==http.StatusOK{var existing []struct{Path string;SeasonNumber int};if json.Unmarshal(filesData,&existing)==nil{for _,f:=range existing{if f.SeasonNumber==season&&filepath.IsAbs(f.Path){return series.ID,series.Title,filepath.Dir(f.Path),season,nil}}}}
  return series.ID,series.Title,filepath.Join(series.Path,fmt.Sprintf("Season %02d",season)),season,nil
 }
 func arrTransferFilesIndexed(svc *ArrService,record qbitTransferRecord) bool {
