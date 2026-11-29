@@ -410,27 +410,77 @@ func findArrTargetForDownload(radarr,sonarr *ArrService,downloadID string) (stri
  return "",0,"","",0,fmt.Errorf("brak powiązania torrenta z filmem lub odcinkiem w historii Radarr/Sonarr; nie zapisuję pliku do przypadkowego katalogu")
 }
 func findSonarrSeriesForDownload(baseURL,apiKey,downloadID string) (int64,string,string,int,error) {
- data,code,err:=arrHTTPGet(baseURL,"/api/v3/history?page=1&pageSize=1000&sortKey=date&sortDirection=descending",apiKey)
- if err!=nil{return 0,"","",0,err};if code!=http.StatusOK{return 0,"","",0,fmt.Errorf("Sonarr history HTTP %d",code)}
- var history struct{Records []struct{DownloadID string;EpisodeID int64}}
- if err=json.Unmarshal(data,&history);err!=nil{return 0,"","",0,err}
- var seriesID int64;season:=-1
- for _,entry:=range history.Records {
-  if !strings.EqualFold(strings.TrimSpace(entry.DownloadID),strings.TrimSpace(downloadID))||entry.EpisodeID<=0{continue}
-  epData,epCode,epErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episode/%d",entry.EpisodeID),apiKey);if epErr!=nil||epCode!=http.StatusOK{continue}
-  var ep struct{SeriesID int64;SeasonNumber int}
-  if json.Unmarshal(epData,&ep)!=nil||ep.SeriesID<=0{continue}
-  if seriesID==0{seriesID=ep.SeriesID;season=ep.SeasonNumber;continue}
-  if seriesID!=ep.SeriesID||season!=ep.SeasonNumber{return 0,"","",0,fmt.Errorf("torrent obejmuje różne seriale lub sezony; nie przenoszę go do błędnego katalogu")}
- }
- if seriesID==0||season<0{return 0,"","",0,fmt.Errorf("brak powiązania torrenta z odcinkiem w historii Sonarr")}
- data,code,err=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/series/%d",seriesID),apiKey);if err!=nil{return 0,"","",0,err};if code!=http.StatusOK{return 0,"","",0,fmt.Errorf("Sonarr series HTTP %d",code)}
- var series struct{ID int64;Title string;Path string}
- if err=json.Unmarshal(data,&series);err!=nil{return 0,"","",0,err};if series.ID<=0||!filepath.IsAbs(series.Path){return 0,"","",0,fmt.Errorf("Sonarr nie zwrócił prawidłowej ścieżki serialu")}
- filesData,filesCode,filesErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episodefile?seriesId=%d",seriesID),apiKey)
- if filesErr==nil&&filesCode==http.StatusOK{var existing []struct{Path string;SeasonNumber int};if json.Unmarshal(filesData,&existing)==nil{for _,f:=range existing{if f.SeasonNumber==season&&filepath.IsAbs(f.Path){return series.ID,series.Title,filepath.Dir(f.Path),season,nil}}}}
- return series.ID,series.Title,filepath.Join(series.Path,fmt.Sprintf("Season %02d",season)),season,nil
+	// Sonarr's queue is the authoritative place for downloads that have not yet
+	// produced a history event. History-only lookup misses precisely this case.
+	var seriesID int64
+	season:=-1
+	queueData,queueCode,queueErr:=arrHTTPGet(baseURL,"/api/v3/queue?page=1&pageSize=1000&includeUnknownSeriesItems=true",apiKey)
+	if queueErr==nil && queueCode==http.StatusOK {
+		var queue struct {
+			Records []struct {
+				DownloadID string `json:"downloadId"`
+				SeriesID int64 `json:"seriesId"`
+				EpisodeID int64 `json:"episodeId"`
+				EpisodeIDs []int64 `json:"episodeIds"`
+			} `json:"records"`
+		}
+		if json.Unmarshal(queueData,&queue)==nil {
+			for _,item:=range queue.Records {
+				if !strings.EqualFold(strings.TrimSpace(item.DownloadID),strings.TrimSpace(downloadID)) || item.SeriesID<=0 {continue}
+				ids:=append([]int64{},item.EpisodeIDs...)
+				if item.EpisodeID>0 {ids=append(ids,item.EpisodeID)}
+				for _,episodeID:=range ids {
+					epData,epCode,epErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episode/%d",episodeID),apiKey)
+					if epErr!=nil || epCode!=http.StatusOK {continue}
+					var ep struct {SeriesID int64 `json:"seriesId"`; SeasonNumber int `json:"seasonNumber"`}
+					if json.Unmarshal(epData,&ep)!=nil || ep.SeriesID!=item.SeriesID {continue}
+					if seriesID==0 {seriesID=ep.SeriesID;season=ep.SeasonNumber;continue}
+					if seriesID!=ep.SeriesID || season!=ep.SeasonNumber {return 0,"","",0,fmt.Errorf("torrent Sonarr zawiera odcinki z różnych seriali lub sezonów")}
+				}
+				// Keep the queue's series association even if the API omitted episode IDs;
+				// season can be recovered from a matching history record below.
+				if seriesID==0 {seriesID=item.SeriesID}
+			}
+		}
+	}
+	// Fallback to history: completed/imported items may already have left the queue.
+	if seriesID==0 || season<0 {
+		data,code,err:=arrHTTPGet(baseURL,"/api/v3/history?page=1&pageSize=1000&sortKey=date&sortDirection=descending",apiKey)
+		if err==nil && code==http.StatusOK {
+			var history struct {Records []struct {DownloadID string `json:"downloadId"`; EpisodeID int64 `json:"episodeId"`} `json:"records"`}
+			if json.Unmarshal(data,&history)==nil {
+				for _,entry:=range history.Records {
+					if !strings.EqualFold(strings.TrimSpace(entry.DownloadID),strings.TrimSpace(downloadID)) || entry.EpisodeID<=0 {continue}
+					epData,epCode,epErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episode/%d",entry.EpisodeID),apiKey)
+					if epErr!=nil || epCode!=http.StatusOK {continue}
+					var ep struct {SeriesID int64 `json:"seriesId"`; SeasonNumber int `json:"seasonNumber"`}
+					if json.Unmarshal(epData,&ep)!=nil || ep.SeriesID<=0 {continue}
+					if seriesID==0 {seriesID=ep.SeriesID;season=ep.SeasonNumber;continue}
+					if seriesID!=ep.SeriesID || (season>=0 && season!=ep.SeasonNumber) {return 0,"","",0,fmt.Errorf("torrent Sonarr zawiera odcinki z różnych seriali lub sezonów")}
+					season=ep.SeasonNumber
+				}
+			}
+		}
+	}
+	if seriesID<=0 {return 0,"","",0,fmt.Errorf("Sonarr nie znalazł torrenta o hash %s w kolejce ani historii",downloadID)}
+	if season<0 {return 0,"","",0,fmt.Errorf("Sonarr przypisał torrent do serialu, ale nie zwrócił numeru sezonu dla pobrania %s",downloadID)}
+	data,code,err:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/series/%d",seriesID),apiKey)
+	if err!=nil {return 0,"","",0,err}
+	if code!=http.StatusOK {return 0,"","",0,fmt.Errorf("Sonarr series HTTP %d",code)}
+	var series struct {ID int64 `json:"id"`; Title string `json:"title"`; Path string `json:"path"`}
+	if err=json.Unmarshal(data,&series);err!=nil {return 0,"","",0,err}
+	if series.ID<=0 || !filepath.IsAbs(series.Path) {return 0,"","",0,fmt.Errorf("Sonarr nie zwrócił prawidłowej ścieżki serialu")}
+	// Preserve Sonarr's actual season-folder naming when any episode already exists.
+	filesData,filesCode,filesErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episodefile?seriesId=%d",seriesID),apiKey)
+	if filesErr==nil && filesCode==http.StatusOK {
+		var existing []struct {Path string `json:"path"`; SeasonNumber int `json:"seasonNumber"`}
+		if json.Unmarshal(filesData,&existing)==nil {
+			for _,f:=range existing {if f.SeasonNumber==season && filepath.IsAbs(f.Path) {return series.ID,series.Title,filepath.Dir(f.Path),season,nil}}
+		}
+	}
+	return series.ID,series.Title,filepath.Join(series.Path,fmt.Sprintf("Season %02d",season)),season,nil
 }
+
 func arrTransferFilesIndexed(svc *ArrService,record qbitTransferRecord) bool {
  if svc==nil||len(record.ExpectedFiles)==0{return false}
  endpoint:=fmt.Sprintf("/api/v3/moviefile?movieId=%d",record.MovieID);if record.ServiceID=="sonarr"{endpoint=fmt.Sprintf("/api/v3/episodefile?seriesId=%d",record.MovieID)}
