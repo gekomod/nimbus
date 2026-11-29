@@ -427,8 +427,9 @@ func findSonarrSeriesForDownload(baseURL,apiKey,downloadID string) (int64,string
 		}
 		if json.Unmarshal(queueData,&queue)==nil {
 			for _,item:=range queue.Records {
-				if !strings.EqualFold(strings.TrimSpace(item.DownloadID),strings.TrimSpace(downloadID)) || item.SeriesID<=0 {continue}
+				if !strings.EqualFold(strings.TrimSpace(item.DownloadID),strings.TrimSpace(downloadID)) {continue}
 				if item.SeriesID<=0 {item.SeriesID=item.Episode.SeriesID}
+				if item.SeriesID<=0 {continue}
 				if item.Episode.SeasonNumber>=0 && item.Episode.SeriesID==item.SeriesID && item.Episode.SeriesID>0 {
 					if seriesID==0 {seriesID=item.SeriesID;season=item.Episode.SeasonNumber} else if seriesID!=item.SeriesID || season!=item.Episode.SeasonNumber {return 0,"","",0,fmt.Errorf("torrent Sonarr zawiera odcinki z różnych seriali lub sezonów")}
 				}
