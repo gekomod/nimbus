@@ -708,6 +708,7 @@ func (s *Server) routes() {
 	a("/api/packages/autoremove", s.handlePkgAutoremove)
 	a("/api/packages/update", s.handlePkgUpdate)
 	a("/api/packages/stats", s.handlePkgStats)
+	a("/api/packages/repositories", s.handleAptRepositories)
 
 	// service status helper
 	a("/services/status/", s.handleServiceStatusHelper)
