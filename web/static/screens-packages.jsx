@@ -270,6 +270,14 @@ const StreamModal = ({ title, endpoint, body, onClose, onDone }) => {
   );
 };
 
+const AptRepositories = () => {
+ const [rows,setRows]=React.useState([]),[name,setName]=React.useState(''),[body,setBody]=React.useState(''),[err,setErr]=React.useState('');
+ const load=()=>apiGet('/api/packages/repositories').then(d=>setRows(d.repositories||[])); React.useEffect(()=>{load();},[]);
+ const post=async data=>{const d=await apiPost('/api/packages/repositories',data);if(d.error)setErr(d.error);else{setErr('');load();}};
+ return <div className="col" style={{gap:'var(--gutter)'}}><div className="card"><div className="card-head"><div><div className="card-title">Repozytoria APT</div><div className="card-sub">Debian .list i Deb822 .sources</div></div><button className="btn" onClick={load}>Odśwież</button></div><div className="card-body col" style={{gap:8}}><input value={name} onChange={e=>setName(e.target.value)} placeholder="nazwa.list lub nazwa.sources"/><textarea rows={5} value={body} onChange={e=>setBody(e.target.value)} placeholder="deb https://... bookworm main"/><button className="btn primary" onClick={()=>post({file:name,content:body})}>Dodaj repozytorium</button>{err&&<div style={{color:'var(--err)'}}>{err}</div>}</div></div>
+ <div className="card"><div className="card-head"><div className="card-title">Skonfigurowane źródła</div></div><table className="table"><thead><tr><th>Plik</th><th>Format</th><th>Status</th><th>Akcje</th></tr></thead><tbody>{rows.map(x=><tr key={x.file}><td className="mono">{x.file}</td><td>{x.format}</td><td>{x.enabled?'Włączone':'Wyłączone'}</td><td><div className="row gap-sm">{x.file!=='sources.list'&&<><button className="btn sm" onClick={()=>post({file:x.file,enabled:!x.enabled})}>{x.enabled?'Wyłącz':'Włącz'}</button><button className="btn sm" onClick={()=>{if(window.confirm('Usunąć '+x.file+'?'))post({file:x.file,delete:true});}}>Usuń</button></>}</div></td></tr>)}</tbody></table></div></div>;
+};
+
 // ── Main component ────────────────────────────────────────────────────────────
 
 const PackageManager = () => {
@@ -410,6 +418,7 @@ const PackageManager = () => {
           <button className={tab==='installed'?'active':''} onClick={()=>setTab('installed')}>Zainstalowane</button>
           <button className={tab==='search'?'active':''} onClick={()=>setTab('search')}>Wyszukaj / Zainstaluj</button>
           <button className={tab==='auto'?'active':''} onClick={()=>setTab('auto')}>Automatyczne</button>
+          <button className={tab==='repositories'?'active':''} onClick={()=>setTab('repositories')}>Repozytoria APT</button>
         </div>
         <div className="row gap-sm">
           <button className="btn" onClick={()=>setStreamModal({ title:'apt-get update', endpoint:'/api/packages/update', body:{} })}>
@@ -420,6 +429,8 @@ const PackageManager = () => {
           </button>
         </div>
       </div>
+
+      {tab === 'repositories' && <AptRepositories/>}
 
       {/* ── ZAINSTALOWANE ── */}
       {tab === 'installed' && (
