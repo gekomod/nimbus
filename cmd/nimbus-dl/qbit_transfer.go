@@ -46,9 +46,11 @@ type qbitTransferRecord struct {
 	Error string `json:"error,omitempty"`
 	ImportedPath string `json:"imported_path,omitempty"`
 	DownloadID string `json:"download_id,omitempty"`
+	ServiceID string `json:"service_id,omitempty"`
 	MovieID int64 `json:"movie_id,omitempty"`
 	MovieTitle string `json:"movie_title,omitempty"`
 	MoviePath string `json:"movie_path,omitempty"`
+	SeasonNumber int `json:"season_number,omitempty"`
 	Files []string `json:"files,omitempty"`
 	ProgressPercent float64 `json:"progress_percent,omitempty"`
 	TransferredBytes int64 `json:"transferred_bytes,omitempty"`
@@ -70,12 +72,13 @@ type qbitPipelineHealth struct {
 	QbitStatus string `json:"qbit_status"`
 	AgentStatus string `json:"agent_status"`
 	RadarrStatus string `json:"radarr_status"`
+	SonarrStatus string `json:"sonarr_status"`
 	TorrentCount int `json:"torrent_count"`
 	CompletedCount int `json:"completed_count"`
 	EligibleCount int `json:"eligible_count"`
 }
 var qbitHealth = struct { sync.RWMutex; value qbitPipelineHealth }{
-	value: qbitPipelineHealth{Stage:"Oczekiwanie na pierwszy cykl", QbitStatus:"Nieznany", AgentStatus:"Nieznany", RadarrStatus:"Nieznany"},
+	value: qbitPipelineHealth{Stage:"Oczekiwanie na pierwszy cykl", QbitStatus:"Nieznany", AgentStatus:"Nieznany", RadarrStatus:"Nieznany", SonarrStatus:"Nieznany"},
 }
 func updateQbitHealth(fn func(*qbitPipelineHealth)) {
 	qbitHealth.Lock(); defer qbitHealth.Unlock(); fn(&qbitHealth.value)
@@ -197,11 +200,11 @@ func runQbitTransferPass() {
 		qbitPipelineFailure("Node Agent nie jest skonfigurowany", fmt.Errorf("włącz Node Agent i uzupełnij token oraz fingerprint certyfikatu")); return
 	}
 	updateQbitHealth(func(h *qbitPipelineHealth) { h.AgentStatus="Skonfigurowany"; h.Stage="Łączenie z usługami" })
-	cfg:=loadArrConfig(); var qbit,radarr *ArrService
-	for i:=range cfg.Services { s:=&cfg.Services[i]; if !s.Enabled {continue}; if s.ID=="qbit"{qbit=s}; if s.ID=="radarr"{radarr=s} }
+	cfg:=loadArrConfig(); var qbit,radarr,sonarr *ArrService
+	for i:=range cfg.Services { s:=&cfg.Services[i]; if !s.Enabled {continue}; if s.ID=="qbit"{qbit=s}; if s.ID=="radarr" && s.APIKey!="" {radarr=s}; if s.ID=="sonarr" && s.APIKey!="" {sonarr=s} }
 	if qbit==nil { qbitPipelineFailure("Brak integracji qBittorrent", fmt.Errorf("włącz integrację qBittorrent w ustawieniach")); return }
-	if radarr==nil || radarr.APIKey=="" { qbitPipelineFailure("Brak integracji Radarr", fmt.Errorf("włącz integrację Radarr i uzupełnij API key")); return }
-	updateQbitHealth(func(h *qbitPipelineHealth) { h.RadarrStatus="Skonfigurowany"; h.Stage="Łączenie z qBittorrent" })
+	if radarr==nil && sonarr==nil { qbitPipelineFailure("Brak integracji Radarr/Sonarr", fmt.Errorf("włącz Radarr lub Sonarr i uzupełnij API key")); return }
+	updateQbitHealth(func(h *qbitPipelineHealth) { h.RadarrStatus="Nie skonfigurowany"; if radarr!=nil {h.RadarrStatus="Skonfigurowany"}; h.SonarrStatus="Nie skonfigurowany"; if sonarr!=nil {h.SonarrStatus="Skonfigurowany"}; h.Stage="Łączenie z qBittorrent" })
 	sid,err:=qbitGetSID(*qbit); if err!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.QbitStatus="Błąd połączenia"}); qbitPipelineFailure("Nie można zalogować się do qBittorrent",err); return }
 	updateQbitHealth(func(h *qbitPipelineHealth) { h.QbitStatus="Połączono"; h.Stage="Pobieranie listy torrentów" })
 	body,code,err:=qbitGet(qbit.URL,"/api/v2/torrents/info",sid); if err!=nil { qbitPipelineFailure("Błąd odczytu qBittorrent",err); return }; if code!=200 { qbitPipelineFailure("qBittorrent zwrócił błąd",fmt.Errorf("HTTP %d",code)); return }
@@ -288,14 +291,11 @@ func runQbitTransferPass() {
 		setQbitTransfer(id,"starting","",0,"")
 		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		downloadID:=strings.TrimSpace(t.Hash)
-		movieID,movieTitle,moviePath,matchErr:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,downloadID)
+		serviceID,mediaID,mediaTitle,mediaPath,seasonNumber,matchErr:=findArrTargetForDownload(radarr,sonarr,downloadID)
 		if matchErr!=nil { setQbitTransfer(id,"movie-match-error","",0,matchErr.Error()); continue }
-		if !filepath.IsAbs(moviePath) || filepath.Base(filepath.Clean(moviePath))=="." {
-			setQbitTransfer(id,"movie-path-error","",0,"Radarr zwrócił nieprawidłową ścieżkę katalogu filmu"); continue
-		}
-		// NIMBUS_RSYNC_DEST wskazuje istniejący moduł rsync z katalogiem głównym biblioteki Radarr.
-		destination:=filepath.Base(filepath.Clean(moviePath))
-		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; rec.MovieID=movieID; rec.MovieTitle=movieTitle; rec.MoviePath=filepath.Clean(moviePath); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		if !filepath.IsAbs(mediaPath) || filepath.Base(filepath.Clean(mediaPath))=="." { setQbitTransfer(id,"movie-path-error","",0,serviceID+" zwrócił nieprawidłową ścieżkę docelową"); continue }
+		destination:=filepath.Base(filepath.Clean(mediaPath))
+		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.DownloadID=t.Hash; rec.ServiceID=serviceID; rec.MovieID=mediaID; rec.MovieTitle=mediaTitle; rec.MoviePath=filepath.Clean(mediaPath); rec.SeasonNumber=seasonNumber; qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		uploadToken:=make([]byte,32); if _,e:=rand.Read(uploadToken); e!=nil { setQbitTransfer(id,"retry","",0,e.Error()); continue }
 		tokenValue:=hex.EncodeToString(uploadToken)
 		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.UploadToken=tokenValue; qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
@@ -414,6 +414,42 @@ func runQbitTransferPass() {
 		} else { resp.Body.Close(); setQbitTransfer(id,"refresh-error","",0,fmt.Sprintf("Radarr RefreshMovie HTTP %d",resp.StatusCode)) }
 	}
 
+}
+
+func findArrTargetForDownload(radarr,sonarr *ArrService,downloadID string) (string,int64,string,string,int,error) {
+ if radarr!=nil {id,title,path,err:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,downloadID);if err==nil{return "radarr",id,title,path,0,nil}}
+ if sonarr!=nil {id,title,path,season,err:=findSonarrSeriesForDownload(sonarr.URL,sonarr.APIKey,downloadID);if err==nil{return "sonarr",id,title,path,season,nil}}
+ return "","","","",0,fmt.Errorf("brak powiązania torrenta z filmem lub odcinkiem w historii Radarr/Sonarr; nie zapisuję pliku do przypadkowego katalogu")
+}
+func findSonarrSeriesForDownload(baseURL,apiKey,downloadID string) (int64,string,string,int,error) {
+ data,code,err:=arrHTTPGet(baseURL,"/api/v3/history?page=1&pageSize=1000&sortKey=date&sortDirection=descending",apiKey)
+ if err!=nil{return 0,"","",0,err};if code!=http.StatusOK{return 0,"","",0,fmt.Errorf("Sonarr history HTTP %d",code)}
+ var history struct{Records []struct{DownloadID string;EpisodeID int64}}
+ if err=json.Unmarshal(data,&history);err!=nil{return 0,"","",0,err}
+ var seriesID int64;season:=-1
+ for _,entry:=range history.Records {
+  if !strings.EqualFold(strings.TrimSpace(entry.DownloadID),strings.TrimSpace(downloadID))||entry.EpisodeID<=0{continue}
+  epData,epCode,epErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episode/%d",entry.EpisodeID),apiKey);if epErr!=nil||epCode!=http.StatusOK{continue}
+  var ep struct{SeriesID int64;SeasonNumber int}
+  if json.Unmarshal(epData,&ep)!=nil||ep.SeriesID<=0{continue}
+  if seriesID==0{seriesID=ep.SeriesID;season=ep.SeasonNumber;continue}
+  if seriesID!=ep.SeriesID||season!=ep.SeasonNumber{return 0,"","",0,fmt.Errorf("torrent obejmuje różne seriale lub sezony; nie przenoszę go do błędnego katalogu")}
+ }
+ if seriesID==0||season<0{return 0,"","",0,fmt.Errorf("brak powiązania torrenta z odcinkiem w historii Sonarr")}
+ data,code,err=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/series/%d",seriesID),apiKey);if err!=nil{return 0,"","",0,err};if code!=http.StatusOK{return 0,"","",0,fmt.Errorf("Sonarr series HTTP %d",code)}
+ var series struct{ID int64;Title string;Path string}
+ if err=json.Unmarshal(data,&series);err!=nil{return 0,"","",0,err};if series.ID<=0||!filepath.IsAbs(series.Path){return 0,"","",0,fmt.Errorf("Sonarr nie zwrócił prawidłowej ścieżki serialu")}
+ filesData,filesCode,filesErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episodefile?seriesId=%d",seriesID),apiKey)
+ if filesErr==nil&&filesCode==http.StatusOK{var existing []struct{Path string;SeasonNumber int};if json.Unmarshal(filesData,&existing)==nil{for _,f:=range existing{if f.SeasonNumber==season&&filepath.IsAbs(f.Path){return series.ID,series.Title,filepath.Dir(f.Path),season,nil}}}
+ return series.ID,series.Title,filepath.Join(series.Path,fmt.Sprintf("Season %02d",season)),season,nil
+}
+func arrTransferFilesIndexed(svc *ArrService,record qbitTransferRecord) bool {
+ if svc==nil||len(record.ExpectedFiles)==0{return false}
+ endpoint:=fmt.Sprintf("/api/v3/moviefile?movieId=%d",record.MovieID);if record.ServiceID=="sonarr"{endpoint=fmt.Sprintf("/api/v3/episodefile?seriesId=%d",record.MovieID)}
+ data,code,err:=arrHTTPGet(svc.URL,endpoint,svc.APIKey);if err!=nil||code!=http.StatusOK{return false}
+ var files []struct{Path string};if json.Unmarshal(data,&files)!=nil{return false}
+ indexed:=map[string]bool{};for _,f:=range files{indexed[filepath.Clean(f.Path)]=true}
+ for path:=range record.ExpectedFiles{if !indexed[filepath.Clean(path)]{return false}};return true
 }
 
 func findRadarrMovieForDownload(baseURL,apiKey,downloadID string) (int64,string,string,error) {
