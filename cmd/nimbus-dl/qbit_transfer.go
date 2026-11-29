@@ -422,13 +422,19 @@ func findSonarrSeriesForDownload(baseURL,apiKey,downloadID string) (int64,string
 				SeriesID int64 `json:"seriesId"`
 				EpisodeID int64 `json:"episodeId"`
 				EpisodeIDs []int64 `json:"episodeIds"`
+				Episode struct {ID int64 `json:"id"`; SeriesID int64 `json:"seriesId"`; SeasonNumber int `json:"seasonNumber"`} `json:"episode"`
 			} `json:"records"`
 		}
 		if json.Unmarshal(queueData,&queue)==nil {
 			for _,item:=range queue.Records {
 				if !strings.EqualFold(strings.TrimSpace(item.DownloadID),strings.TrimSpace(downloadID)) || item.SeriesID<=0 {continue}
+				if item.SeriesID<=0 {item.SeriesID=item.Episode.SeriesID}
+				if item.Episode.SeasonNumber>=0 && item.Episode.SeriesID==item.SeriesID && item.Episode.SeriesID>0 {
+					if seriesID==0 {seriesID=item.SeriesID;season=item.Episode.SeasonNumber} else if seriesID!=item.SeriesID || season!=item.Episode.SeasonNumber {return 0,"","",0,fmt.Errorf("torrent Sonarr zawiera odcinki z różnych seriali lub sezonów")}
+				}
 				ids:=append([]int64{},item.EpisodeIDs...)
 				if item.EpisodeID>0 {ids=append(ids,item.EpisodeID)}
+				if item.Episode.ID>0 {ids=append(ids,item.Episode.ID)}
 				for _,episodeID:=range ids {
 					epData,epCode,epErr:=arrHTTPGet(baseURL,fmt.Sprintf("/api/v3/episode/%d",episodeID),apiKey)
 					if epErr!=nil || epCode!=http.StatusOK {continue}
