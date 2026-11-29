@@ -62,7 +62,7 @@ func (s *Server) handleAptRepositories(w http.ResponseWriter, r *http.Request) {
 			Delete bool `json:"delete"`
 		}
 		if err:=json.NewDecoder(http.MaxBytesReader(w,r.Body,1<<20)).Decode(&req); err!=nil { jsonErr(w,"nieprawidłowe dane",400); return }
-		if req.File == "sources.list" { jsonErr(w,"Głównego sources.list nie można usuwać ani przełączać; edytuj wpisy w pliku",400); return }
+		if req.File == "sources.list" && (req.Delete || req.Enabled != nil) { jsonErr(w,"Głównego sources.list nie można wyłączać ani usuwać",400); return }
 		if strings.TrimSpace(req.File)=="" || filepath.Base(req.File)!=req.File || strings.ContainsAny(req.File,"/\\\\") || strings.HasPrefix(req.File,".") { jsonErr(w,"nieprawidłowa nazwa pliku",400); return }
 		base := strings.TrimSuffix(req.File,".disabled")
 		if !strings.HasSuffix(base,".list") && !strings.HasSuffix(base,".sources") { jsonErr(w,"plik musi mieć rozszerzenie .list lub .sources",400); return }
@@ -87,7 +87,7 @@ func (s *Server) handleAptRepositories(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w,"plik Deb822 musi zawierać pola Types, URIs i Suites",400); return
 		}
 		if err:=os.MkdirAll(aptSourcesDir,0755); err!=nil {jsonErr(w,err.Error(),500);return}
-		p:=filepath.Join(aptSourcesDir,req.File)
+		p:=filepath.Join(aptSourcesDir,req.File); if req.File == "sources.list" { p="/etc/apt/sources.list" }
 		if _,err:=os.Stat(p); err==nil {
 			backup:=p+".nimbus-backup-"+time.Now().Format("20060102-150405")
 			if err=os.Rename(p,backup); err!=nil {jsonErr(w,"nie udało się wykonać kopii: "+err.Error(),500);return}
