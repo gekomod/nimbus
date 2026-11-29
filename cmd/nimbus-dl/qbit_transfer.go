@@ -353,7 +353,7 @@ func runQbitTransferPass() {
 		var env nodeTransferEnvelope; if json.Unmarshal(data,&env)!=nil { continue }
 		if env.Job.Status=="error" { setQbitTransfer(id,"error","",0,env.Job.Error); continue }
 		if env.Job.Status=="interrupted" { setQbitTransfer(id,"interrupted","",0,env.Job.Error); continue }
-		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; rec.ProgressPercent=env.Job.ProgressPercent; rec.TransferredBytes=env.Job.TransferredBytes; rec.TotalBytes=env.Job.TotalBytes; rec.SpeedBytesPerSec=env.Job.SpeedBytesPerSec; rec.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+		qbitTransfer.mu.Lock(); rec:=qbitTransfer.seen[id]; if rec.ServiceID=="" {rec.ServiceID="radarr"}; rec.ProgressPercent=env.Job.ProgressPercent; rec.TransferredBytes=env.Job.TransferredBytes; rec.TotalBytes=env.Job.TotalBytes; rec.SpeedBytesPerSec=env.Job.SpeedBytesPerSec; rec.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
 		if env.Job.Status!="done" || len(env.Job.SHA256)==0 { continue }
 		// Agent wysyła pliki bezpośrednio do folderu filmu w bibliotece Radarr.
 		// Brak lokalnego stagingu i wtórnego kopiowania na serwerze Nimbus.
@@ -514,13 +514,13 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
    jsonErr(w,"Node Agent nie jest skonfigurowany",http.StatusServiceUnavailable); return
   }
   if record.MovieID<=0 || record.MoviePath=="" {
-   cfg:=loadArrConfig(); var radarr *ArrService
-   for i:=range cfg.Services { if cfg.Services[i].ID=="radarr" && cfg.Services[i].Enabled { radarr=&cfg.Services[i]; break } }
-   if radarr==nil { setQbitTransfer(id,"retry","",0,"Brak konfiguracji Radarr"); jsonErr(w,"Brak konfiguracji Radarr",http.StatusServiceUnavailable); return }
-   movieID,movieTitle,moviePath,e:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,record.DownloadID)
-   if e!=nil { setQbitTransfer(id,"retry","",0,e.Error()); jsonErr(w,e.Error(),http.StatusConflict); return }
-   record.MovieID=movieID; record.MovieTitle=movieTitle; record.MoviePath=moviePath
+   cfg:=loadArrConfig(); var radarr,sonarr *ArrService
+   for i:=range cfg.Services {s:=&cfg.Services[i];if !s.Enabled{continue};if s.ID=="radarr"&&s.APIKey!=""{radarr=s};if s.ID=="sonarr"&&s.APIKey!=""{sonarr=s}}
+   serviceID,mediaID,mediaTitle,mediaPath,seasonNumber,e:=findArrTargetForDownload(radarr,sonarr,record.DownloadID)
+   if e!=nil {setQbitTransfer(id,"retry","",0,e.Error());jsonErr(w,e.Error(),http.StatusConflict);return}
+   record.ServiceID=serviceID;record.MovieID=mediaID;record.MovieTitle=mediaTitle;record.MoviePath=mediaPath;record.SeasonNumber=seasonNumber
   }
+  if record.ServiceID=="" {record.ServiceID="radarr"}
   tokenBytes:=make([]byte,32); if _,e:=rand.Read(tokenBytes); e!=nil { jsonErr(w,e.Error(),http.StatusInternalServerError); return }
   record.UploadToken=hex.EncodeToString(tokenBytes)
   qbitTransfer.mu.Lock(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
