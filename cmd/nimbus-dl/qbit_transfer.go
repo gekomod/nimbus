@@ -190,7 +190,9 @@ func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
 }
 func hashLocalFile(path string) (string,error) { f,err:=os.Open(path); if err!=nil{return "",err}; defer f.Close(); h:=sha256.New(); if _,err=io.Copy(h,f); err!=nil{return "",err}; return hex.EncodeToString(h.Sum(nil)),nil }
 func qbitTransferPoller() {
-	ticker:=time.NewTicker(30*time.Second); defer ticker.Stop()
+	// The UI refreshes transfer state every 2 seconds; poll the Node Agent
+	// frequently enough that the upload progress bar reflects live traffic.
+	ticker:=time.NewTicker(3*time.Second); defer ticker.Stop()
 	loadQbitTransferState(); runQbitTransferPass()
 	for range ticker.C { runQbitTransferPass() }
 }
