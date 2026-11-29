@@ -407,7 +407,7 @@ func runQbitTransferPass() {
 func findArrTargetForDownload(radarr,sonarr *ArrService,downloadID string) (string,int64,string,string,int,error) {
  if radarr!=nil {id,title,path,err:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,downloadID);if err==nil{return "radarr",id,title,path,0,nil}}
  if sonarr!=nil {id,title,path,season,err:=findSonarrSeriesForDownload(sonarr.URL,sonarr.APIKey,downloadID);if err==nil{return "sonarr",id,title,path,season,nil}}
- return "","","","",0,fmt.Errorf("brak powiązania torrenta z filmem lub odcinkiem w historii Radarr/Sonarr; nie zapisuję pliku do przypadkowego katalogu")
+ return "",0,"","",0,fmt.Errorf("brak powiązania torrenta z filmem lub odcinkiem w historii Radarr/Sonarr; nie zapisuję pliku do przypadkowego katalogu")
 }
 func findSonarrSeriesForDownload(baseURL,apiKey,downloadID string) (int64,string,string,int,error) {
  data,code,err:=arrHTTPGet(baseURL,"/api/v3/history?page=1&pageSize=1000&sortKey=date&sortDirection=descending",apiKey)
