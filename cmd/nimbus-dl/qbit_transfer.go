@@ -277,7 +277,7 @@ func runQbitTransferPass() {
 				existing="retry"
 			}
 		}
-		if existing=="starting" || existing=="running" || existing=="verified" || existing=="command-running" || existing=="refresh-running" || existing=="scan-wait" || existing=="destination-error" || existing=="movie-match-error" || existing=="movie-path-error" || existing=="imported" || existing=="cleanup-running" || existing=="cleanup-error" || existing=="cleaned" || existing=="scanned" || existing=="scan-completed-no-import" || existing=="import-error" || existing=="error" || existing=="verify-error" {continue}
+		if existing=="starting" || existing=="running" || existing=="verified" || existing=="command-running" || existing=="refresh-running" || existing=="scan-wait" || existing=="destination-error" || existing=="movie-path-error" || existing=="imported" || existing=="cleanup-running" || existing=="cleanup-error" || existing=="cleaned" || existing=="scanned" || existing=="scan-completed-no-import" || existing=="import-error" || existing=="error" || existing=="verify-error" {continue}
 		updateQbitHealth(func(h *qbitPipelineHealth) { h.Stage="Odczyt plików ukończonego torrentu" })
 		files,err:=qbitTorrentFiles(*qbit,sid,t.Hash); if err!=nil { setQbitTransfer(id,"retry","",0,err.Error()); continue }; if len(files)==0||len(files)>100 { setQbitTransfer(id,"retry","",0,"Nieprawidłowa liczba plików torrentu"); continue }
 		relative:=make([]string,0,len(files)); var pathErr error
@@ -409,7 +409,7 @@ func runQbitTransferPass() {
 func findArrTargetForDownload(radarr,sonarr *ArrService,downloadID string) (string,int64,string,string,int,error) {
  if radarr!=nil {id,title,path,err:=findRadarrMovieForDownload(radarr.URL,radarr.APIKey,downloadID);if err==nil{return "radarr",id,title,path,0,nil}}
  if sonarr!=nil {id,title,path,season,err:=findSonarrSeriesForDownload(sonarr.URL,sonarr.APIKey,downloadID);if err==nil{return "sonarr",id,title,path,season,nil}}
- return "",0,"","",0,fmt.Errorf("brak powiązania torrenta z filmem lub odcinkiem w historii Radarr/Sonarr; nie zapisuję pliku do przypadkowego katalogu")
+ return "",0,"","",0,fmt.Errorf("plik jest gotowy w qBittorrent, ale Radarr/Sonarr nie udostępnił jeszcze powiązania z filmem lub odcinkiem; Nimbus ponowi sprawdzenie przy następnym cyklu")
 }
 func findSonarrSeriesForDownload(baseURL,apiKey,downloadID string) (int64,string,string,int,error) {
 	// Sonarr's queue is the authoritative place for downloads that have not yet
@@ -563,7 +563,7 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   if !ok { qbitTransfer.mu.Unlock(); jsonErr(w,"nie znaleziono transferu",http.StatusNotFound); return }
   if input["action"]=="delete" {
    switch record.Status {
-   case "cleaned","cleanup-error":
+   case "cleaned","cleanup-error","scanned","scan-completed-no-import","import-error","movie-match-error","movie-path-error","destination-error","refresh-error","error","verify-error","retry","interrupted":
     delete(qbitTransfer.seen,id); saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
     jsonOK(w,map[string]any{"ok":true,"id":id,"deleted":true}); return
    case "starting","running","verified","command-running","cleanup-running":
