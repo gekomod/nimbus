@@ -2019,6 +2019,7 @@ const Downloads = () => {
   const action=async(kind,id)=>{if(busy)return;if(id&&!tasks.some(t=>t.id===id)){setActionError('To zadanie jest zarządzane przez klienta zewnętrznego.');return;}setBusy(id||kind);setActionError('');try{await apiPost('/api/downloads/'+kind,id?{id}:{});await loadTasks()}catch(e){setActionError(e.message)}finally{setBusy('')}};
   const handleCancel=id=>action('cancel',id),handleDelete=id=>action('delete',id),handleRetry=id=>action('retry',id),handleClearDone=()=>action('clear-done');
   const retryQbitTransfer=async id=>{if(qbitRetryBusy)return;setQbitRetryBusy(id);setQbitRetryError("");try{await apiPost("/api/downloads/qbit-transfers",{id});await loadTasks()}catch(e){setQbitRetryError(e.message||"Nie udało się ponowić transferu")}finally{setQbitRetryBusy("")}};
+  const deleteQbitTransfer=async id=>{if(qbitRetryBusy)return; if(!window.confirm("Usunąć zakończony wpis z historii transferów? Pliki w bibliotece i na dysku pozostaną bez zmian."))return;setQbitRetryBusy(id);setQbitRetryError("");try{await apiPost("/api/downloads/qbit-transfers",{id,action:"delete"});await loadTasks()}catch(e){setQbitRetryError(e.message||"Nie udało się usunąć wpisu")}finally{setQbitRetryBusy("")}};
 
   return (
     <div className="col" style={{ gap: "var(--gutter)" }}>
@@ -2050,7 +2051,7 @@ const Downloads = () => {
                   <div style={{fontSize:10,color:"var(--fg-dim)",marginTop:5,overflowWrap:"anywhere"}}>{t.files?.length?t.files.length+" plików · ":""}{t.imported_path?(t.service_id==="sonarr"?"Sonarr: ":"Radarr: ")+t.imported_path:t.movie_path?(t.service_id==="sonarr"?"Sonarr: ":"Radarr: ")+t.movie_path:"Bezpośredni transfer do biblioteki"}</div>
                   {t.total_bytes>0&&<div style={{marginTop:8}}><div style={{height:5,background:"var(--bg-3)",borderRadius:4,overflow:"hidden"}}><div style={{height:"100%",width:Math.min(100,t.progress_percent||0)+"%",background:"var(--accent)",transition:"width .5s"}}/></div><div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:"var(--fg-dim)",marginTop:4}}><span>{(t.progress_percent||0).toFixed(1)}% · {((t.transferred_bytes||0)/1073741824).toFixed(2)} / {(t.total_bytes/1073741824).toFixed(2)} GB</span><span>{t.speed_bytes_per_sec>0?(t.speed_bytes_per_sec/1048576).toFixed(1)+" MB/s":"—"}</span></div></div>}
                   {t.error&&<div style={{fontSize:11,color:"var(--err)",marginTop:5}}>{t.error}</div>}<div style={{fontSize:9,color:"var(--fg-dim)",marginTop:4}}>Aktualizacja: {t.updated_at?new Date(t.updated_at).toLocaleString():"—"}</div></div>
-                {bad&&<button className="btn sm" disabled={!!qbitRetryBusy} onClick={()=>retryQbitTransfer(id)}>{qbitRetryBusy===id?"Wysyłanie…":"Ponów"}</button>}
+                <div style={{display:"flex",gap:6,alignItems:"center"}}>{bad&&<button className="btn sm" disabled={!!qbitRetryBusy} onClick={()=>retryQbitTransfer(id)}>{qbitRetryBusy===id?"Wysyłanie…":"Ponów"}</button>}{["cleaned","cleanup-error"].includes(t.status)&&<button className="btn sm danger" disabled={!!qbitRetryBusy} onClick={()=>deleteQbitTransfer(id)}>{qbitRetryBusy===id?"Usuwanie…":"Usuń z historii"}</button>}</div>
               </div>;
             })}
           </div>
