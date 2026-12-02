@@ -561,6 +561,17 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   if err:=json.NewDecoder(http.MaxBytesReader(w,r.Body,16<<10)).Decode(&input); err!=nil || strings.TrimSpace(input["id"])=="" { jsonErr(w,"nieprawidłowe ID transferu",http.StatusBadRequest); return }
   id:=input["id"]; qbitTransfer.mu.Lock(); record,ok:=qbitTransfer.seen[id]
   if !ok { qbitTransfer.mu.Unlock(); jsonErr(w,"nie znaleziono transferu",http.StatusNotFound); return }
+  if input["action"]=="delete" {
+   switch record.Status {
+   case "cleaned","cleanup-error":
+    delete(qbitTransfer.seen,id); saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
+    jsonOK(w,map[string]any{"ok":true,"id":id,"deleted":true}); return
+   case "starting","running","verified","command-running","cleanup-running":
+    qbitTransfer.mu.Unlock(); jsonErr(w,"nie można usunąć transferu w trakcie operacji",http.StatusConflict); return
+   default:
+    qbitTransfer.mu.Unlock(); jsonErr(w,"z historii można usuwać wyłącznie transfery zakończone",http.StatusConflict); return
+   }
+  }
   switch record.Status { case "imported","cleanup-running","cleanup-error","cleaned": qbitTransfer.mu.Unlock(); jsonErr(w,"plik został już zaimportowany przez Radarr; czyszczenie torrenta jest obsługiwane automatycznie",http.StatusConflict); return; case "starting","running","verified","command-running": qbitTransfer.mu.Unlock(); jsonErr(w,"transfer jest już w toku",http.StatusConflict); return }
   if len(record.Files)==0 {
    record.Status="retry"; record.Error="Brak zapamiętanej listy plików — Nimbus ponownie wykryje torrent podczas następnego cyklu"; record.CommandID=0; record.ImportedPath=""; record.UpdatedAt=time.Now().UTC(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
