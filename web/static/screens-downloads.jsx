@@ -1981,6 +1981,8 @@ const Downloads = () => {
   const [qbitPipeline,setQbitPipeline] = useState(null);
   const [qbitRetryBusy,setQbitRetryBusy] = useState("");
   const [qbitRetryError,setQbitRetryError] = useState("");
+  const [qbitDeleteDialog,setQbitDeleteDialog] = useState(null);
+  const qbitDeleteDialogRef = useRef(null);
   const [loading, setLoading]           = useState(true);
   const [defaultDir, setDefaultDir]     = useState("/var/lib/nimbus/downloads");
   const [showArrQueue, setShowArrQueue] = useState(true);
@@ -2019,11 +2021,20 @@ const Downloads = () => {
   const action=async(kind,id)=>{if(busy)return;if(id&&!tasks.some(t=>t.id===id)){setActionError('To zadanie jest zarządzane przez klienta zewnętrznego.');return;}setBusy(id||kind);setActionError('');try{await apiPost('/api/downloads/'+kind,id?{id}:{});await loadTasks()}catch(e){setActionError(e.message)}finally{setBusy('')}};
   const handleCancel=id=>action('cancel',id),handleDelete=id=>action('delete',id),handleRetry=id=>action('retry',id),handleClearDone=()=>action('clear-done');
   const retryQbitTransfer=async id=>{if(qbitRetryBusy)return;setQbitRetryBusy(id);setQbitRetryError("");try{await apiPost("/api/downloads/qbit-transfers",{id});await loadTasks()}catch(e){setQbitRetryError(e.message||"Nie udało się ponowić transferu")}finally{setQbitRetryBusy("")}};
-  const deleteQbitTransfer=async id=>{if(qbitRetryBusy)return; if(!window.confirm("Usunąć zakończony wpis z historii transferów? Pliki w bibliotece i na dysku pozostaną bez zmian."))return;setQbitRetryBusy(id);setQbitRetryError("");try{await apiPost("/api/downloads/qbit-transfers",{id,action:"delete"});await loadTasks()}catch(e){setQbitRetryError(e.message||"Nie udało się usunąć wpisu")}finally{setQbitRetryBusy("")}};
+  useEffect(()=>{const dialog=qbitDeleteDialogRef.current;if(!dialog)return;if(qbitDeleteDialog&&!dialog.open)dialog.showModal();else if(!qbitDeleteDialog&&dialog.open)dialog.close()},[qbitDeleteDialog]);
+  const deleteQbitTransfer=async id=>{if(qbitRetryBusy)return;setQbitDeleteDialog(id)};
+  const confirmDeleteQbitTransfer=async()=>{const id=qbitDeleteDialog;if(!id||qbitRetryBusy)return;setQbitDeleteDialog(null);setQbitRetryBusy(id);setQbitRetryError("");try{await apiPost("/api/downloads/qbit-transfers",{id,action:"delete"});await loadTasks()}catch(e){setQbitRetryError(e.message||"Nie udało się usunąć wpisu")}finally{setQbitRetryBusy("")}};
 
   return (
     <div className="col" style={{ gap: "var(--gutter)" }}>
-      <style>{`@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.45} }`}</style>
+      <style>{`@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.45} }
+          .qbit-delete-dialog{width:min(460px,calc(100vw - 32px));border:1px solid var(--line);border-radius:16px;padding:0;background:var(--card,var(--bg-1));color:var(--fg);box-shadow:0 24px 80px #0008}
+          .qbit-delete-dialog::backdrop{background:#080d18a8;backdrop-filter:blur(4px)}
+          .qbit-delete-dialog .qdd-head{padding:22px 24px 14px;display:flex;gap:14px;align-items:center}
+          .qbit-delete-dialog .qdd-icon{width:42px;height:42px;display:grid;place-items:center;border-radius:12px;background:color-mix(in srgb,var(--err) 12%,transparent);color:var(--err);font-size:20px}
+          .qbit-delete-dialog .qdd-body{padding:0 24px 20px;color:var(--fg-dim);font-size:13px;line-height:1.6}
+          .qbit-delete-dialog .qdd-actions{display:flex;justify-content:flex-end;gap:8px;padding:14px 24px 20px;border-top:1px solid var(--line)}
+        `}</style>
 
       {tab === "queue" && (
         <section className="card" aria-label="Transfery qBittorrent do Radarr i Sonarr">
@@ -2051,10 +2062,15 @@ const Downloads = () => {
                   <div style={{fontSize:10,color:"var(--fg-dim)",marginTop:5,overflowWrap:"anywhere"}}>{t.files?.length?t.files.length+" plików · ":""}{t.imported_path?(t.service_id==="sonarr"?"Sonarr: ":"Radarr: ")+t.imported_path:t.movie_path?(t.service_id==="sonarr"?"Sonarr: ":"Radarr: ")+t.movie_path:"Bezpośredni transfer do biblioteki"}</div>
                   {t.total_bytes>0&&<div style={{marginTop:8}}><div style={{height:5,background:"var(--bg-3)",borderRadius:4,overflow:"hidden"}}><div style={{height:"100%",width:Math.min(100,t.progress_percent||0)+"%",background:"var(--accent)",transition:"width .5s"}}/></div><div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:"var(--fg-dim)",marginTop:4}}><span>{(t.progress_percent||0).toFixed(1)}% · {((t.transferred_bytes||0)/1073741824).toFixed(2)} / {(t.total_bytes/1073741824).toFixed(2)} GB</span><span>{t.speed_bytes_per_sec>0?(t.speed_bytes_per_sec/1048576).toFixed(1)+" MB/s":"—"}</span></div></div>}
                   {t.error&&<div style={{fontSize:11,color:"var(--err)",marginTop:5}}>{t.error}</div>}<div style={{fontSize:9,color:"var(--fg-dim)",marginTop:4}}>Aktualizacja: {t.updated_at?new Date(t.updated_at).toLocaleString():"—"}</div></div>
-                <div style={{display:"flex",gap:6,alignItems:"center"}}>{bad&&<button className="btn sm" disabled={!!qbitRetryBusy} onClick={()=>retryQbitTransfer(id)}>{qbitRetryBusy===id?"Wysyłanie…":"Ponów"}</button>}{["cleaned","cleanup-error"].includes(t.status)&&<button className="btn sm danger" disabled={!!qbitRetryBusy} onClick={()=>deleteQbitTransfer(id)}>{qbitRetryBusy===id?"Usuwanie…":"Usuń z historii"}</button>}</div>
+                <div style={{display:"flex",gap:6,alignItems:"center"}}>{bad&&<button className="btn sm" disabled={!!qbitRetryBusy} onClick={()=>retryQbitTransfer(id)}>{qbitRetryBusy===id?"Wysyłanie…":"Ponów"}</button>}{!["starting","running","verified","command-running","refresh-running","imported","cleanup-running"].includes(t.status)&&<button className="btn sm danger" disabled={!!qbitRetryBusy} onClick={()=>deleteQbitTransfer(id)}>{qbitRetryBusy===id?"Usuwanie…":"Usuń z historii"}</button>}</div>
               </div>;
             })}
           </div>
+          <dialog ref={qbitDeleteDialogRef} className="qbit-delete-dialog" aria-labelledby="qdd-title" onCancel={()=>setQbitDeleteDialog(null)}>
+            <div className="qdd-head"><div className="qdd-icon">⌫</div><div><div style={{fontSize:10,letterSpacing:".12em",fontWeight:700,color:"var(--fg-dim)"}}>CENTRUM POBIERANIA</div><h3 id="qdd-title" style={{margin:"4px 0 0",fontSize:18}}>Usunąć wpis z historii?</h3></div></div>
+            <div className="qdd-body">Zostanie usunięty wyłącznie wpis transferu z historii Nimbus. Pliki źródłowe, pliki w bibliotece oraz zawartość katalogów na dysku pozostaną bez zmian. Tej operacji nie można cofnąć.</div>
+            <div className="qdd-actions"><button className="btn" onClick={()=>setQbitDeleteDialog(null)}>Anuluj</button><button className="btn danger" disabled={!!qbitRetryBusy} onClick={confirmDeleteQbitTransfer}>Usuń wpis</button></div>
+          </dialog>
         </section>
       )}
       <DownloadTabs value={tab} onChange={setTab} counts={{
