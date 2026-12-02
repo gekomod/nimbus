@@ -563,7 +563,7 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   if !ok { qbitTransfer.mu.Unlock(); jsonErr(w,"nie znaleziono transferu",http.StatusNotFound); return }
   if input["action"]=="delete" {
    switch record.Status {
-   case "cleaned","cleanup-error","scanned","scan-completed-no-import","import-error","movie-match-error","movie-path-error","destination-error","refresh-error","error","verify-error","retry","interrupted":
+   case "cleaned","cleanup-error","scanned","scan-completed-no-import","import-error","movie-match-error","movie-path-error","destination-error","refresh-error","scan-wait","error","verify-error","retry","interrupted":
     delete(qbitTransfer.seen,id); saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
     jsonOK(w,map[string]any{"ok":true,"id":id,"deleted":true}); return
    case "starting","running","verified","command-running","cleanup-running":
