@@ -271,6 +271,7 @@ func (s *Server) handleProxyRoutes(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, "domain i target są wymagane", http.StatusBadRequest); return
 		}
 		route.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(route.Domain), "."))
+		if route.SSL && route.TLSMode == "custom" { if route.CertFile == "" || route.KeyFile == "" { jsonErr(w, "certyfikat i klucz prywatny są wymagane", http.StatusBadRequest); return }; if _, err := loadCustomProxyCertificate(route); err != nil { jsonErr(w, "Nieprawidłowy certyfikat: "+err.Error(), http.StatusBadRequest); return } }
 		if !domainPattern.MatchString(route.Domain) {
 			jsonErr(w, "Podaj poprawną publiczną domenę DNS", http.StatusBadRequest); return
 		}
@@ -300,6 +301,7 @@ func (s *Server) handleProxyRouteItem(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&updated); err != nil { proxyRoutesMu.Unlock(); jsonErr(w, "invalid request body", http.StatusBadRequest); return }
 		updated.ID = id
 		updated.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(updated.Domain), "."))
+		if updated.SSL && updated.TLSMode == "custom" { if updated.CertFile == "" || updated.KeyFile == "" { proxyRoutesMu.Unlock(); jsonErr(w, "certyfikat i klucz prywatny są wymagane", http.StatusBadRequest); return }; if _, err := loadCustomProxyCertificate(updated); err != nil { proxyRoutesMu.Unlock(); jsonErr(w, "Nieprawidłowy certyfikat: "+err.Error(), http.StatusBadRequest); return } }
 		if !domainPattern.MatchString(updated.Domain) || strings.TrimSpace(updated.Target) == "" { proxyRoutesMu.Unlock(); jsonErr(w, "Podaj poprawną domenę i adres docelowy", http.StatusBadRequest); return }
 		proxyRoutes[idx] = updated
 		proxyRoutesMu.Unlock()
