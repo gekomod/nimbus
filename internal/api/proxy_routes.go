@@ -99,7 +99,7 @@ func startExistingACMECertificates() {
 	initACME()
 	proxyRoutesMu.RLock()
 	domains := make([]string, 0)
-	for _, route := range proxyRoutes { if route.Active && route.SSL { domains = append(domains, route.Domain) } }
+	for _, route := range proxyRoutes { if route.Active && route.SSL && route.TLSMode != "custom" { domains = append(domains, route.Domain) } }
 	proxyRoutesMu.RUnlock()
 	for _, domain := range domains { requestACMECertificate(domain) }
 }
@@ -321,15 +321,16 @@ func (s *Server) handleProxyRouteItem(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProxyStatus(w http.ResponseWriter, r *http.Request) {
 	proxyCacheMu.RLock(); active := len(proxyCache); proxyCacheMu.RUnlock()
-	proxyRoutesMu.RLock(); total := len(proxyRoutes); domains := make([]string, 0)
-	for _, route := range proxyRoutes { if route.Active && route.SSL { domains = append(domains, route.Domain) } }
+	proxyRoutesMu.RLock(); total := len(proxyRoutes); domains := make([]string, 0); customDomains := make([]string, 0)
+	for _, route := range proxyRoutes { if route.Active && route.SSL { if route.TLSMode == "custom" { customDomains = append(customDomains, route.Domain) } else { domains = append(domains, route.Domain) } } }
 	proxyRoutesMu.RUnlock()
 	acmeStatesMu.RLock()
-	states := make([]map[string]any, 0, len(domains))
+	states := make([]map[string]any, 0, len(domains)+len(customDomains))
 	for _, domain := range domains {
 		if state, ok := acmeStates[strings.ToLower(domain)]; ok { states = append(states, state) } else { states = append(states, map[string]any{"domain":domain,"status":"waiting","message":"Certyfikat zostanie pobrany przy pierwszym uruchomieniu/odświeżeniu usługi"}) }
 	}
 	acmeStatesMu.RUnlock()
+	for _, domain := range customDomains { states = append(states, map[string]any{"domain":domain,"status":"issued","message":"Używany własny certyfikat z serwera"}) }
 	jsonOK(w, map[string]any{
 		"running": true,
 		"engine": "Nimbus built-in (Go reverse proxy + Let's Encrypt ACME)",
