@@ -176,12 +176,32 @@ func rebuildProxyCache() {
 			}
 		}
 		rp.ModifyResponse = func(resp *http.Response) error {
-			loc := resp.Header.Get("Location")
-			if loc != "" && strings.Contains(loc, targetURL.Host) {
-				scheme := "http"
-				if resp.Request != nil && resp.Request.Header.Get("X-Forwarded-Proto") == "https" { scheme = "https" }
-				resp.Header.Set("Location", strings.Replace(loc, targetURL.Scheme+"://"+targetURL.Host, scheme+"://"+origDomain, 1))
+			loc := strings.TrimSpace(resp.Header.Get("Location"))
+			if loc == "" {
+				return nil
 			}
+
+			// Backend applications often return an absolute redirect to their
+			// private address (for example https://192.168.x.x/login).
+			// Rewrite the authority, regardless of the backend's redirect scheme.
+			redirectURL, err := url.Parse(loc)
+			if err != nil || !redirectURL.IsAbs() || redirectURL.Host == "" {
+				return nil
+			}
+
+			targetHost := strings.Trim(targetURL.Hostname(), "[]")
+			redirectHost := strings.Trim(redirectURL.Hostname(), "[]")
+			if !strings.EqualFold(redirectHost, targetHost) {
+				return nil
+			}
+
+			scheme := "http"
+			if resp.Request != nil && strings.EqualFold(resp.Request.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			redirectURL.Scheme = scheme
+			redirectURL.Host = origDomain
+			resp.Header.Set("Location", redirectURL.String())
 			return nil
 		}
 		newCache[strings.ToLower(r.Domain)] = rp
