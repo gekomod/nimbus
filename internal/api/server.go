@@ -59,7 +59,6 @@ func NewServer(cfg Config) *Server {
 }
 
 func (s *Server) ListenAndServe() error {
-	startExistingACMECertificates()
 	// HTTP musi być dostępne na porcie 80 dla walidacji Let's Encrypt HTTP-01.
 	// Jeżeli panel działa na niestandardowym porcie, uruchamiamy osobny listener
 	// na :80 wyłącznie z handlerem challenge + tras proxy.
@@ -108,6 +107,7 @@ func (s *Server) ListenAndServe() error {
 	}
 
 	log.Printf("Nimbus HTTP nasłuchuje na :%d", s.cfg.Port)
+	time.AfterFunc(2*time.Second, startExistingACMECertificates)
 	return httpSrv.ListenAndServe()
 }
 
