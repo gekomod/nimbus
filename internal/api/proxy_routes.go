@@ -1,21 +1,29 @@
 package api
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
+
+	"golang.org/x/crypto/acme/autocert"
 )
 
 // ProxyRoute opisuje jedną trasę reverse proxy.
 type ProxyRoute struct {
 	ID      string `json:"id"`
-	Domain  string `json:"domain"`  // np. radarr.nasserver.pl
-	Target  string `json:"target"`  // np. 192.168.1.23:7878
+	Domain  string `json:"domain"`
+	Target  string `json:"target"`
 	SSL     bool   `json:"ssl"`
 	HTTPS   bool   `json:"https"`
 	WSProxy bool   `json:"ws_proxy"`
@@ -23,18 +31,85 @@ type ProxyRoute struct {
 	Comment string `json:"comment"`
 }
 
-const proxyRoutesFile = "/etc/nas-panel/proxy-routes.json"
+const (
+	proxyRoutesFile = "/etc/nas-panel/proxy-routes.json"
+	acmeCacheDir    = "/var/lib/nimbus/acme"
+)
 
 var (
 	proxyRoutes   []ProxyRoute
 	proxyRoutesMu sync.RWMutex
-	// cache proxies: domain → *httputil.ReverseProxy
-	proxyCache   = map[string]*httputil.ReverseProxy{}
-	proxyCacheMu sync.RWMutex
+	proxyCache    = map[string]*httputil.ReverseProxy{}
+	proxyCacheMu  sync.RWMutex
+
+	acmeManager *autocert.Manager
+	acmeStatesMu sync.RWMutex
+	acmeStates = map[string]map[string]any{}
+	acmeStartOnce sync.Once
 )
+
+var domainPattern = regexp.MustCompile(`^(?i)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func init() {
 	loadProxyRoutes()
+}
+
+func initACME() {
+	acmeStartOnce.Do(func() {
+		_ = os.MkdirAll(acmeCacheDir, 0700)
+		acmeManager = &autocert.Manager{
+			Prompt:     autocert.AcceptTOS,
+			Cache:      autocert.DirCache(acmeCacheDir),
+			HostPolicy: acmeHostPolicy,
+			Email:      strings.TrimSpace(os.Getenv("NIMBUS_ACME_EMAIL")),
+		}
+	})
+}
+
+func acmeHostPolicy(_ context.Context, host string) error {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if !domainPattern.MatchString(host) {
+		return fmt.Errorf("nieprawidłowa domena ACME: %s", host)
+	}
+	proxyRoutesMu.RLock()
+	defer proxyRoutesMu.RUnlock()
+	for _, route := range proxyRoutes {
+		if strings.EqualFold(route.Domain, host) && route.Active && route.SSL {
+			return nil
+		}
+	}
+	return fmt.Errorf("domena %s nie ma aktywnej trasy SSL w Nimbusie", host)
+}
+
+func setACMEState(domain, status, message string, expiry time.Time) {
+	acmeStatesMu.Lock()
+	defer acmeStatesMu.Unlock()
+	state := map[string]any{"domain": domain, "status": status}
+	if message != "" { state["message"] = message }
+	if !expiry.IsZero() { state["expires_at"] = expiry.UTC().Format(time.RFC3339) }
+	acmeStates[strings.ToLower(domain)] = state
+}
+
+func requestACMECertificate(domain string) {
+	initACME()
+	domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	setACMEState(domain, "pending", "Oczekiwanie na walidację HTTP-01 Let's Encrypt", time.Time{})
+	go func() {
+		cert, err := acmeManager.GetCertificate(&tls.ClientHelloInfo{ServerName: domain})
+		if err != nil {
+			setACMEState(domain, "error", err.Error(), time.Time{})
+			return
+		}
+		expiry := time.Time{}
+		if len(cert.Certificate) > 0 {
+			if parsed, parseErr := tls.X509KeyPair(cert.Certificate[0], cert.PrivateKey); parseErr == nil && parsed.Leaf != nil {
+				expiry = parsed.Leaf.NotAfter
+			} else if parsedCert, parseErr := x509ParseCertificate(cert.Certificate[0]); parseErr == nil {
+				expiry = parsedCert.NotAfter
+			}
+		}
+		setACMEState(domain, "issued", "Certyfikat Let's Encrypt jest gotowy", expiry)
+	}()
 }
 
 func loadProxyRoutes() {
@@ -42,7 +117,7 @@ func loadProxyRoutes() {
 	if err != nil { return }
 	proxyRoutesMu.Lock()
 	defer proxyRoutesMu.Unlock()
-	json.Unmarshal(data, &proxyRoutes)
+	_ = json.Unmarshal(data, &proxyRoutes)
 	rebuildProxyCache()
 }
 
@@ -50,18 +125,16 @@ func saveProxyRoutes() error {
 	proxyRoutesMu.RLock()
 	data, _ := json.MarshalIndent(proxyRoutes, "", "  ")
 	proxyRoutesMu.RUnlock()
-	os.MkdirAll("/etc/nas-panel", 0755)
-	err := os.WriteFile(proxyRoutesFile, data, 0644)
-	if err == nil {
-		proxyRoutesMu.RLock()
-		rebuildProxyCache()
-		proxyRoutesMu.RUnlock()
-	}
-	return err
+	if err := os.MkdirAll(filepath.Dir(proxyRoutesFile), 0755); err != nil { return err }
+	tmp := proxyRoutesFile + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil { return err }
+	if err := os.Rename(tmp, proxyRoutesFile); err != nil { _ = os.Remove(tmp); return err }
+	proxyRoutesMu.RLock()
+	rebuildProxyCache()
+	proxyRoutesMu.RUnlock()
+	return nil
 }
 
-// rebuildProxyCache odbudowuje mapę domain→proxy po każdej zmianie tras.
-// Musi być wołany z trzymanym proxyRoutesMu.
 func rebuildProxyCache() {
 	newCache := map[string]*httputil.ReverseProxy{}
 	for _, r := range proxyRoutes {
@@ -73,78 +146,104 @@ func rebuildProxyCache() {
 		u, err := url.Parse(target)
 		if err != nil { continue }
 		rp := httputil.NewSingleHostReverseProxy(u)
-
-		// Capture loop variable
 		targetURL := u
 		origDomain := r.Domain
+		useHTTPS := r.SSL
 
 		rp.Director = func(req *http.Request) {
-			// Kieruj żądanie na backend
 			req.URL.Scheme = targetURL.Scheme
-			req.URL.Host   = targetURL.Host
-			// Zachowaj oryginalną ścieżkę
-			if targetURL.Path != "" && targetURL.Path != "/" {
-				req.URL.Path = targetURL.Path + req.URL.Path
-			}
-			// WAŻNE: zachowaj oryginalny Host z żądania klienta
-			// NIE ustawiaj req.Host = targetURL.Host — to powoduje
-			// że aplikacje jak Sonarr/Radarr robią redirect na swój IP
-			// req.Host pozostaje niezmieniony (np. sonarr.nasserver.pl)
-
-			// Dodaj standardowe proxy headery
-			req.Header.Set("X-Real-IP",       req.RemoteAddr)
+			req.URL.Host = targetURL.Host
+			if targetURL.Path != "" && targetURL.Path != "/" { req.URL.Path = targetURL.Path + req.URL.Path }
+			req.Header.Set("X-Real-IP", clientIP(req.RemoteAddr))
 			req.Header.Set("X-Forwarded-Host", origDomain)
-			req.Header.Set("X-Forwarded-Proto", "http")
-			if req.Header.Get("X-Forwarded-For") == "" {
-				req.Header.Set("X-Forwarded-For", req.RemoteAddr)
+			proto := "http"
+			if useHTTPS { proto = "https" }
+			req.Header.Set("X-Forwarded-Proto", proto)
+			if prior := req.Header.Get("X-Forwarded-For"); prior == "" {
+				req.Header.Set("X-Forwarded-For", clientIP(req.RemoteAddr))
+			} else {
+				req.Header.Set("X-Forwarded-For", prior+", "+clientIP(req.RemoteAddr))
 			}
 		}
-
-		// Napraw Location headery w odpowiedzi — jeśli backend robi redirect
-		// na swój wewnętrzny IP, zamieniamy go z powrotem na domenę
 		rp.ModifyResponse = func(resp *http.Response) error {
 			loc := resp.Header.Get("Location")
-			if loc == "" { return nil }
-			// Zamień http://192.168.x.x:port/... → http://domena/...
-			if strings.Contains(loc, targetURL.Host) {
-				fixed := strings.Replace(loc, targetURL.Scheme+"://"+targetURL.Host, "http://"+origDomain, 1)
-				resp.Header.Set("Location", fixed)
+			if loc != "" && strings.Contains(loc, targetURL.Host) {
+				scheme := "http"
+				if useHTTPS { scheme = "https" }
+				resp.Header.Set("Location", strings.Replace(loc, targetURL.Scheme+"://"+targetURL.Host, scheme+"://"+origDomain, 1))
 			}
 			return nil
 		}
-
-		newCache[r.Domain] = rp
+		newCache[strings.ToLower(r.Domain)] = rp
 	}
 	proxyCacheMu.Lock()
 	proxyCache = newCache
 	proxyCacheMu.Unlock()
 }
 
-// ProxyHandler sprawdza Host header i kieruje żądanie do właściwego backendu.
-// Podpinany w server.go jako middleware przed normalnym mux.
+func clientIP(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil { return host }
+	return remoteAddr
+}
+
+func proxyRouteForHost(host string) (ProxyRoute, bool) {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h, _, err := net.SplitHostPort(host); err == nil { host = h }
+	proxyRoutesMu.RLock()
+	defer proxyRoutesMu.RUnlock()
+	for _, route := range proxyRoutes {
+		if strings.EqualFold(route.Domain, host) { return route, true }
+	}
+	return ProxyRoute{}, false
+}
+
+func (s *Server) proxyHTTPHandler() http.Handler {
+	initACME()
+	challengeHandler := acmeManager.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, ok := proxyRouteForHost(r.Host)
+		if ok && route.Active && route.SSL && route.HTTPS {
+			host := strings.TrimSuffix(r.Host, ":80")
+			http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
+		s.ProxyHandler(s.mux).ServeHTTP(w, r)
+	}))
+	return challengeHandler
+}
+
+func (s *Server) acmeTLSConfig() *tls.Config {
+	initACME()
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := acmeManager.GetCertificate(hello)
+			if err != nil {
+				setACMEState(hello.ServerName, "error", err.Error(), time.Time{})
+				return nil, err
+			}
+			expiry := time.Time{}
+			if len(cert.Certificate) > 0 {
+				if parsed, err := x509ParseCertificate(cert.Certificate[0]); err == nil { expiry = parsed.NotAfter }
+			}
+			setACMEState(hello.ServerName, "issued", "Certyfikat Let's Encrypt jest gotowy", expiry)
+			return cert, nil
+		},
+		NextProtos: []string{"h2", "http/1.1", acmeManager.ALPN},
+	}
+}
+
 func (s *Server) ProxyHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		// Usuń port z hosta jeśli jest
-		if idx := strings.LastIndex(host, ":"); idx >= 0 {
-			host = host[:idx]
-		}
-
+		host := strings.ToLower(r.Host)
+		if h, _, err := net.SplitHostPort(host); err == nil { host = h }
 		proxyCacheMu.RLock()
 		rp, found := proxyCache[host]
 		proxyCacheMu.RUnlock()
-
-		if found {
-			// Przekaż do backendu
-			rp.ServeHTTP(w, r)
-			return
-		}
-		// Normalny ruch nimbusa
+		if found { rp.ServeHTTP(w, r); return }
 		next.ServeHTTP(w, r)
 	})
 }
-
-// ── HTTP handlers ─────────────────────────────────────────────────────────────
 
 func (s *Server) handleProxyRoutes(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -154,26 +253,24 @@ func (s *Server) handleProxyRoutes(w http.ResponseWriter, r *http.Request) {
 		copy(list, proxyRoutes)
 		proxyRoutesMu.RUnlock()
 		jsonOK(w, map[string]any{"routes": list})
-
 	case http.MethodPost:
 		var route ProxyRoute
-		if err := json.NewDecoder(r.Body).Decode(&route); err != nil || route.Domain == "" || route.Target == "" {
-			jsonErr(w, "domain i target są wymagane", http.StatusBadRequest)
-			return
+		if err := json.NewDecoder(r.Body).Decode(&route); err != nil || strings.TrimSpace(route.Domain) == "" || strings.TrimSpace(route.Target) == "" {
+			jsonErr(w, "domain i target są wymagane", http.StatusBadRequest); return
 		}
-		if route.ID == "" {
-			route.ID = fmt.Sprintf("%s_%s",
-				strings.ReplaceAll(route.Domain, ".", "_"),
-				strings.ReplaceAll(strings.ReplaceAll(route.Target, ":", "_"), ".", "_"),
-			)
+		route.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(route.Domain), "."))
+		if !domainPattern.MatchString(route.Domain) {
+			jsonErr(w, "Podaj poprawną publiczną domenę DNS", http.StatusBadRequest); return
 		}
+		if route.ID == "" { route.ID = fmt.Sprintf("%s_%s", strings.ReplaceAll(route.Domain, ".", "_"), strings.ReplaceAll(strings.ReplaceAll(route.Target, ":", "_"), ".", "_")) }
 		route.Active = true
 		proxyRoutesMu.Lock()
+		for _, existing := range proxyRoutes { if strings.EqualFold(existing.Domain, route.Domain) { proxyRoutesMu.Unlock(); jsonErr(w, "Domena ma już skonfigurowaną trasę", http.StatusConflict); return } }
 		proxyRoutes = append(proxyRoutes, route)
 		proxyRoutesMu.Unlock()
-		saveProxyRoutes()
-		jsonOK(w, map[string]any{"status": "ok", "id": route.ID})
-
+		if err := saveProxyRoutes(); err != nil { jsonErr(w, "Nie udało się zapisać trasy: "+err.Error(), http.StatusInternalServerError); return }
+		if route.SSL { requestACMECertificate(route.Domain) }
+		jsonOK(w, map[string]any{"status":"ok","id":route.ID,"certificate":"provisioning"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -181,35 +278,27 @@ func (s *Server) handleProxyRoutes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProxyRouteItem(w http.ResponseWriter, r *http.Request) {
 	id := pathSuffix(r, "/api/proxy/routes/")
-
 	proxyRoutesMu.Lock()
 	idx := -1
-	for i, rt := range proxyRoutes {
-		if rt.ID == id { idx = i; break }
-	}
-
-	if idx < 0 {
-		proxyRoutesMu.Unlock()
-		jsonErr(w, "not found", http.StatusNotFound)
-		return
-	}
-
+	for i, rt := range proxyRoutes { if rt.ID == id { idx = i; break } }
+	if idx < 0 { proxyRoutesMu.Unlock(); jsonErr(w, "not found", http.StatusNotFound); return }
 	switch r.Method {
 	case http.MethodPut:
 		var updated ProxyRoute
-		json.NewDecoder(r.Body).Decode(&updated)
+		if err := json.NewDecoder(r.Body).Decode(&updated); err != nil { proxyRoutesMu.Unlock(); jsonErr(w, "invalid request body", http.StatusBadRequest); return }
 		updated.ID = id
+		updated.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(updated.Domain), "."))
+		if !domainPattern.MatchString(updated.Domain) || strings.TrimSpace(updated.Target) == "" { proxyRoutesMu.Unlock(); jsonErr(w, "Podaj poprawną domenę i adres docelowy", http.StatusBadRequest); return }
 		proxyRoutes[idx] = updated
 		proxyRoutesMu.Unlock()
-		saveProxyRoutes()
-		jsonOK(w, map[string]any{"status": "ok"})
-
+		if err := saveProxyRoutes(); err != nil { jsonErr(w, "Nie udało się zapisać trasy: "+err.Error(), http.StatusInternalServerError); return }
+		if updated.Active && updated.SSL { requestACMECertificate(updated.Domain) }
+		jsonOK(w, map[string]any{"status":"ok","certificate":func() string { if updated.SSL { return "provisioning" }; return "disabled" }()})
 	case http.MethodDelete:
 		proxyRoutes = append(proxyRoutes[:idx], proxyRoutes[idx+1:]...)
 		proxyRoutesMu.Unlock()
-		saveProxyRoutes()
-		jsonOK(w, map[string]any{"status": "ok"})
-
+		if err := saveProxyRoutes(); err != nil { jsonErr(w, "Nie udało się usunąć trasy: "+err.Error(), http.StatusInternalServerError); return }
+		jsonOK(w, map[string]any{"status":"ok"})
 	default:
 		proxyRoutesMu.Unlock()
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -217,39 +306,40 @@ func (s *Server) handleProxyRouteItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProxyStatus(w http.ResponseWriter, r *http.Request) {
-	proxyCacheMu.RLock()
-	active := len(proxyCache)
-	proxyCacheMu.RUnlock()
-	proxyRoutesMu.RLock()
-	total := len(proxyRoutes)
+	proxyCacheMu.RLock(); active := len(proxyCache); proxyCacheMu.RUnlock()
+	proxyRoutesMu.RLock(); total := len(proxyRoutes); domains := make([]string, 0)
+	for _, route := range proxyRoutes { if route.Active && route.SSL { domains = append(domains, route.Domain) } }
 	proxyRoutesMu.RUnlock()
+	acmeStatesMu.RLock()
+	states := make([]map[string]any, 0, len(domains))
+	for _, domain := range domains {
+		if state, ok := acmeStates[strings.ToLower(domain)]; ok { states = append(states, state) } else { states = append(states, map[string]any{"domain":domain,"status":"waiting","message":"Certyfikat zostanie pobrany przy pierwszym uruchomieniu/odświeżeniu usługi"}) }
+	}
+	acmeStatesMu.RUnlock()
 	jsonOK(w, map[string]any{
-		"running":        true,
-		"engine":         "nimbus built-in (httputil.ReverseProxy)",
-		"active_routes":  active,
-		"total_routes":   total,
+		"running": true,
+		"engine": "Nimbus built-in (Go reverse proxy + Let's Encrypt ACME)",
+		"active_routes": active,
+		"total_routes": total,
+		"acme": map[string]any{"enabled":true,"challenge":"HTTP-01","http_port":80,"https_port":443,"cache":acmeCacheDir,"email_configured":strings.TrimSpace(os.Getenv("NIMBUS_ACME_EMAIL"))!=""},
+		"certificates": states,
 	})
 }
 
 func (s *Server) handleProxyPreview(w http.ResponseWriter, r *http.Request) {
-	proxyRoutesMu.RLock()
-	routes := make([]ProxyRoute, len(proxyRoutes))
-	copy(routes, proxyRoutes)
-	proxyRoutesMu.RUnlock()
-
+	proxyRoutesMu.RLock(); routes := make([]ProxyRoute, len(proxyRoutes)); copy(routes, proxyRoutes); proxyRoutesMu.RUnlock()
 	var sb strings.Builder
-	sb.WriteString("# Trasy reverse proxy — nimbus built-in\n\n")
+	sb.WriteString("# Trasy reverse proxy — Nimbus built-in + Let's Encrypt ACME HTTP-01\n\n")
 	for _, rt := range routes {
-		status := "ACTIVE"
-		if !rt.Active { status = "DISABLED" }
+		status := "ACTIVE"; if !rt.Active { status = "DISABLED" }
 		sb.WriteString(fmt.Sprintf("[%s] %s  →  %s\n", status, rt.Domain, rt.Target))
 		if rt.Comment != "" { sb.WriteString(fmt.Sprintf("    # %s\n", rt.Comment)) }
 		var opts []string
-		if rt.SSL     { opts = append(opts, "SSL") }
-		if rt.HTTPS   { opts = append(opts, "HTTPS-redirect") }
+		if rt.SSL { opts = append(opts, "SSL/ACME Let's Encrypt") }
+		if rt.HTTPS { opts = append(opts, "HTTP→HTTPS redirect") }
 		if rt.WSProxy { opts = append(opts, "WebSocket") }
-		if len(opts) > 0 { sb.WriteString(fmt.Sprintf("    opcje: %s\n", strings.Join(opts, ", "))) }
+		if len(opts)>0 { sb.WriteString(fmt.Sprintf("    opcje: %s\n", strings.Join(opts,", "))) }
 		sb.WriteString("\n")
 	}
-	jsonOK(w, map[string]any{"config": sb.String()})
+	jsonOK(w, map[string]any{"config":sb.String()})
 }
