@@ -4105,10 +4105,10 @@ const NetworkProxy = () => {
                   <span className={'dot'+(cert.status==='issued'?' pulse':'')} style={{background:cert.status==='issued'?'var(--ok)':cert.status==='error'?'var(--err)':'var(--warn)'}}/>
                   <span style={{...mono,flex:1}}>{cert.domain}</span>
                   <span style={{color:cert.status==='issued'?'var(--ok)':cert.status==='error'?'var(--err)':'var(--fg-muted)'}}>
-                    {cert.status==='issued'?'Certyfikat aktywny':cert.status==='pending'?'Pobieranie…':cert.status==='error'?'Błąd ACME':'Oczekuje'}
+                    {cert.status==='issued'?'Certyfikat aktywny':cert.status==='pending'?'Weryfikacja ACME…':cert.status==='error'?'Błąd ACME':'Oczekuje'}
                   </span>
                   {cert.expires_at && <span style={{color:'var(--fg-dim)'}}>ważny do {new Date(cert.expires_at).toLocaleDateString('pl-PL')}</span>}
-                  {cert.status==='pending' && <div style={{width:110,height:5,background:'var(--bg-3)',borderRadius:8,overflow:'hidden',flexShrink:0}}><div style={{height:'100%',width:'38%',background:'var(--accent)',borderRadius:8,animation:'_proxyProgress 1.4s ease-in-out infinite'}}/></div>}
+                  {cert.status==='pending' && <span style={{color:'var(--fg-dim)',maxWidth:420}}>{cert.message || 'Oczekiwanie na walidację domeny przez Let\'s Encrypt'}{cert.started_at ? ' · rozpoczęto '+new Date(cert.started_at).toLocaleTimeString('pl-PL') : ''}</span>}
                   {cert.status==='error' && <span style={{color:'var(--err)',maxWidth:300,overflow:'hidden',textOverflow:'ellipsis'}}>{cert.message||'Nie udało się wystawić certyfikatu'}</span>}
                 </div>
               ))}
