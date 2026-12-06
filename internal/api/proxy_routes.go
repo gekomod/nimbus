@@ -92,6 +92,15 @@ func setACMEState(domain, status, message string, expiry time.Time) {
 	acmeStates[strings.ToLower(domain)] = state
 }
 
+func startExistingACMECertificates() {
+	initACME()
+	proxyRoutesMu.RLock()
+	domains := make([]string, 0)
+	for _, route := range proxyRoutes { if route.Active && route.SSL { domains = append(domains, route.Domain) } }
+	proxyRoutesMu.RUnlock()
+	for _, domain := range domains { requestACMECertificate(domain) }
+}
+
 func requestACMECertificate(domain string) {
 	initACME()
 	domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
@@ -155,7 +164,7 @@ func rebuildProxyCache() {
 			req.Header.Set("X-Real-IP", clientIP(req.RemoteAddr))
 			req.Header.Set("X-Forwarded-Host", origDomain)
 			proto := "http"
-			if useHTTPS { proto = "https" }
+			if req.TLS != nil { proto = "https" }
 			req.Header.Set("X-Forwarded-Proto", proto)
 			if prior := req.Header.Get("X-Forwarded-For"); prior == "" {
 				req.Header.Set("X-Forwarded-For", clientIP(req.RemoteAddr))
