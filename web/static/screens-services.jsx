@@ -1972,7 +1972,16 @@ const DynamicDNS = () => {
     if (r3.ip) setPublicIP(r3.ip);
     setLoading(false);
   };
-  React.useEffect(() => { load(); }, []);
+  React.useEffect(() => {
+    load();
+    const statusTimer = setInterval(async () => {
+      try {
+        const response = await fetch('/api/proxy/status', {credentials:'include'});
+        if (response.ok) setNasWeb(await response.json());
+      } catch (_) {}
+    }, 5000);
+    return () => clearInterval(statusTimer);
+  }, []);
 
   const forceUpdate = async (entry) => {
     setUpdating(u=>({...u,[entry.id]:true}));
