@@ -3708,6 +3708,7 @@ const NetworkFirewall = () => {
   };
 
   React.useEffect(() => { load(); }, []);
+  React.useEffect(() => { const id=setInterval(()=>fetch('/api/proxy/status',{credentials:'include'}).then(r=>r.ok?r.json():null).then(d=>{if(d)setNasWeb(d)}).catch(()=>{}),3000); return ()=>clearInterval(id); }, []);
 
   const toggleUfw = async () => {
     const action = ufwActive ? 'disable' : 'enable';
@@ -4085,6 +4086,7 @@ const NetworkProxy = () => {
         </div>
       </div>
 
+      <style>{'@keyframes _proxyProgress{0%{transform:translateX(-120%)}100%{transform:translateX(300%)}}'}</style>
       {nasWeb?.acme && (
         <div className="card" style={{padding:'12px 16px'}}>
           <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:8}}>
@@ -4106,6 +4108,8 @@ const NetworkProxy = () => {
                     {cert.status==='issued'?'Certyfikat aktywny':cert.status==='pending'?'Pobieranie…':cert.status==='error'?'Błąd ACME':'Oczekuje'}
                   </span>
                   {cert.expires_at && <span style={{color:'var(--fg-dim)'}}>ważny do {new Date(cert.expires_at).toLocaleDateString('pl-PL')}</span>}
+                  {cert.status==='pending' && <div style={{width:110,height:5,background:'var(--bg-3)',borderRadius:8,overflow:'hidden',flexShrink:0}}><div style={{height:'100%',width:'38%',background:'var(--accent)',borderRadius:8,animation:'_proxyProgress 1.4s ease-in-out infinite'}}/></div>}
+                  {cert.status==='error' && <span style={{color:'var(--err)',maxWidth:300,overflow:'hidden',textOverflow:'ellipsis'}}>{cert.message||'Nie udało się wystawić certyfikatu'}</span>}
                 </div>
               ))}
             </div>
