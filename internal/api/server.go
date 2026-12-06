@@ -59,6 +59,7 @@ func NewServer(cfg Config) *Server {
 }
 
 func (s *Server) ListenAndServe() error {
+	startExistingACMECertificates()
 	// HTTP musi być dostępne na porcie 80 dla walidacji Let's Encrypt HTTP-01.
 	// Jeżeli panel działa na niestandardowym porcie, uruchamiamy osobny listener
 	// na :80 wyłącznie z handlerem challenge + tras proxy.
