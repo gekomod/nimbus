@@ -3912,10 +3912,11 @@ const ProxyRouteForm = ({ form, setF, editItem, applying, onCancel, onSave }) =>
         <Toggle2 label="WebSocket proxy"                    k="ws_proxy"/>
       </div>
       {form.ssl && (
-        <div style={{marginTop:10,padding:'8px 12px',background:'color-mix(in oklch,var(--accent) 8%,transparent)',
-          border:'1px solid color-mix(in oklch,var(--accent) 20%,transparent)',borderRadius:6,
+        <div style={{marginTop:10,padding:'8px 12px',background:'color-mix(in oklch,var(--ok) 8%,transparent)',
+          border:'1px solid color-mix(in oklch,var(--ok) 20%,transparent)',borderRadius:6,
           fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>
-          💡 SSL wymaga skonfigurowanego ACME dla domeny <strong>{form.domain||'twoja-domena.pl'}</strong>
+          ✓ Nimbus automatycznie pobierze i odnowi certyfikat Let's Encrypt dla <strong>{form.domain||'twoja-domena.pl'}</strong> po zapisaniu trasy.
+          Walidacja HTTP-01 wymaga publicznego DNS na adres serwera oraz dostępnego portu 80; HTTPS działa na porcie 443.
         </div>
       )}
       <div style={{display:'flex',gap:8,marginTop:16,justifyContent:'flex-end'}}>
@@ -4061,6 +4062,39 @@ const NetworkProxy = () => {
           </div>
         </div>
       </div>
+
+      {nasWeb?.acme && (
+        <div className="card" style={{padding:'12px 16px'}}>
+          <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:8}}>
+            <Icon name="shield-check" size={17} style={{color:'var(--ok)'}}/>
+            <div style={{fontWeight:600,fontSize:'var(--fs-sm)'}}>Let's Encrypt / ACME</div>
+            <span className="badge ok" style={{marginLeft:'auto'}}>AUTOMATYCZNIE</span>
+          </div>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>
+            Walidacja {nasWeb.acme.challenge} · HTTP :{nasWeb.acme.http_port} · HTTPS :{nasWeb.acme.https_port}
+            · certyfikaty odnawiane automatycznie
+          </div>
+          {(nasWeb.certificates||[]).length > 0 && (
+            <div style={{display:'grid',gap:6,marginTop:10}}>
+              {(nasWeb.certificates||[]).map(cert=>(
+                <div key={cert.domain} style={{display:'flex',alignItems:'center',gap:8,fontSize:'var(--fs-xs)'}}>
+                  <span className={'dot'+(cert.status==='issued'?' pulse':'')} style={{background:cert.status==='issued'?'var(--ok)':cert.status==='error'?'var(--err)':'var(--warn)'}}/>
+                  <span style={{...mono,flex:1}}>{cert.domain}</span>
+                  <span style={{color:cert.status==='issued'?'var(--ok)':cert.status==='error'?'var(--err)':'var(--fg-muted)'}}>
+                    {cert.status==='issued'?'Certyfikat aktywny':cert.status==='pending'?'Pobieranie…':cert.status==='error'?'Błąd ACME':'Oczekuje'}
+                  </span>
+                  {cert.expires_at && <span style={{color:'var(--fg-dim)'}}>ważny do {new Date(cert.expires_at).toLocaleDateString('pl-PL')}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+          {(nasWeb.certificates||[]).some(cert=>cert.status==='error') && (
+            <div style={{marginTop:8,color:'var(--err)',fontSize:'var(--fs-xs)'}}>
+              {(nasWeb.certificates||[]).filter(cert=>cert.status==='error').map(cert=>cert.domain+': '+cert.message).join(' · ')}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ── Komunikaty ── */}
       {ok  && <div style={{padding:'10px 14px',background:'color-mix(in oklch,var(--ok) 10%,transparent)',border:'1px solid color-mix(in oklch,var(--ok) 25%,transparent)',borderRadius:7,color:'var(--ok)',fontSize:'var(--fs-sm)'}}>{ok}</div>}
