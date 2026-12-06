@@ -3916,7 +3916,7 @@ const ProxyRouteForm = ({ form, setF, editItem, applying, onCancel, onSave }) =>
           placeholder="np. Radarr — biblioteka filmów"/>
       </div>
       <div style={{display:'flex',gap:20,marginTop:14,flexWrap:'wrap'}}>
-        <Toggle2 label="SSL / HTTPS (ACME Let's Encrypt)" k="ssl"/>
+        <Toggle2 label="SSL / HTTPS" k="ssl"/>
         <Toggle2 label="Wymuszaj HTTPS (redirect 80→443)"  k="https"/>
         <Toggle2 label="WebSocket proxy"                    k="ws_proxy"/>
       </div>
@@ -3952,7 +3952,7 @@ const NetworkProxy = () => {
   const [err,      setErr]      = React.useState('');
   const [ok,       setOk]       = React.useState('');
 
-  const emptyRoute = { domain:'', target:'', ssl:false, https:false, ws_proxy:false, active:true, comment:'' };
+  const emptyRoute = { domain:'', target:'', ssl:false, https:false, ws_proxy:false, active:true, comment:'', tls_mode:'acme', cert_file:'', key_file:'' };
   const [form, setForm] = React.useState(emptyRoute);
   const setF = (k, v) => setForm(f => ({...f, [k]: v}));
 
