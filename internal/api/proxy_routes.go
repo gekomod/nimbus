@@ -155,7 +155,6 @@ func rebuildProxyCache() {
 		rp := httputil.NewSingleHostReverseProxy(u)
 		targetURL := u
 		origDomain := r.Domain
-		useHTTPS := r.SSL
 
 		rp.Director = func(req *http.Request) {
 			req.URL.Scheme = targetURL.Scheme
