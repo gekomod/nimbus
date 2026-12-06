@@ -189,12 +189,33 @@ func qbitSourceRelative(root, contentPath, fileName string) (string,error) {
 	return filepath.ToSlash(rel),nil
 }
 func hashLocalFile(path string) (string,error) { f,err:=os.Open(path); if err!=nil{return "",err}; defer f.Close(); h:=sha256.New(); if _,err=io.Copy(h,f); err!=nil{return "",err}; return hex.EncodeToString(h.Sum(nil)),nil }
+func qbitTransferPollInterval() time.Duration {
+	qbitTransfer.mu.Lock()
+	defer qbitTransfer.mu.Unlock()
+	interval := 30 * time.Second
+	for _, record := range qbitTransfer.seen {
+		switch record.Status {
+		case "starting", "running":
+			return 3 * time.Second
+		case "refresh-running":
+			interval = 10 * time.Second
+		case "scan-wait", "destination-error", "retry", "cleanup-error", "cleanup-running":
+			// These states need retry/reconciliation, not a live progress refresh.
+			if interval > 30*time.Second {
+				interval = 30 * time.Second
+			}
+		}
+	}
+	return interval
+}
+
 func qbitTransferPoller() {
-	// The UI refreshes transfer state every 2 seconds; poll the Node Agent
-	// frequently enough that the upload progress bar reflects live traffic.
-	ticker:=time.NewTicker(3*time.Second); defer ticker.Stop()
-	loadQbitTransferState(); runQbitTransferPass()
-	for range ticker.C { runQbitTransferPass() }
+	loadQbitTransferState()
+	runQbitTransferPass()
+	for {
+		time.Sleep(qbitTransferPollInterval())
+		runQbitTransferPass()
+	}
 }
 func runQbitTransferPass() {
 	updateQbitHealth(func(h *qbitPipelineHealth) { h.LastPollAt=time.Now().UTC(); h.Stage="Sprawdzanie konfiguracji"; h.LastError=""; h.TorrentCount=0; h.EligibleCount=0 })
@@ -259,9 +280,14 @@ func runQbitTransferPass() {
 		// instead of waiting forever for Radarr to index something that is not there.
 		if existing=="scan-wait" || existing=="destination-error" {
 			allPresent:=len(previous.ExpectedFiles)>0
-			for path,wantHash:=range previous.ExpectedFiles {
-				gotHash,hashErr:=hashLocalFile(path)
-				if hashErr!=nil || !strings.EqualFold(gotHash,wantHash) { allPresent=false; break }
+			for path:=range previous.ExpectedFiles {
+				// Files were SHA-256 verified before entering scan-wait. While
+				// Radarr/Sonarr indexes them, only check that they still exist;
+				// re-hashing multi-GB media files every poll caused needless CPU
+				// and disk I/O. destination-error has no complete verified set,
+				// so it naturally falls through to retry when ExpectedFiles is empty.
+				_, statErr := os.Stat(path)
+				if statErr != nil { allPresent=false; break }
 			}
 			if !allPresent {
 				qbitTransfer.mu.Lock()
