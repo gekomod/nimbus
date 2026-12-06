@@ -3881,6 +3881,9 @@ const NetworkFirewall = () => {
 
 // ── ProxyRouteForm — zewnętrzny komponent (unikamy utraty focusu) ─────────────
 const ProxyRouteForm = ({ form, setF, editItem, applying, onCancel, onSave }) => {
+  const [certOptions, setCertOptions] = React.useState([]);
+  const [certLoading, setCertLoading] = React.useState(false);
+  React.useEffect(() => { if (!form.ssl || form.tls_mode !== 'custom') return; setCertLoading(true); fetch('/api/proxy/certificates',{credentials:'include'}).then(r=>r.ok?r.json():Promise.reject(new Error('Nie można pobrać certyfikatów'))).then(d=>setCertOptions(d.certificates||[])).catch(()=>setCertOptions([])).finally(()=>setCertLoading(false)); }, [form.ssl, form.tls_mode]);
   const mono = {fontFamily:'var(--font-mono)', fontSize:'var(--fs-xs)'};
   const inpSt = {background:'var(--bg-2)', border:'1px solid var(--line-strong)',
     borderRadius:6, padding:'6px 10px', color:'var(--fg)', ...mono, outline:'none', width:'100%'};
@@ -3921,11 +3924,20 @@ const ProxyRouteForm = ({ form, setF, editItem, applying, onCancel, onSave }) =>
         <Toggle2 label="WebSocket proxy"                    k="ws_proxy"/>
       </div>
       {form.ssl && (
-        <div style={{marginTop:10,padding:'8px 12px',background:'color-mix(in oklch,var(--ok) 8%,transparent)',
-          border:'1px solid color-mix(in oklch,var(--ok) 20%,transparent)',borderRadius:6,
-          fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>
-          ✓ Nimbus automatycznie pobierze i odnowi certyfikat Let's Encrypt dla <strong>{form.domain||'twoja-domena.pl'}</strong> po zapisaniu trasy.
-          Walidacja HTTP-01 wymaga publicznego DNS na adres serwera oraz dostępnego portu 80; HTTPS działa na porcie 443.
+        <div style={{marginTop:14,padding:14,background:'var(--bg-1)',border:'1px solid var(--line)',borderRadius:8}}>
+          <div style={{fontSize:'var(--fs-xs)',fontWeight:600,marginBottom:8}}>Metoda certyfikatu TLS</div>
+          <div style={{display:'flex',gap:8,marginBottom:12}}>
+            <button type="button" className={'btn sm '+((form.tls_mode||'acme')==='acme'?'primary':'')} onClick={()=>setF('tls_mode','acme')}>Let's Encrypt (ACME)</button>
+            <button type="button" className={'btn sm '+(form.tls_mode==='custom'?'primary':'')} onClick={()=>setF('tls_mode','custom')}>Własny certyfikat</button>
+          </div>
+          {(form.tls_mode||'acme')==='acme' ? <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Automatyczne wystawianie i odnawianie. HTTP-01 wymaga publicznego DNS oraz portu TCP 80.</div> :
+            <div style={{display:'grid',gap:8}}>
+              <select style={inpSt} value={form.cert_file||''} onChange={e=>{const c=certOptions.find(x=>x.cert_file===e.target.value);setF('cert_file',c?.cert_file||'');setF('key_file',c?.key_file||'');}}>
+                <option value="">{certLoading?'Skanowanie certyfikatów…':'Wybierz certyfikat z serwera…'}</option>
+                {certOptions.map(c=><option key={c.cert_file} value={c.cert_file}>{c.name} · ważny do {new Date(c.expires_at).toLocaleDateString('pl-PL')}</option>)}
+              </select>
+              {!certLoading && certOptions.length===0 && <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>Nie znaleziono gotowych par certyfikat + klucz w obsługiwanych katalogach systemowych.</div>}
+            </div>}
         </div>
       )}
       <div style={{display:'flex',gap:8,marginTop:16,justifyContent:'flex-end'}}>
@@ -3990,6 +4002,7 @@ const NetworkProxy = () => {
 
   const saveRoute = async () => {
     if (!form.domain || !form.target) { flash('Domena i cel są wymagane', true); return; }
+    if (form.ssl && form.tls_mode === 'custom' && (!form.cert_file || !form.key_file)) { flash('Wybierz certyfikat i klucz prywatny z serwera', true); return; }
     setApplying(true);
     try {
       const isEdit = !!editItem;
