@@ -175,7 +175,7 @@ func rebuildProxyCache() {
 			loc := resp.Header.Get("Location")
 			if loc != "" && strings.Contains(loc, targetURL.Host) {
 				scheme := "http"
-				if useHTTPS { scheme = "https" }
+				if resp.Request != nil && resp.Request.Header.Get("X-Forwarded-Proto") == "https" { scheme = "https" }
 				resp.Header.Set("Location", strings.Replace(loc, targetURL.Scheme+"://"+targetURL.Host, scheme+"://"+origDomain, 1))
 			}
 			return nil
