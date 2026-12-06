@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
 )
 
@@ -102,11 +104,7 @@ func requestACMECertificate(domain string) {
 		}
 		expiry := time.Time{}
 		if len(cert.Certificate) > 0 {
-			if parsed, parseErr := tls.X509KeyPair(cert.Certificate[0], cert.PrivateKey); parseErr == nil && parsed.Leaf != nil {
-				expiry = parsed.Leaf.NotAfter
-			} else if parsedCert, parseErr := x509ParseCertificate(cert.Certificate[0]); parseErr == nil {
-				expiry = parsedCert.NotAfter
-			}
+			if parsedCert, parseErr := x509.ParseCertificate(cert.Certificate[0]); parseErr == nil { expiry = parsedCert.NotAfter }
 		}
 		setACMEState(domain, "issued", "Certyfikat Let's Encrypt jest gotowy", expiry)
 	}()
@@ -224,12 +222,12 @@ func (s *Server) acmeTLSConfig() *tls.Config {
 			}
 			expiry := time.Time{}
 			if len(cert.Certificate) > 0 {
-				if parsed, err := x509ParseCertificate(cert.Certificate[0]); err == nil { expiry = parsed.NotAfter }
+				if parsed, err := x509.ParseCertificate(cert.Certificate[0]); err == nil { expiry = parsed.NotAfter }
 			}
 			setACMEState(hello.ServerName, "issued", "Certyfikat Let's Encrypt jest gotowy", expiry)
 			return cert, nil
 		},
-		NextProtos: []string{"h2", "http/1.1", acmeManager.ALPN},
+		NextProtos: []string{"h2", "http/1.1", acme.ALPNProto},
 	}
 }
 
