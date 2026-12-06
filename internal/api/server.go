@@ -59,18 +59,55 @@ func NewServer(cfg Config) *Server {
 }
 
 func (s *Server) ListenAndServe() error {
-	srv := &http.Server{
+	// HTTP musi być dostępne na porcie 80 dla walidacji Let's Encrypt HTTP-01.
+	// Jeżeli panel działa na niestandardowym porcie, uruchamiamy osobny listener
+	// na :80 wyłącznie z handlerem challenge + tras proxy.
+	httpHandler := s.proxyHTTPHandler()
+	httpSrv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", s.cfg.Port),
-		Handler:           s.ProxyHandler(s.mux),
-		// qBittorrent may upload multi-GB movie files through this HTTP reverse proxy.
-		// Header reads remain bounded by ReadHeaderTimeout; body/response need a long window.
+		Handler:           httpHandler,
 		ReadTimeout:       2 * time.Hour,
 		WriteTimeout:      2 * time.Hour,
 		IdleTimeout:       120 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
-		MaxHeaderBytes:    1 << 20, // 1MB
+		MaxHeaderBytes:    1 << 20,
 	}
-	return srv.ListenAndServe()
+
+	// HTTPS reverse proxy działa na standardowym porcie 443.
+	go func() {
+		httpsSrv := &http.Server{
+			Addr:              ":443",
+			Handler:           s.ProxyHandler(s.mux),
+			TLSConfig:         s.acmeTLSConfig(),
+			ReadTimeout:       2 * time.Hour,
+			WriteTimeout:      2 * time.Hour,
+			IdleTimeout:       120 * time.Second,
+			ReadHeaderTimeout: 5 * time.Second,
+			MaxHeaderBytes:    1 << 20,
+		}
+		log.Printf("Nimbus ACME: uruchamiam HTTPS reverse proxy na :443")
+		if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+			log.Printf("Nimbus ACME: HTTPS listener :443 nie wystartował: %v", err)
+		}
+	}()
+
+	if s.cfg.Port != 80 {
+		go func() {
+			challengeSrv := &http.Server{
+				Addr:              ":80",
+				Handler:           httpHandler,
+				ReadHeaderTimeout: 5 * time.Second,
+				IdleTimeout:       30 * time.Second,
+			}
+			log.Printf("Nimbus ACME: uruchamiam listener HTTP-01 na :80 (panel na :%d)", s.cfg.Port)
+			if err := challengeSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("Nimbus ACME: listener HTTP-01 :80 nie wystartował: %v", err)
+			}
+		}()
+	}
+
+	log.Printf("Nimbus HTTP nasłuchuje na :%d", s.cfg.Port)
+	return httpSrv.ListenAndServe()
 }
 
 func (s *Server) routes() {
