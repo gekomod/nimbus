@@ -31,6 +31,9 @@ type ProxyRoute struct {
 	WSProxy bool   `json:"ws_proxy"`
 	Active  bool   `json:"active"`
 	Comment string `json:"comment"`
+	TLSMode string `json:"tls_mode,omitempty"`
+	CertFile string `json:"cert_file,omitempty"`
+	KeyFile string `json:"key_file,omitempty"`
 }
 
 const (
@@ -223,6 +226,9 @@ func (s *Server) acmeTLSConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if route, ok := proxyRouteForHost(hello.ServerName); ok && route.SSL && route.TLSMode == "custom" {
+				return loadCustomProxyCertificate(route)
+			}
 			cert, err := acmeManager.GetCertificate(hello)
 			if err != nil {
 				setACMEState(hello.ServerName, "error", err.Error(), time.Time{})
@@ -275,7 +281,7 @@ func (s *Server) handleProxyRoutes(w http.ResponseWriter, r *http.Request) {
 		proxyRoutes = append(proxyRoutes, route)
 		proxyRoutesMu.Unlock()
 		if err := saveProxyRoutes(); err != nil { jsonErr(w, "Nie udało się zapisać trasy: "+err.Error(), http.StatusInternalServerError); return }
-		if route.SSL { requestACMECertificate(route.Domain) }
+		if route.SSL && route.TLSMode != "custom" { requestACMECertificate(route.Domain) }
 		jsonOK(w, map[string]any{"status":"ok","id":route.ID,"certificate":"provisioning"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -298,7 +304,7 @@ func (s *Server) handleProxyRouteItem(w http.ResponseWriter, r *http.Request) {
 		proxyRoutes[idx] = updated
 		proxyRoutesMu.Unlock()
 		if err := saveProxyRoutes(); err != nil { jsonErr(w, "Nie udało się zapisać trasy: "+err.Error(), http.StatusInternalServerError); return }
-		if updated.Active && updated.SSL { requestACMECertificate(updated.Domain) }
+		if updated.Active && updated.SSL && updated.TLSMode != "custom" { requestACMECertificate(updated.Domain) }
 		jsonOK(w, map[string]any{"status":"ok","certificate":func() string { if updated.SSL { return "provisioning" }; return "disabled" }()})
 	case http.MethodDelete:
 		proxyRoutes = append(proxyRoutes[:idx], proxyRoutes[idx+1:]...)
