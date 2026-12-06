@@ -89,7 +89,8 @@ func acmeHostPolicy(_ context.Context, host string) error {
 func setACMEState(domain, status, message string, expiry time.Time) {
 	acmeStatesMu.Lock()
 	defer acmeStatesMu.Unlock()
-	state := map[string]any{"domain": domain, "status": status}
+	state := map[string]any{"domain": domain, "status": status, "updated_at": time.Now().UTC().Format(time.RFC3339)}
+	if status == "pending" { state["started_at"] = time.Now().UTC().Format(time.RFC3339) }
 	if message != "" { state["message"] = message }
 	if !expiry.IsZero() { state["expires_at"] = expiry.UTC().Format(time.RFC3339) }
 	acmeStates[strings.ToLower(domain)] = state
