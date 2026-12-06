@@ -3913,6 +3913,21 @@ const ProxyRouteForm = ({ form, setF, editItem, applying, onCancel, onSave }) =>
           <input style={inpSt} value={form.target} onChange={e=>setF('target',e.target.value)}
             placeholder="192.168.1.23:7878"/>
         </div>
+        <div style={{gridColumn:'1 / -1',padding:12,background:'var(--bg-1)',border:'1px solid var(--line)',borderRadius:8}}>
+          <div style={{fontSize:'var(--fs-xs)',fontWeight:600,marginBottom:8}}>TLS połączenia z backendem (iLO / iDRAC / inne HTTPS)</div>
+          <div style={{display:'flex',gap:16,flexWrap:'wrap',marginBottom:8}}>
+            <div style={{display:'flex',alignItems:'center',gap:8,cursor:'pointer'}} onClick={()=>setF('upstream_tls_insecure',!form.upstream_tls_insecure)}>
+              <div className={'toggle'+(form.upstream_tls_insecure?' on':'')} style={{transform:'scale(0.8)',flexShrink:0}}/>
+              <span style={{fontSize:'var(--fs-xs)',color:'var(--fg-muted)'}}>Akceptuj certyfikat self-signed (bez weryfikacji)</span>
+            </div>
+          </div>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:5}}>Ścieżka do własnego CA (PEM) – opcjonalnie</div>
+          <input style={inpSt} value={form.upstream_ca_file||''} onChange={e=>setF('upstream_ca_file',e.target.value)}
+            placeholder="/etc/nimbus/proxy-ca/idrac-ca.pem"/>
+          <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginTop:6,lineHeight:1.5}}>
+            Domyślnie certyfikat backendu jest weryfikowany. Wybierz jedną metodę: zaufany CA systemowy/własny albo wyjątek dla certyfikatu self-signed.
+          </div>
+        </div>
       </div>
       <div>
         <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:5,textTransform:'uppercase',letterSpacing:'.04em'}}>Opis (opcjonalny)</div>
@@ -3965,7 +3980,7 @@ const NetworkProxy = () => {
   const [err,      setErr]      = React.useState('');
   const [ok,       setOk]       = React.useState('');
 
-  const emptyRoute = { domain:'', target:'', ssl:false, https:false, ws_proxy:false, active:true, comment:'', tls_mode:'acme', cert_file:'', key_file:'' };
+  const emptyRoute = { domain:'', target:'', ssl:false, https:false, ws_proxy:false, active:true, comment:'', tls_mode:'acme', cert_file:'', key_file:'', upstream_tls_insecure:false, upstream_ca_file:'' };
   const [form, setForm] = React.useState(emptyRoute);
   const setF = (k, v) => setForm(f => ({...f, [k]: v}));
 
@@ -4184,6 +4199,7 @@ const NetworkProxy = () => {
                       {route.ssl      && <span className="badge ok"  style={{fontSize:10}}>SSL</span>}
                       {route.https    && <span className="badge ok"  style={{fontSize:10}}>HTTPS</span>}
                       {route.ws_proxy && <span className="chip"      style={{fontSize:10}}>WS</span>}
+                      {route.target?.toLowerCase().startsWith('https://') && <span className="badge" style={{fontSize:10}}>{route.upstream_tls_insecure?'TLS · SELF-SIGNED':route.upstream_ca_file?'TLS · CUSTOM CA':'TLS · VERIFY'}</span>}
                     </div>
                   </td>
                   <td style={{padding:'12px 16px'}}>
