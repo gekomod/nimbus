@@ -6,7 +6,9 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -516,7 +518,10 @@ func (s *Server) handleKVMCreate(w http.ResponseWriter, r *http.Request) {
 		Net  string `json:"net"`
 		ISO  string `json:"iso"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 
 	if req.Name == "" {
 		jsonErr(w, "name jest wymagane", http.StatusBadRequest)
@@ -539,6 +544,11 @@ func (s *Server) handleKVMCreate(w http.ResponseWriter, r *http.Request) {
 	if req.RAM == 0  { req.RAM = 2048 }
 	if req.Disk == 0 { req.Disk = 32 }
 	if req.Net == "" { req.Net = "default" }
+	// Nazwa sieci trafia do "--network network=<net>" — przecinek dopisywałby opcje virt-install.
+	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+$`).MatchString(req.Net) {
+		jsonErr(w, "nieprawidłowa nazwa sieci", http.StatusBadRequest)
+		return
+	}
 
 	cfg := loadKVMConfig()
 	// Utwórz dysk w ścieżce z konfiguracji
@@ -553,6 +563,7 @@ func (s *Server) handleKVMCreate(w http.ResponseWriter, r *http.Request) {
 	// Upewnij się że sieć jest aktywna
 	netActive, _ := runCmd("virsh", "net-info", req.Net)
 	if !strings.Contains(netActive, "Active:          yes") {
+		// best-effort: jeśli sieć nie wstanie, virt-install zwróci czytelny błąd
 		runCmd("virsh", "net-start", req.Net)
 		runCmd("virsh", "net-autostart", req.Net)
 	}
@@ -597,7 +608,10 @@ func (s *Server) handleKVMDelete(w http.ResponseWriter, r *http.Request) {
 		VM          string `json:"vm"`
 		RemoveDisks bool   `json:"remove_disks"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.VM == "" {
 		jsonErr(w, "vm required", http.StatusBadRequest)
 		return
@@ -631,7 +645,7 @@ func (s *Server) handleKVMDelete(w http.ResponseWriter, r *http.Request) {
 
 	// Zatrzymaj VM tylko jeśli aktualnie działa
 	if currentState == "running" || currentState == "shutting_down" || currentState == "paused" {
-		runCmd("virsh", "destroy", req.VM)
+		runCmd("virsh", "destroy", req.VM) // best-effort: zatrzymanie przed usunięciem; błąd wyjdzie przy undefine
 		time.Sleep(800 * time.Millisecond)
 	}
 
@@ -726,7 +740,10 @@ func (s *Server) handleKVMSnapshots(w http.ResponseWriter, r *http.Request) {
 			Name string `json:"name"`
 			Desc string `json:"desc"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 		if req.Name == "" {
 			req.Name = fmt.Sprintf("snap-%d", len(vm))
 		}
@@ -754,7 +771,10 @@ func (s *Server) handleKVMVNCProxy(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		VM string `json:"vm"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.VM == "" {
 		jsonErr(w, "vm required", http.StatusBadRequest)
 		return
@@ -944,9 +964,14 @@ func (s *Server) handleKVMVNCConfig(w http.ResponseWriter, r *http.Request) {
 			Password  string `json:"password"`  // "" = brak hasła
 			SetPasswd bool   `json:"set_passwd"` // true = ustaw hasło
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", 400); return }
 		if req.VM == "" { jsonErr(w, "vm required", 400); return }
 		if req.Listen == "" { req.Listen = "127.0.0.1" }
+		// Obie wartości trafiają do XML domeny — apostrof/nawias pozwalał wstrzyknąć dowolne elementy (np. qemu:commandline).
+		if net.ParseIP(req.Listen) == nil { jsonErr(w, "nieprawidłowy adres nasłuchu", 400); return }
+		if req.SetPasswd && (len(req.Password) > 8 || strings.ContainsAny(req.Password, "'\"<>&")) {
+			jsonErr(w, "hasło VNC: maks. 8 znaków, bez ' \" < > &", 400); return
+		}
 
 		// Zmień listen address przez virsh qemu-monitor-command (działa na żywej VM)
 		// Albo przez edycję XML i redefine
@@ -987,11 +1012,14 @@ func (s *Server) handleKVMVNCConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Zapisz tymczasowo XML i zdefiniuj ponownie
-		tmpFile := fmt.Sprintf("/tmp/nimbus-vm-%s.xml", req.VM)
-		if err := os.WriteFile(tmpFile, []byte(newXML), 0644); err != nil {
-			jsonErr(w, "zapis XML: "+err.Error(), 500); return
-		}
+		// Plik tymczasowy o losowej nazwie — nazwa VM w ścieżce pozwalała na "../" i zapis poza /tmp.
+		tf, err := os.CreateTemp("", "nimbus-vm-*.xml")
+		if err != nil { jsonErr(w, "zapis XML: "+err.Error(), 500); return }
+		tmpFile := tf.Name()
 		defer os.Remove(tmpFile)
+		_, err = tf.WriteString(newXML)
+		if cerr := tf.Close(); err == nil { err = cerr }
+		if err != nil { jsonErr(w, "zapis XML: "+err.Error(), 500); return }
 
 		// virsh define — aktualizuje konfigurację (wchodzi w życie po restarcie VM)
 		out, err := runCmd("virsh", "define", tmpFile)
@@ -1004,6 +1032,7 @@ func (s *Server) handleKVMVNCConfig(w http.ResponseWriter, r *http.Request) {
 			monCmd := fmt.Sprintf(
 				`{"execute":"change","arguments":{"device":"vnc","target":"%s:0"}}`,
 				req.Listen)
+			// best-effort: zmiana na żywo; definicja już zapisana i zadziała po restarcie VM
 			runCmd("virsh", "qemu-monitor-command", req.VM, "--hmp",
 				fmt.Sprintf("change vnc %s:0", req.Listen))
 			_ = monCmd
@@ -1048,11 +1077,17 @@ func (s *Server) handleKVMInstall(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, out, http.StatusInternalServerError)
 		return
 	}
-	runCmd("systemctl", "enable", "--now", "libvirtd")
+	if eout, err := runCmd("systemctl", "enable", "--now", "libvirtd"); err != nil {
+		jsonErr(w, "Zainstalowano, ale uruchomienie libvirtd nie powiodło się: "+dockerCommandError(eout, err), http.StatusInternalServerError)
+		return
+	}
 
 	// Zapisz domyślną konfigurację jeśli nie istnieje
 	if _, err := os.Stat(kvmConfigPath); os.IsNotExist(err) {
-		saveKVMConfig(loadKVMConfig())
+		if err := saveKVMConfig(loadKVMConfig()); err != nil {
+			jsonErr(w, "Zapis konfiguracji KVM nie powiódł się: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 
 	jsonOK(w, map[string]any{"status": "ok", "output": out})
@@ -1147,7 +1182,10 @@ func (s *Server) handleKVMISODownload(w http.ResponseWriter, r *http.Request) {
 			Filename string `json:"filename"`
 			DestDir  string `json:"dest_dir"` // katalog docelowy — opcjonalny
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 		if req.URL == "" {
 			jsonErr(w, "url jest wymagane", http.StatusBadRequest)
 			return
@@ -1158,7 +1196,10 @@ func (s *Server) handleKVMISODownload(w http.ResponseWriter, r *http.Request) {
 		destDir := req.DestDir
 		if destDir == "" && len(cfg.ISOPaths) > 0 { destDir = cfg.ISOPaths[0] }
 		if destDir == "" { destDir = "/var/lib/libvirt/boot" }
-		os.MkdirAll(destDir, 0755)
+		if err := os.MkdirAll(destDir, 0755); err != nil {
+			jsonErr(w, "Nie udało się utworzyć katalogu: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 
 		// Nazwa pliku z URL jeśli nie podana
 		filename := req.Filename
@@ -1169,6 +1210,12 @@ func (s *Server) handleKVMISODownload(w http.ResponseWriter, r *http.Request) {
 			if idx := strings.Index(filename, "?"); idx >= 0 {
 				filename = filename[:idx]
 			}
+		}
+		// Tylko nazwa pliku — "../" w nazwie pozwalało zapisać plik poza katalogiem docelowym.
+		filename = filepath.Base(filename)
+		if filename == "." || filename == "/" || filename == ".." {
+			jsonErr(w, "nieprawidłowa nazwa pliku", http.StatusBadRequest)
+			return
 		}
 		if !strings.HasSuffix(strings.ToLower(filename), ".iso") {
 			filename += ".iso"

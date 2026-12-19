@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/mail"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -307,7 +308,10 @@ func (s *Server) handleWebmailLogin(w http.ResponseWriter, r *http.Request) {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Email == "" || req.Password == "" {
 		jsonErr(w, "email and password required", 400)
 		return
@@ -624,19 +628,69 @@ func (s *Server) handleWebmailSend(w http.ResponseWriter, r *http.Request) {
 		Subject  string `json:"subject"`
 		Body     string `json:"body"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 
 	if req.To == "" || req.Subject == "" {
 		jsonErr(w, "to and subject required", 400)
 		return
 	}
+	// To/Subject trafiają do nagłówków wiadomości (sendmail -t) — CR/LF pozwoliłby dopisać nagłówki (np. Bcc)
+	if strings.ContainsAny(req.To, "\r\n\x00") || strings.ContainsAny(req.Subject, "\r\n\x00") {
+		jsonErr(w, "Nieprawidłowy odbiorca lub temat", 400)
+		return
+	}
 
-	// Wyślij przez sendmail (funkcja z notifications.go)
-	if err := sendEmail(req.To, req.Subject, req.Body); err != nil {
+	// Nadawca musi się uwierzytelnić w IMAP — wcześniej dane logowania były ignorowane,
+	// więc każda sesja panelu mogła wysyłać pocztę jako serwer.
+	from := strings.ToLower(strings.TrimSpace(req.Email))
+	if from == "" || req.Password == "" {
+		jsonErr(w, "Zaloguj się do skrzynki, aby wysłać wiadomość", http.StatusUnauthorized)
+		return
+	}
+	if _, err := mail.ParseAddress(from); err != nil || strings.HasPrefix(from, "-") {
+		jsonErr(w, "Nieprawidłowy adres nadawcy", http.StatusBadRequest)
+		return
+	}
+	c, err := connectIMAP(from, req.Password)
+	if err != nil {
+		jsonErr(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	c.close()
+	if _, err := mail.ParseAddressList(req.To); err != nil {
+		jsonErr(w, "Nieprawidłowy adres odbiorcy", http.StatusBadRequest)
+		return
+	}
+	if err := webmailSendAs(from, req.To, req.Subject, req.Body); err != nil {
 		jsonOK(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	jsonOK(w, map[string]any{"ok": true})
+}
+
+// webmailSendAs wysyła wiadomość z adresu zalogowanej skrzynki (From i koperta -f).
+func webmailSendAs(from, to, subject, body string) error {
+	msg := "From: " + from + "\r\n" +
+		"To: " + to + "\r\n" +
+		"Subject: " + mime.QEncoding.Encode("utf-8", subject) + "\r\n" +
+		"Date: " + time.Now().Format(time.RFC1123Z) + "\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n" +
+		body + "\r\n"
+	for _, bin := range []string{"/usr/sbin/sendmail", "/usr/lib/sendmail", "/usr/bin/sendmail"} {
+		if _, err := os.Stat(bin); err != nil {
+			continue
+		}
+		cmd := exec.Command(bin, "-t", "-oi", "-f", from)
+		cmd.Stdin = strings.NewReader(msg)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("sendmail: %s", strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return fmt.Errorf("brak sendmail (zainstaluj Postfix)")
 }
 
 func (s *Server) handleWebmailDiag(w http.ResponseWriter, r *http.Request) {

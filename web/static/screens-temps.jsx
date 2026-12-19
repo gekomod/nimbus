@@ -526,11 +526,14 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ enable: next, preset }),
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Nie udało się zmienić trybu');
       if (d.auto !== undefined) setAutoMode(d.auto);
       if (d.preset) setPreset(d.preset);
-    } catch { setAutoMode(!next); }
+    } catch (e) {
+      setAutoMode(!next);
+      window.toast?.error('Nie udało się zmienić trybu Auto: ' + (e?.message || 'błąd'));
+    }
   };
 
   // Zmiana presetu — zapisuje od razu do backendu
@@ -778,9 +781,14 @@ const FanControl = ({ data, fans, setFans, autoMode, setAutoMode, i8kInstalled, 
             <div><div className="fan-section-title">Wentylatory fizyczne</div><div className="card-sub">{fans.length} wykrytych kanałów · {rpmKnownFans.length} z pomiarem RPM · {percentValues.length} z odczytem procentowym</div></div>
             <div className="card-actions">
               {data?.hwmon_fans && <button className="btn sm" onClick={async () => {
-                const r = await fetch('/api/fans/control',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({fan:0,pwm:128})});
-                const d = await r.json();
-                if (d.fans) setFans(d.fans);
+                try {
+                  const r = await fetch('/api/fans/control',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({fan:0,pwm:128})});
+                  const d = await r.json().catch(() => ({}));
+                  if (!r.ok || d.error) throw new Error(d.error || d.message || `HTTP ${r.status}`);
+                  if (d.fans) setFans(d.fans);
+                } catch (e) {
+                  window.toast?.error('Sterowanie wentylatorem nie powiodło się: ' + e.message);
+                }
               }}><Icon name="play" size={11}/> Uruchom (50%)</button>}
             </div>
           </div>
@@ -920,8 +928,13 @@ const SystemTemps = () => {
   const install = async () => {
     setInstalling(true);
     try {
-      await fetch('/api/temps/install', { method:'POST', credentials:'include' });
+      const r = await fetch('/api/temps/install', { method:'POST', credentials:'include' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) window.toast?.error('Instalacja nie powiodła się: ' + (d.error || `HTTP ${r.status}`));
+      else window.toast?.success('Zainstalowano narzędzia czujników');
       await load();
+    } catch (e) {
+      window.toast?.error('Błąd połączenia: ' + e.message);
     } finally { setInstalling(false); }
   };
 

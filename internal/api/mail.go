@@ -464,12 +464,60 @@ func saveMailDomains(domains []MailDomain) error {
 			lines = append(lines, d.Name+"\tOK")
 		}
 	}
-	os.WriteFile(postfixVirtualDomains, []byte(strings.Join(lines, "\n")+"\n"), 0644)
-	runCmd("postmap", postfixVirtualDomains)
+	if err := os.WriteFile(postfixVirtualDomains, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		return err
+	}
 	// Ustaw virtual_mailbox_domains w postfix jeśli jeszcze nie wskazuje na nasz plik
-	runCmd("postconf", "-e", "virtual_mailbox_domains=hash:"+postfixVirtualDomains)
-	runCmd("postfix", "reload")
+	if err := mailCmdSeq(
+		[]string{"postmap", postfixVirtualDomains},
+		[]string{"postconf", "-e", "virtual_mailbox_domains=hash:" + postfixVirtualDomains},
+	); err != nil {
+		return err
+	}
+	return postfixReload()
+}
+
+// Walidacja danych wejściowych trafiających do plików konfiguracyjnych Postfix.
+var mailDomainName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+var mailLocalPart = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
+var postsuperQueueID = regexp.MustCompile(`^[0-9A-Za-z]{5,32}$`)
+
+func validMailDomain(d string) bool { return len(d) <= 253 && mailDomainName.MatchString(d) }
+
+// mailSafeToken — pojedynczy token (bez białych znaków/znaków sterujących, nie zaczyna się od '-').
+func mailSafeToken(v string) bool {
+	if v == "" || strings.HasPrefix(v, "-") {
+		return false
+	}
+	for _, c := range v {
+		if c <= ' ' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// mailCmdSeq — uruchamia kolejne polecenia, zatrzymuje się na pierwszym błędzie.
+func mailCmdSeq(cmds ...[]string) error {
+	for _, c := range cmds {
+		if out, err := runCmd(c[0], c[1:]...); err != nil {
+			return fmt.Errorf("%s: %s", c[0], dockerCommandError(out, err))
+		}
+	}
 	return nil
+}
+
+// postfixReload — przeładowuje Postfix; zatrzymany Postfix nie jest błędem
+// (nowa konfiguracja zostanie wczytana przy starcie).
+func postfixReload() error {
+	out, err := runCmd("postfix", "reload")
+	if err == nil {
+		return nil
+	}
+	if _, stErr := runCmd("postfix", "status"); stErr != nil {
+		return nil
+	}
+	return fmt.Errorf("postfix reload: %s", dockerCommandError(out, err))
 }
 
 func readMailAccounts() []MailAccount {
@@ -571,9 +619,17 @@ func (s *Server) handleMailQueueAction(w http.ResponseWriter, r *http.Request) {
 		ID     string `json:"id"`
 		Action string `json:"action"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.ID == "" || req.Action == "" {
 		jsonErr(w, "id and action required", http.StatusBadRequest)
+		return
+	}
+	// "ALL" usunąłby/wstrzymał całą kolejkę — dopuszczamy tylko pojedyncze ID
+	if !postsuperQueueID.MatchString(req.ID) || strings.EqualFold(req.ID, "ALL") {
+		jsonErr(w, "Nieprawidłowe ID wiadomości", http.StatusBadRequest)
 		return
 	}
 	var out string
@@ -623,9 +679,12 @@ func (s *Server) handleMailDomains(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Name string `json:"name"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 		req.Name = strings.ToLower(strings.TrimSpace(req.Name))
-		if req.Name == "" || !strings.Contains(req.Name, ".") {
+		if req.Name == "" || !validMailDomain(req.Name) {
 			jsonErr(w, "invalid domain name", http.StatusBadRequest)
 			return
 		}
@@ -723,7 +782,10 @@ func (s *Server) handleMailAccountPassword(w http.ResponseWriter, r *http.Reques
 		Addr     string `json:"addr"`
 		Password string `json:"password"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	req.Addr = strings.ToLower(strings.TrimSpace(req.Addr))
 	if req.Addr == "" || req.Password == "" || strings.ContainsAny(req.Password,"\r\n\x00") {
 		jsonErr(w, "addr and password required", 400)
@@ -758,6 +820,7 @@ func (s *Server) handleMailAccountPassword(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err:=writeMailUsers([]byte(strings.Join(newLines,"\n")+"\n"));err!=nil{jsonErr(w,err.Error(),500);return}
+ // best-effort: plik haseł już zapisany; brak flush tylko opóźnia odświeżenie cache Dovecot
  mailRun("doveadm","auth","cache","flush",req.Addr)
  jsonOK(w,map[string]string{"status":"ok"})
 }
@@ -773,7 +836,10 @@ func (s *Server) handleMailAccounts(w http.ResponseWriter, r *http.Request) {
 			Password string `json:"password"`
 			MaxGB    int    `json:"max_gb"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 		req.Addr = strings.ToLower(strings.TrimSpace(req.Addr))
 		if req.Addr == "" || req.Password == "" || strings.ContainsAny(req.Password,"\r\n\x00") {
 			jsonErr(w, "addr and password required", http.StatusBadRequest)
@@ -814,6 +880,7 @@ func (s *Server) handleMailAccounts(w http.ResponseWriter, r *http.Request) {
         if err:=prepareNimbusMailbox(req.Addr);err!=nil{jsonErr(w,"Nie przygotowano skrzynki: "+err.Error(),500);return}
         next:=strings.TrimRight(string(existing),"\n")+"\n"+req.Addr+":"+hash+"\n"
         if err:=writeMailUsers([]byte(next));err!=nil{jsonErr(w,err.Error(),500);return}
+        // best-effort: konto już zapisane; flush tylko unieważnia cache Dovecot
         mailRun("doveadm","auth","cache","flush",req.Addr)
 
 		jsonOK(w, map[string]string{"status": "ok", "addr": req.Addr})
@@ -839,13 +906,24 @@ func (s *Server) handleMailAccountDelete(w http.ResponseWriter, r *http.Request)
 		jsonErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// Adres trafia do porównania i do doveadm — bez znaków sterujących, ":" i "-" na początku.
+	if strings.HasPrefix(addr, "-") || strings.ContainsAny(addr, ":\r\n\t /") || !strings.Contains(addr, "@") {
+		jsonErr(w, "nieprawidłowy adres", http.StatusBadRequest)
+		return
+	}
 	var newLines []string
+	removed := 0
 	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), addr+":") {
-			newLines = append(newLines, line)
-		}
+		user, _, _ := strings.Cut(strings.TrimSpace(line), ":")
+		if strings.EqualFold(user, addr) { removed++; continue } // jak przy tworzeniu — bez rozróżniania wielkości liter
+		newLines = append(newLines, line)
+	}
+	if removed == 0 {
+		jsonErr(w, "konto nie istnieje", http.StatusNotFound)
+		return
 	}
 	if err:=writeMailUsers([]byte(strings.Join(newLines,"\n")));err!=nil{jsonErr(w,err.Error(),500);return}
+ // best-effort: wpis już usunięty; flush tylko unieważnia cache Dovecot
  mailRun("doveadm","auth","cache","flush",addr)
 	jsonOK(w, map[string]string{"status": "ok"})
 }
@@ -859,7 +937,10 @@ func (s *Server) handleMailService(w http.ResponseWriter, r *http.Request) {
 		Service string `json:"service"`
 		Action  string `json:"action"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	allowed := map[string]bool{"postfix": true, "dovecot": true, "spamassassin": true, "clamav-daemon": true}
 	allowedActions := map[string]bool{"start": true, "stop": true, "restart": true, "reload": true}
 	if !allowed[req.Service] || !allowedActions[req.Action] {
@@ -957,10 +1038,13 @@ func (s *Server) handlePostfixConfig(w http.ResponseWriter, r *http.Request) {
 		req.Value = clean
 		out, err := runCmd("postconf", "-e", req.Key+"="+req.Value)
 		if err != nil {
-			jsonErr(w, out, 500)
+			jsonErr(w, dockerCommandError(out, err), 500)
 			return
 		}
-		runCmd("postfix", "reload")
+		if err := postfixReload(); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok", "key": req.Key, "value": req.Value})
 	default:
 		jsonErr(w, "method not allowed", 405)
@@ -981,27 +1065,43 @@ func (s *Server) handlePostfixSASL(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, "invalid JSON", 400)
 		return
 	}
+	req.Relay = strings.TrimSpace(req.Relay)
+	req.User = strings.TrimSpace(req.User)
 	if req.Relay == "" || req.User == "" || req.Password == "" {
 		jsonErr(w, "relay, user and password required", 400)
 		return
 	}
-	line := req.Relay + " " + req.User + ":" + req.Password + "\n"
-	if err := os.WriteFile("/etc/postfix/sasl_passwd", []byte(line), 0600); err != nil {
+	if !mailSafeToken(req.Relay) || strings.HasPrefix(req.Relay, "$") || !mailSafeToken(req.User) || strings.ContainsAny(req.Password, "\r\n\x00") {
+		jsonErr(w, "Nieprawidłowy relay, użytkownik lub hasło (niedozwolone spacje/znaki nowej linii)", 400)
+		return
+	}
+	if err := applyPostfixSASL(req.Relay, req.User, req.Password); err != nil {
 		jsonErr(w, err.Error(), 500)
 		return
 	}
-	if out, err := runCmd("postmap", "/etc/postfix/sasl_passwd"); err != nil {
-		jsonErr(w, out, 500)
+	if err := postfixReload(); err != nil {
+		jsonErr(w, err.Error(), 500)
 		return
 	}
-	runCmd("postconf", "-e", "relayhost="+req.Relay)
-	runCmd("postconf", "-e", "smtp_sasl_auth_enable=yes")
-	runCmd("postconf", "-e", "smtp_sasl_password_maps=hash:/etc/postfix/sasl_passwd")
-	runCmd("postconf", "-e", "smtp_sasl_security_options=noanonymous")
-	runCmd("postconf", "-e", "smtp_tls_security_level=encrypt")
-	runCmd("postconf", "-e", "smtp_tls_CAfile=/etc/ssl/certs/ca-certificates.crt")
-	runCmd("postfix", "reload")
 	jsonOK(w, map[string]string{"status": "ok"})
+}
+
+// applyPostfixSASL — zapisuje sasl_passwd i ustawia relay z uwierzytelnianiem SASL.
+func applyPostfixSASL(relay, user, password string) error {
+	line := relay + " " + user + ":" + password + "\n"
+	if err := os.WriteFile("/etc/postfix/sasl_passwd", []byte(line), 0600); err != nil {
+		return err
+	}
+	return mailCmdSeq(
+		[]string{"postmap", "/etc/postfix/sasl_passwd"},
+		[]string{"postconf", "-e",
+			"relayhost=" + relay,
+			"smtp_sasl_auth_enable=yes",
+			"smtp_sasl_password_maps=hash:/etc/postfix/sasl_passwd",
+			"smtp_sasl_security_options=noanonymous",
+			"smtp_tls_security_level=encrypt",
+			"smtp_tls_CAfile=/etc/ssl/certs/ca-certificates.crt"},
+	)
 }
 
 func (s *Server) handlePostfixApplyProfile(w http.ResponseWriter, r *http.Request) {
@@ -1029,39 +1129,59 @@ func (s *Server) handlePostfixApplyProfile(w http.ResponseWriter, r *http.Reques
 		"sendgrid": "[smtp.sendgrid.net]:587",
 		"mailgun":  "[smtp.mailgun.org]:587",
 	}
+	req.Hostname = strings.ToLower(strings.TrimSpace(req.Hostname))
+	req.Domain = strings.ToLower(strings.TrimSpace(req.Domain))
+	req.User = strings.TrimSpace(req.User)
+	if req.Hostname != "" && !validMailDomain(req.Hostname) {
+		jsonErr(w, "Nieprawidłowa nazwa hosta", 400)
+		return
+	}
+	if req.Domain != "" && !validMailDomain(req.Domain) {
+		jsonErr(w, "Nieprawidłowa domena", 400)
+		return
+	}
+	if (req.User != "" && !mailSafeToken(req.User)) || strings.ContainsAny(req.Password, "\r\n\x00") {
+		jsonErr(w, "Nieprawidłowy użytkownik lub hasło (niedozwolone spacje/znaki nowej linii)", 400)
+		return
+	}
 	if req.Hostname != "" {
-		if h, err := sanitizePostfixValue(req.Hostname); err == nil && h != "" {
-			runCmd("postconf", "-e", "myhostname="+h)
-			req.Hostname = h
+		if err := mailCmdSeq([]string{"postconf", "-e", "myhostname=" + req.Hostname}); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
 		}
 	}
 	if req.Domain != "" {
-		if d, err := sanitizePostfixValue(req.Domain); err == nil && d != "" {
-			runCmd("postconf", "-e", "myorigin="+d)
-			runCmd("postconf", "-e", "mydomain="+d)
-			req.Domain = d
-		}
 		canonical := "/etc/postfix/sender_canonical"
-		os.WriteFile(canonical, []byte("root\t root@"+req.Domain+"\n"), 0644)
-		runCmd("postmap", canonical)
-		runCmd("postconf", "-e", "sender_canonical_maps=hash:"+canonical)
+		if err := os.WriteFile(canonical, []byte("root\t root@"+req.Domain+"\n"), 0644); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
+		if err := mailCmdSeq(
+			[]string{"postconf", "-e", "myorigin=" + req.Domain, "mydomain=" + req.Domain},
+			[]string{"postmap", canonical},
+			[]string{"postconf", "-e", "sender_canonical_maps=hash:" + canonical},
+		); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
 	}
 	relay, ok := relays[req.Profile]
 	if ok && req.User != "" && req.Password != "" {
-		line := relay + " " + req.User + ":" + req.Password + "\n"
-		os.WriteFile("/etc/postfix/sasl_passwd", []byte(line), 0600)
-		runCmd("postmap", "/etc/postfix/sasl_passwd")
-		runCmd("postconf", "-e", "relayhost="+relay)
-		runCmd("postconf", "-e", "smtp_sasl_auth_enable=yes")
-		runCmd("postconf", "-e", "smtp_sasl_password_maps=hash:/etc/postfix/sasl_passwd")
-		runCmd("postconf", "-e", "smtp_sasl_security_options=noanonymous")
-		runCmd("postconf", "-e", "smtp_tls_security_level=encrypt")
-		runCmd("postconf", "-e", "smtp_tls_CAfile=/etc/ssl/certs/ca-certificates.crt")
+		if err := applyPostfixSASL(relay, req.User, req.Password); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
 	} else if req.Profile == "local" {
-		runCmd("postconf", "-e", "relayhost=")
-		runCmd("postconf", "-e", "smtp_sasl_auth_enable=no")
+		if err := mailCmdSeq([]string{"postconf", "-e", "relayhost=", "smtp_sasl_auth_enable=no"}); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
 	}
-	runCmd("postfix", "reload")
+	if err := postfixReload(); err != nil {
+		jsonErr(w, err.Error(), 500)
+		return
+	}
+	// best-effort: ponowna próba wysyłki kolejki; konfiguracja jest już zastosowana
 	runCmd("postfix", "flush")
 	jsonOK(w, map[string]string{"status": "ok", "profile": req.Profile})
 }
@@ -1117,20 +1237,39 @@ func (s *Server) handlePostfixFix(w http.ResponseWriter, r *http.Request) {
 		Hostname string `json:"hostname"` // np. mail.example.com
 		Domain   string `json:"domain"`   // np. example.com
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	req.Hostname = strings.ToLower(strings.TrimSpace(req.Hostname))
+	req.Domain = strings.ToLower(strings.TrimSpace(req.Domain))
+	if req.Hostname != "" && !validMailDomain(req.Hostname) {
+		jsonErr(w, "Nieprawidłowa nazwa hosta", 400)
+		return
+	}
+	if req.Domain != "" && !validMailDomain(req.Domain) {
+		jsonErr(w, "Nieprawidłowa domena", 400)
+		return
+	}
 
 	fixed := []string{}
 
 	// Napraw myhostname jeśli jest $myhostname lub bez domeny
 	if req.Hostname != "" {
-		runCmd("postconf", "-e", "myhostname="+req.Hostname)
+		if err := mailCmdSeq([]string{"postconf", "-e", "myhostname=" + req.Hostname}); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
 		fixed = append(fixed, "myhostname="+req.Hostname)
 	} else {
 		// Spróbuj pobrać hostname systemu
 		if h, err := runCmd("hostname", "-f"); err == nil {
-			h = strings.TrimSpace(h)
-			if h != "" && strings.Contains(h, ".") {
-				runCmd("postconf", "-e", "myhostname="+h)
+			h = strings.ToLower(strings.TrimSpace(h))
+			if h != "" && strings.Contains(h, ".") && validMailDomain(h) {
+				if err := mailCmdSeq([]string{"postconf", "-e", "myhostname=" + h}); err != nil {
+					jsonErr(w, err.Error(), 500)
+					return
+				}
 				fixed = append(fixed, "myhostname="+h)
 				req.Hostname = h
 			}
@@ -1138,19 +1277,19 @@ func (s *Server) handlePostfixFix(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Napraw myorigin
-	if req.Domain != "" {
-		runCmd("postconf", "-e", "myorigin="+req.Domain)
-		runCmd("postconf", "-e", "mydomain="+req.Domain)
-		fixed = append(fixed, "myorigin="+req.Domain)
-	} else if req.Hostname != "" {
+	if req.Domain == "" && req.Hostname != "" {
 		// Wyciągnij domenę z hostname
 		parts := strings.SplitN(req.Hostname, ".", 2)
-		if len(parts) == 2 {
+		if len(parts) == 2 && validMailDomain(parts[1]) {
 			req.Domain = parts[1]
-			runCmd("postconf", "-e", "myorigin="+req.Domain)
-			runCmd("postconf", "-e", "mydomain="+req.Domain)
-			fixed = append(fixed, "myorigin="+req.Domain)
 		}
+	}
+	if req.Domain != "" {
+		if err := mailCmdSeq([]string{"postconf", "-e", "myorigin=" + req.Domain, "mydomain=" + req.Domain}); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
+		fixed = append(fixed, "myorigin="+req.Domain)
 	}
 
 	// Napraw sender_canonical — root@debian → root@domain
@@ -1158,16 +1297,28 @@ func (s *Server) handlePostfixFix(w http.ResponseWriter, r *http.Request) {
 		canonical := "/etc/postfix/sender_canonical"
 		content := "root\t root@" + req.Domain + "\n"
 		content += "@debian\t @" + req.Domain + "\n"
-		os.WriteFile(canonical, []byte(content), 0644)
-		runCmd("postmap", canonical)
-		runCmd("postconf", "-e", "sender_canonical_maps=hash:"+canonical)
+		if err := os.WriteFile(canonical, []byte(content), 0644); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
+		if err := mailCmdSeq(
+			[]string{"postmap", canonical},
+			[]string{"postconf", "-e", "sender_canonical_maps=hash:" + canonical},
+		); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
 		fixed = append(fixed, "sender_canonical: root@debian → root@"+req.Domain)
 	}
 
 	// Wyczyść bounced wiadomości z błędem $myhostname
+	// best-effort: sprzątanie kolejki, brak takich wiadomości nie jest błędem
 	runCmd("postsuper", "-d", "ALL", "bounce")
 
-	runCmd("postfix", "reload")
+	if err := postfixReload(); err != nil {
+		jsonErr(w, err.Error(), 500)
+		return
+	}
 
 	jsonOK(w, map[string]any{
 		"status": "ok",
@@ -1185,6 +1336,12 @@ func (s *Server) handleMailDNSDiag(w http.ResponseWriter, r *http.Request) {
 	}
 	if domain == "" || strings.HasPrefix(domain, "$") {
 		jsonErr(w, "no domain configured", 400)
+		return
+	}
+	// Domena trafia jako argument do dig — odrzuć opcje (-f, +...) i inne śmieci
+	domain = strings.ToLower(domain)
+	if !validMailDomain(domain) {
+		jsonErr(w, "Nieprawidłowa domena", 400)
 		return
 	}
 
@@ -1280,24 +1437,60 @@ func (s *Server) handleMailAlias(w http.ResponseWriter, r *http.Request) {
 			From string `json:"from"`
 			To   string `json:"to"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
-		req.From = strings.TrimSpace(req.From)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		req.From = strings.ToLower(strings.TrimSpace(req.From))
 		req.To = strings.TrimSpace(req.To)
 		if req.From == "" || req.To == "" {
 			jsonErr(w, "from and to required", 400)
 			return
 		}
+		// /etc/aliases obsługuje "|polecenie", "/plik" i ":include:" — wykonywane jako root,
+		// więc dopuszczamy tylko nazwy lokalne i adresy e-mail.
+		if !mailLocalPart.MatchString(req.From) {
+			jsonErr(w, "Nieprawidłowa nazwa aliasu", 400)
+			return
+		}
+		var targets []string
+		for _, t := range strings.Split(req.To, ",") {
+			t = strings.ToLower(strings.TrimSpace(t))
+			if t == "" {
+				continue
+			}
+			if !mailLocalPart.MatchString(t) && (!mailboxAddress.MatchString(t) || strings.Contains(t, "..")) {
+				jsonErr(w, "Nieprawidłowy odbiorca aliasu: "+t, 400)
+				return
+			}
+			targets = append(targets, t)
+		}
+		if len(targets) == 0 {
+			jsonErr(w, "from and to required", 400)
+			return
+		}
+		req.To = strings.Join(targets, ", ")
 		// Dodaj lub zastąp istniejący alias
-		data, _ := os.ReadFile("/etc/aliases")
+		data, err := os.ReadFile("/etc/aliases")
+		if err != nil && !os.IsNotExist(err) {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
 		var lines []string
-		for _, line := range strings.Split(string(data), "\n") {
+		for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(line), req.From+":") {
 				lines = append(lines, line)
 			}
 		}
 		lines = append(lines, req.From+": "+req.To)
-		os.WriteFile("/etc/aliases", []byte(strings.Join(lines, "\n")+"\n"), 0644)
-		runCmd("newaliases")
+		if err := os.WriteFile("/etc/aliases", []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
+		if out, err := runCmd("newaliases"); err != nil {
+			jsonErr(w, dockerCommandError(out, err), 500)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 
 	default:

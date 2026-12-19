@@ -12,11 +12,38 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// Walidacja danych trafiających do crontaba / clamd.conf / argv skanera
+var (
+	clamCronFieldRe = regexp.MustCompile(`^[A-Za-z0-9*/,-]+$`)
+	clamIDRe        = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+)
+
+// clamValidPath — ścieżka absolutna (nie zaczyna się od '-'), bez znaków sterujących
+func clamValidPath(p string) bool {
+	return strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\x00\r\n")
+}
+
+// clamValidCron — 5 pól crona albo @reboot/@daily/…
+func clamValidCron(c string) bool {
+	if strings.ContainsAny(c, "\r\n%") { return false }
+	switch c {
+	case "@reboot", "@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly":
+		return true
+	}
+	f := strings.Fields(c)
+	if len(f) != 5 { return false }
+	for _, x := range f {
+		if !clamCronFieldRe.MatchString(x) { return false }
+	}
+	return true
+}
 
 // ── Struktury ──────────────────────────────────────────────────────────────────
 
@@ -277,12 +304,21 @@ func (s *Server) handleClamScan(w http.ResponseWriter, r *http.Request) {
 		req.Recursive = true
 		req.Archives = true
 		req.Priority = "normal"
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 
 		if req.Target == "" {
 			jsonErr(w, "target required", 400)
 			return
 		}
+		// Cel trafia jako argument clamscan — wymagaj ścieżki absolutnej (blokuje wstrzyknięcie opcji typu --remove)
+		if !clamValidPath(req.Target) {
+			jsonErr(w, "cel skanu musi być ścieżką absolutną", http.StatusBadRequest)
+			return
+		}
+		req.Target = filepath.Clean(req.Target)
 
 		scan := &ClamScan{
 			ID:      fmt.Sprintf("scan-%d", time.Now().UnixMilli()),
@@ -345,7 +381,7 @@ func runClamScan(scan *ClamScan, recursive, archives, pua bool, priority string)
 		scan.Output = "clamdscan/clamscan nie znaleziony"
 		return
 	}
-	args = append(args, scan.Target)
+	args = append(args, "--", scan.Target)
 
 	var cmd *exec.Cmd
 	scanner2 := "clamscan"
@@ -364,7 +400,12 @@ func runClamScan(scan *ClamScan, recursive, archives, pua bool, priority string)
 		return
 	}
 
-	cmd.Start()
+	if err := cmd.Start(); err != nil {
+		// Bez tej kontroli cmd.Process == nil → panic w goroutine i upadek całego serwera
+		scan.State = "error"
+		scan.Output = "nie udało się uruchomić " + scanner2 + ": " + err.Error()
+		return
+	}
 	scan.PID = cmd.Process.Pid
 
 	startTime := time.Now()
@@ -417,7 +458,10 @@ func saveQuarantineMeta(filePath, threat string) {
 	}
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
 	data, _ := json.Marshal(meta)
-	os.WriteFile(filepath.Join(quarantineDir, id+".meta"), data, 0600)
+	if err := os.WriteFile(filepath.Join(quarantineDir, id+".meta"), data, 0600); err != nil {
+		// Wywoływane z goroutine skanu — brak kanału do zwrócenia błędu, zostaw ślad w logu
+		fmt.Fprintf(os.Stderr, "clamav: zapis metadanych kwarantanny %s: %v\n", filePath, err)
+	}
 }
 
 // ── /api/clamav/scan/{id} ─────────────────────────────────────────────────────
@@ -548,27 +592,50 @@ func (s *Server) handleClamQuarantine(w http.ResponseWriter, r *http.Request) {
 			IDs    []string `json:"ids"`
 			Action string   `json:"action"` // "delete"|"restore"
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		// ID trafia do filepath.Join — bez walidacji "../../etc/passwd" usuwałby dowolny plik
+		for _, id := range req.IDs {
+			if !clamIDRe.MatchString(id) {
+				jsonErr(w, "nieprawidłowy identyfikator: "+id, http.StatusBadRequest)
+				return
+			}
+		}
 
+		var errs []string
 		for _, id := range req.IDs {
 			metaPath := filepath.Join(quarantineDir, id+".meta")
-			quarPath := filepath.Join(quarantineDir, id)
+			quarPath, origPath := clamQuarantineFile(id)
 
 			if req.Action == "restore" {
 				// Czytaj metadata żeby wiedzieć gdzie przywrócić
-				data, err := os.ReadFile(metaPath)
-				if err == nil {
-					var meta map[string]string
-					json.Unmarshal(data, &meta)
-					if origPath := meta["orig_path"]; origPath != "" {
-						os.MkdirAll(filepath.Dir(origPath), 0755)
-						os.Rename(quarPath, origPath)
-					}
+				if origPath == "" {
+					errs = append(errs, id+": brak oryginalnej ścieżki w metadanych")
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(origPath), 0755); err != nil {
+					errs = append(errs, id+": "+err.Error())
+					continue
+				}
+				if err := os.Rename(quarPath, origPath); err != nil {
+					errs = append(errs, id+": "+err.Error())
+					continue
 				}
 			} else {
-				os.Remove(quarPath)
+				if err := os.Remove(quarPath); err != nil && !os.IsNotExist(err) {
+					errs = append(errs, id+": "+err.Error())
+					continue
+				}
 			}
-			os.Remove(metaPath)
+			if err := os.Remove(metaPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, id+": "+err.Error())
+			}
+		}
+		if len(errs) > 0 {
+			jsonErr(w, strings.Join(errs, "; "), http.StatusInternalServerError)
+			return
 		}
 		jsonOK(w, map[string]string{"status": "ok"})
 
@@ -587,7 +654,9 @@ func (s *Server) handleClamSignatures(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]any{"signatures": sigs})
 	case http.MethodPost:
 		// Wymuś aktualizację
+		// Fire-and-forget: aktualizacja trwa długo, frontend odświeża listę sygnatur później
 		go func() {
+			// best-effort: restart usługi zwalnia blokadę bazy przed ręcznym freshclam
 			runCmd("systemctl", "restart", "clamav-freshclam")
 			time.Sleep(2 * time.Second)
 			runCmd("freshclam", "--no-dns")
@@ -608,10 +677,10 @@ func loadClamSchedules() []ClamSchedule {
 	return schedules
 }
 
-func saveClamSchedules(schedules []ClamSchedule) {
-	os.MkdirAll("/var/lib/nimbus", 0755)
+func saveClamSchedules(schedules []ClamSchedule) error {
+	if err := os.MkdirAll("/var/lib/nimbus", 0755); err != nil { return err }
 	data, _ := json.MarshalIndent(schedules, "", "  ")
-	os.WriteFile(clamSchedulesFile, data, 0644)
+	return os.WriteFile(clamSchedulesFile, data, 0644)
 }
 
 func (s *Server) handleClamSchedules(w http.ResponseWriter, r *http.Request) {
@@ -620,7 +689,27 @@ func (s *Server) handleClamSchedules(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]any{"schedules": loadClamSchedules()})
 	case http.MethodPost:
 		var sch ClamSchedule
-		json.NewDecoder(r.Body).Decode(&sch)
+		if err := json.NewDecoder(r.Body).Decode(&sch); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		// Cron i Target trafiają do crontaba roota — ścisła walidacja przeciw wstrzyknięciu poleceń
+		if sch.ID != "" && !clamIDRe.MatchString(sch.ID) {
+			jsonErr(w, "nieprawidłowy identyfikator zadania", http.StatusBadRequest)
+			return
+		}
+		if sch.Cron != "" && !clamValidCron(sch.Cron) {
+			jsonErr(w, "nieprawidłowe wyrażenie cron", http.StatusBadRequest)
+			return
+		}
+		if sch.Target != "" && (!clamValidPath(sch.Target) || strings.ContainsAny(sch.Target, "%'")) {
+			jsonErr(w, "cel skanu musi być ścieżką absolutną (bez znaków % i ')", http.StatusBadRequest)
+			return
+		}
+		if sch.On && sch.Cron != "" && sch.Target == "" {
+			jsonErr(w, "brak celu skanu", http.StatusBadRequest)
+			return
+		}
 		schedules := loadClamSchedules()
 		if sch.ID == "" {
 			sch.ID = fmt.Sprintf("sch-%d", time.Now().UnixMilli())
@@ -632,29 +721,46 @@ func (s *Server) handleClamSchedules(w http.ResponseWriter, r *http.Request) {
 			schedules = append(schedules, sch)
 		}
 	schDone:
-		saveClamSchedules(schedules)
+		if err := saveClamSchedules(schedules); err != nil {
+			jsonErr(w, "zapis harmonogramu: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		// Aktualizuj crontab
-		updateClamCron(schedules)
+		if err := updateClamCron(schedules); err != nil {
+			jsonErr(w, "aktualizacja crontab: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	case http.MethodDelete:
 		var req struct{ ID string `json:"id"` }
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 		schedules := loadClamSchedules()
 		filtered := schedules[:0]
 		for _, s2 := range schedules {
 			if s2.ID != req.ID { filtered = append(filtered, s2) }
 		}
-		saveClamSchedules(filtered)
-		updateClamCron(filtered)
+		if err := saveClamSchedules(filtered); err != nil {
+			jsonErr(w, "zapis harmonogramu: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := updateClamCron(filtered); err != nil {
+			jsonErr(w, "aktualizacja crontab: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", 405)
 	}
 }
 
-func updateClamCron(schedules []ClamSchedule) {
+func updateClamCron(schedules []ClamSchedule) error {
 	// Usuń stare wpisy Nimbus
-	current, _ := runCmd("crontab", "-l")
+	// best-effort: "crontab -l" zwraca błąd, gdy root nie ma jeszcze crontaba
+	current, err := runCmd("crontab", "-l")
+	if err != nil { current = "" }
 	var lines []string
 	for _, line := range strings.Split(current, "\n") {
 		if !strings.Contains(line, "# nimbus-clamav") {
@@ -664,19 +770,23 @@ func updateClamCron(schedules []ClamSchedule) {
 	// Dodaj nowe
 	for _, sch := range schedules {
 		if !sch.On || sch.Cron == "" { continue }
-		lines = append(lines, fmt.Sprintf("%s clamdscan -r %s # nimbus-clamav %s", sch.Cron, sch.Target, sch.ID))
+		// Ponowna walidacja — plik harmonogramów mógł powstać przed wprowadzeniem walidacji
+		if !clamValidCron(sch.Cron) || !clamValidPath(sch.Target) || strings.ContainsAny(sch.Target, "%'") || !clamIDRe.MatchString(sch.ID) {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%s clamdscan -r -- '%s' # nimbus-clamav %s", sch.Cron, sch.Target, sch.ID))
 	}
-	newCron := strings.Join(lines, "\n") + "\n"
-	cmd := exec.Command("crontab", "-")
-	cmd.Stdin = strings.NewReader(newCron)
-	cmd.Run()
+	newCron := strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
+	out, err := runCmdInput(newCron, "crontab", "-")
+	if err != nil { return fmt.Errorf("%s", dockerCommandError(out, err)) }
+	return nil
 }
 
 // ── /api/clamav/logs ─────────────────────────────────────────────────────────
 
 func (s *Server) handleClamLogs(w http.ResponseWriter, r *http.Request) {
-	n := r.URL.Query().Get("n")
-	if n == "" { n = "100" }
+	n := "100"
+	if v, err := strconv.Atoi(r.URL.Query().Get("n")); err == nil && v > 0 && v <= 10000 { n = strconv.Itoa(v) }
 	lvl := r.URL.Query().Get("lvl")
 
 	type LogEntry struct {
@@ -746,18 +856,25 @@ func (s *Server) handleClamConfig(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var req map[string]string
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 		var msg []string
 
 		if v, ok := req["clamd"]; ok {
-			if err := os.WriteFile("/etc/clamav/clamd.conf", []byte(v), 0644); err == nil {
-				msg = append(msg, "clamd.conf zapisany")
+			if err := os.WriteFile("/etc/clamav/clamd.conf", []byte(v), 0644); err != nil {
+				jsonErr(w, "zapis clamd.conf: "+err.Error(), http.StatusInternalServerError)
+				return
 			}
+			msg = append(msg, "clamd.conf zapisany")
 		}
 		if v, ok := req["freshclam"]; ok {
-			if err := os.WriteFile("/etc/clamav/freshclam.conf", []byte(v), 0644); err == nil {
-				msg = append(msg, "freshclam.conf zapisany")
+			if err := os.WriteFile("/etc/clamav/freshclam.conf", []byte(v), 0644); err != nil {
+				jsonErr(w, "zapis freshclam.conf: "+err.Error(), http.StatusInternalServerError)
+				return
 			}
+			msg = append(msg, "freshclam.conf zapisany")
 		}
 		// Test składni
 		if _, action := req["action"]; action || req["action"] == "test" {
@@ -771,11 +888,11 @@ func (s *Server) handleClamConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		// Restart
 		if v := req["restart"]; v == "true" {
-			go func() {
-				time.Sleep(500 * time.Millisecond)
-				runCmd("systemctl", "restart", "clamav-daemon")
-			}()
-			msg = append(msg, "restart zaplanowany")
+			if out, err := runCmd("systemctl", "restart", "clamav-daemon"); err != nil {
+				jsonErr(w, "konfiguracja zapisana, ale restart clamav-daemon nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+				return
+			}
+			msg = append(msg, "clamav-daemon zrestartowany")
 		}
 		jsonOK(w, map[string]any{"status": "ok", "msgs": msg})
 	default:
@@ -792,7 +909,16 @@ func (s *Server) handleClamService(w http.ResponseWriter, r *http.Request) {
 		Action  string `json:"action"`  // "start"|"stop"|"restart"|"reload"
 	}
 	req.Action = "restart"
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	switch req.Action {
+	case "start", "stop", "restart", "reload", "enable", "disable":
+	default:
+		jsonErr(w, "nieprawidłowa akcja", http.StatusBadRequest)
+		return
+	}
 
 	serviceMap := map[string]string{
 		"daemon":    "clamav-daemon",
@@ -806,17 +932,27 @@ func (s *Server) handleClamService(w http.ResponseWriter, r *http.Request) {
 	} else if svc, ok := serviceMap[req.Service]; ok {
 		services = []string{svc}
 	} else {
-		services = []string{req.Service}
+		// Wcześniej dowolna nazwa trafiała do systemctl — pozwalaj tylko na usługi ClamAV
+		jsonErr(w, "nieznana usługa: "+req.Service, http.StatusBadRequest)
+		return
 	}
 
 	var results []string
+	failed := false
 	for _, svc := range services {
 		out, err := runCmd("systemctl", req.Action, svc)
 		if err != nil {
-			results = append(results, svc+": błąd — "+out)
+			failed = true
+			results = append(results, svc+": błąd — "+dockerCommandError(out, err))
 		} else {
 			results = append(results, svc+": "+req.Action+" OK")
 		}
+	}
+	if failed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]any{"status": "error", "error": strings.Join(results, " · "), "results": results})
+		return
 	}
 	jsonOK(w, map[string]any{"status": "ok", "results": results})
 }
@@ -838,7 +974,21 @@ func (s *Server) handleClamOnAccess(w http.ResponseWriter, r *http.Request) {
 				Mode string `json:"mode"`
 			} `json:"paths"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		// Wartości trafiają jako linie clamd.conf — znak nowej linii pozwoliłby dopisać dowolną dyrektywę
+		if req.MaxSize != "" && !regexp.MustCompile(`^[0-9]+[KMkm]?$`).MatchString(req.MaxSize) {
+			jsonErr(w, "nieprawidłowy maksymalny rozmiar pliku", http.StatusBadRequest)
+			return
+		}
+		for _, p := range req.Paths {
+			if !clamValidPath(p.P) {
+				jsonErr(w, "nieprawidłowa ścieżka: "+p.P, http.StatusBadRequest)
+				return
+			}
+		}
 
 		// Zaktualizuj clamd.conf
 		data, err := os.ReadFile("/etc/clamav/clamd.conf")
@@ -881,13 +1031,36 @@ func (s *Server) handleClamOnAccess(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		os.WriteFile("/etc/clamav/clamd.conf", []byte(strings.Join(newLines, "\n")), 0644)
+		if err := os.WriteFile("/etc/clamav/clamd.conf", []byte(strings.Join(newLines, "\n")), 0644); err != nil {
+			jsonErr(w, "zapis clamd.conf: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		// Restart
-		runCmd("systemctl", "restart", "clamav-daemon")
+		if out, err := runCmd("systemctl", "restart", "clamav-daemon"); err != nil {
+			jsonErr(w, "konfiguracja zapisana, ale restart clamav-daemon nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", 405)
 	}
+}
+
+// clamQuarantineFile zwraca ścieżkę pliku w kwarantannie i jego oryginalną ścieżkę.
+// clamscan --move zapisuje plik pod oryginalną nazwą, nie pod ID metadanych.
+func clamQuarantineFile(id string) (quarPath, origPath string) {
+	quarPath = filepath.Join(quarantineDir, id)
+	var meta map[string]string
+	if data, err := os.ReadFile(filepath.Join(quarantineDir, id+".meta")); err == nil {
+		json.Unmarshal(data, &meta)
+	}
+	origPath = meta["orig_path"]
+	if _, err := os.Stat(quarPath); err != nil && origPath != "" {
+		if alt := filepath.Join(quarantineDir, filepath.Base(origPath)); alt != quarantineDir {
+			if _, err2 := os.Stat(alt); err2 == nil { quarPath = alt }
+		}
+	}
+	return quarPath, origPath
 }
 
 // ── /api/clamav/virustotal ──────────────────────────────────────────────────
@@ -895,17 +1068,40 @@ func (s *Server) handleClamOnAccess(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClamVirusTotal(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", 405); return }
 	var req struct {
+		ID   string `json:"id"`   // ID w kwarantannie — plik jest już przeniesiony z oryginalnej ścieżki
 		File string `json:"file"`
 		Hash string `json:"hash"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	if req.Hash != "" && !regexp.MustCompile(`^[A-Fa-f0-9]{32,64}$`).MatchString(req.Hash) {
+		jsonErr(w, "nieprawidłowy skrót", http.StatusBadRequest)
+		return
+	}
 
+	if req.Hash == "" && req.ID != "" {
+		if !clamIDRe.MatchString(req.ID) {
+			jsonErr(w, "nieprawidłowy identyfikator", http.StatusBadRequest)
+			return
+		}
+		req.File, _ = clamQuarantineFile(req.ID)
+	}
+	if req.File != "" && !filepath.IsAbs(req.File) {
+		jsonErr(w, "ścieżka musi być bezwzględna", http.StatusBadRequest)
+		return
+	}
 	// Oblicz SHA256 jeśli nie podano
 	if req.Hash == "" && req.File != "" {
-		out, err := runCmd("sha256sum", req.File)
-		if err == nil {
-			req.Hash = strings.Fields(out)[0]
+		out, err := runCmd("sha256sum", "--", req.File)
+		if f := strings.Fields(out); err == nil && len(f) > 0 {
+			req.Hash = f[0]
 		}
+	}
+	if req.Hash == "" {
+		jsonErr(w, "nie udało się obliczyć skrótu pliku", http.StatusInternalServerError)
+		return
 	}
 
 	jsonOK(w, map[string]any{

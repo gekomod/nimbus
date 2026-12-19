@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -36,6 +37,13 @@ type NotifChannel struct {
 }
 
 // displayTarget zwraca czytelny opis dla UI
+// jsonBody — poprawnie zakodowany JSON (wcześniej "%s" psuło treść z cudzysłowem
+// albo nową linią, a %q generuje escape'y Go, nie JSON).
+func jsonBody(v map[string]any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
 func (ch NotifChannel) displayTarget() string {
 	switch ch.Type {
 	case "telegram":
@@ -308,7 +316,7 @@ func (s *Server) handleNotifChannelTest(w http.ResponseWriter, r *http.Request) 
 		} else {
 			cfg.Channels[i].LastTest = "FAIL · " + now
 		}
-		saveNotifConfig(cfg)
+		saveNotifConfig(cfg) // best-effort: zapis tylko znacznika ostatniego testu
 		jsonOK(w, map[string]any{
 			"ok":       ok,
 			"lastTest": cfg.Channels[i].LastTest,
@@ -390,12 +398,12 @@ func testNotifChannel(ch NotifChannel) (bool, string) {
 		if ch.Target == "" {
 			return false, "Brakuje Webhook URL"
 		}
-		body := fmt.Sprintf(`{"content":"%s"}`, msg)
+		body := jsonBody(map[string]any{"content": msg})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
 			"-d", body,
 			"--max-time", "8",
-			ch.Target)
+			"--url", ch.Target)
 		if err != nil {
 			return false, "curl error: " + out
 		}
@@ -405,12 +413,12 @@ func testNotifChannel(ch NotifChannel) (bool, string) {
 		if ch.Target == "" {
 			return false, "Brakuje Webhook URL"
 		}
-		body := fmt.Sprintf(`{"text":"%s"}`, msg)
+		body := jsonBody(map[string]any{"text": msg})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
 			"-d", body,
 			"--max-time", "8",
-			ch.Target)
+			"--url", ch.Target)
 		if err != nil {
 			return false, "curl error: " + out
 		}
@@ -440,13 +448,13 @@ func testNotifChannel(ch NotifChannel) (bool, string) {
 		if ch.Target == "" || ch.APIToken == "" {
 			return false, "Brakuje URL serwera lub API Token"
 		}
-		url := strings.TrimRight(ch.Target, "/") + "/message?token=" + ch.APIToken
-		body := fmt.Sprintf(`{"title":"NimbusNAS Test","message":"%s","priority":5}`, msg)
+		gotifyURL := strings.TrimRight(ch.Target, "/") + "/message?token=" + url.QueryEscape(ch.APIToken)
+		body := jsonBody(map[string]any{"title": "NimbusNAS Test", "message": msg, "priority": 5})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
 			"-d", body,
 			"--max-time", "8",
-			url)
+			"--url", gotifyURL)
 		if err != nil {
 			return false, "curl error: " + out
 		}
@@ -456,15 +464,12 @@ func testNotifChannel(ch NotifChannel) (bool, string) {
 		if ch.Target == "" {
 			return false, "Brakuje URL webhooka"
 		}
-		body := fmt.Sprintf(
-			`{"event":"test","source":"NimbusNAS","channel":"%s","message":"%s","ts":"%s"}`,
-			ch.Name, msg, time.Now().Format(time.RFC3339),
-		)
+		body := jsonBody(map[string]any{"event": "test", "source": "NimbusNAS", "channel": ch.Name, "message": msg, "ts": time.Now().Format(time.RFC3339)})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
 			"-d", body,
 			"--max-time", "8",
-			ch.Target)
+			"--url", ch.Target)
 		if err != nil {
 			return false, "curl error: " + out
 		}
@@ -626,18 +631,18 @@ func sendNotifChannel(ch NotifChannel, msg string) (bool, string) {
 
 	case "discord":
 		if ch.Target == "" { return false, "brak webhook URL" }
-		body := fmt.Sprintf(`{"content":%q}`, msg)
+		body := jsonBody(map[string]any{"content": msg})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
-			"-d", body, "--max-time", "10", ch.Target)
+			"-d", body, "--max-time", "10", "--url", ch.Target)
 		return err == nil, out
 
 	case "slack":
 		if ch.Target == "" { return false, "brak webhook URL" }
-		body := fmt.Sprintf(`{"text":%q}`, msg)
+		body := jsonBody(map[string]any{"text": msg})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
-			"-d", body, "--max-time", "10", ch.Target)
+			"-d", body, "--max-time", "10", "--url", ch.Target)
 		return err == nil, out
 
 	case "email":
@@ -657,20 +662,19 @@ func sendNotifChannel(ch NotifChannel, msg string) (bool, string) {
 
 	case "gotify":
 		if ch.Target == "" || ch.APIToken == "" { return false, "brak konfiguracji" }
-		url  := strings.TrimRight(ch.Target, "/") + "/message?token=" + ch.APIToken
-		body := fmt.Sprintf(`{"title":"NimbusNAS Alert","message":%q,"priority":8}`, msg)
+		gotifyURL := strings.TrimRight(ch.Target, "/") + "/message?token=" + url.QueryEscape(ch.APIToken)
+		body := jsonBody(map[string]any{"title": "NimbusNAS Alert", "message": msg, "priority": 8})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
-			"-d", body, "--max-time", "10", url)
+			"-d", body, "--max-time", "10", "--url", gotifyURL)
 		return err == nil, out
 
 	case "webhook":
 		if ch.Target == "" { return false, "brak URL" }
-		body := fmt.Sprintf(`{"source":"NimbusNAS","message":%q,"ts":%q}`,
-			msg, time.Now().Format(time.RFC3339))
+		body := jsonBody(map[string]any{"source": "NimbusNAS", "message": msg, "ts": time.Now().Format(time.RFC3339)})
 		out, err := runCmd("curl", "-sf", "-X", "POST",
 			"-H", "Content-Type: application/json",
-			"-d", body, "--max-time", "10", ch.Target)
+			"-d", body, "--max-time", "10", "--url", ch.Target)
 		return err == nil, out
 	}
 	return false, "nieznany typ"
@@ -690,7 +694,7 @@ func notifAddHistory(rule, sev, msg, ch string, delivered bool) {
 	cfg.History = append([]NotifHistoryEntry{entry}, cfg.History...)
 	// Ogranicz historię do 200 wpisów
 	if len(cfg.History) > 200 { cfg.History = cfg.History[:200] }
-	saveNotifConfig(cfg)
+	saveNotifConfig(cfg) // best-effort: historia nie może blokować wysyłki powiadomień
 }
 
 // handleNotifFire — endpoint POST /api/notifications/fire (dla startup.go)
@@ -701,7 +705,7 @@ func (s *Server) handleNotifFire(w http.ResponseWriter, r *http.Request) {
 		Message  string `json:"message"`
 		Severity string `json:"severity"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	if req.Title == "" { jsonErr(w, "title required", http.StatusBadRequest); return }
 	if req.Severity == "" { req.Severity = "info" }
 
@@ -729,7 +733,7 @@ func (s *Server) handleNotifDefaultRules(w http.ResponseWriter, r *http.Request)
 			added++
 		}
 	}
-	saveNotifConfig(cfg)
+	if err := saveNotifConfig(cfg); err != nil { jsonErr(w, "zapis nieudany: "+err.Error(), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "added": added})
 }
 
@@ -745,6 +749,6 @@ func notifUpdateRuleTriggered(ruleID, timestamp string) {
 		}
 	}
 	if changed {
-		saveNotifConfig(cfg)
+		saveNotifConfig(cfg) // best-effort: tylko znacznik czasu wyzwolenia reguły
 	}
 }

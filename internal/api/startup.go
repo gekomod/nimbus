@@ -42,7 +42,9 @@ func saveStartupState() {
 	if err != nil {
 		return
 	}
-	os.WriteFile(startupStateFile, data, 0644)
+	if err := os.WriteFile(startupStateFile, data, 0644); err != nil {
+		log.Printf("[startup] zapis stanu: %v", err) // best-effort: migawka stanu przed restartem
+	}
 }
 
 // loadStartupState wczytuje poprzedni stan z dysku.
@@ -133,7 +135,7 @@ func importZFSPools() {
 		log.Printf("[startup] ZFS import zakończony: %s", strings.TrimSpace(out))
 	}
 
-	// Dodatkowo: załaduj klucze szyfrowania jeśli są (cicha próba)
+	// best-effort: załaduj klucze szyfrowania jeśli są (cicha próba)
 	runCmd("zfs", "load-key", "-a")
 
 	// Zamontuj wszystkie datasety
@@ -281,12 +283,12 @@ func loadStartupConfig() {
 	json.Unmarshal(data, &startupCfg)
 }
 
-func saveStartupConfig() {
+func saveStartupConfig() error {
 	startupCfgMu.Lock()
 	data, _ := json.MarshalIndent(startupCfg, "", "  ")
 	startupCfgMu.Unlock()
-	os.MkdirAll("/etc/nas-panel", 0755)
-	os.WriteFile(startupCfgPath, data, 0644)
+	if err := os.MkdirAll("/etc/nas-panel", 0755); err != nil { return err }
+	return os.WriteFile(startupCfgPath, data, 0644)
 }
 
 func getStartupConfig() StartupConfig {
@@ -321,7 +323,9 @@ func (s *Server) handleStartupConfig(w http.ResponseWriter, r *http.Request) {
 		startupCfgMu.Lock()
 		startupCfg = cfg
 		startupCfgMu.Unlock()
-		saveStartupConfig()
+		if err := saveStartupConfig(); err != nil {
+			jsonErr(w, "Nie udało się zapisać konfiguracji: "+err.Error(), http.StatusInternalServerError); return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -385,7 +389,7 @@ func importZFSPoolsCfg(cfg StartupConfig) {
 	}
 
 	if cfg.ZfsLoadKey {
-		runCmd("zfs", "load-key", "-a")
+		runCmd("zfs", "load-key", "-a") // best-effort: brak zaszyfrowanych datasetów też zwraca błąd; mount poniżej raportuje skutek
 	}
 
 	mountResult := ""
@@ -515,7 +519,11 @@ func scanCurrentNFSMounts() []NFSMount {
 }
 
 // saveNFSMounts zapisuje aktualnie zamontowane udziały do pliku JSON
+var nfsMountsMu sync.Mutex
+
 func saveNFSMounts() error {
+	nfsMountsMu.Lock()
+	defer nfsMountsMu.Unlock()
 	mounts := scanCurrentNFSMounts()
 	os.MkdirAll("/var/lib/nimbus", 0755)
 	data, err := json.MarshalIndent(mounts, "", "  ")
@@ -632,6 +640,35 @@ func (s *Server) handleStartupNFSEntries(w http.ResponseWriter, r *http.Request)
 		}
 		mounts := loadSavedNFSMounts()
 		jsonOK(w, map[string]any{"status": "ok", "saved": len(mounts)})
+	case http.MethodDelete:
+		// Usuń jeden wpis z listy automatycznego montowania (bez odmontowywania).
+		target := r.URL.Query().Get("target")
+		if target == "" {
+			jsonErr(w, "target required", http.StatusBadRequest)
+			return
+		}
+		nfsMountsMu.Lock()
+		defer nfsMountsMu.Unlock()
+		mounts := loadSavedNFSMounts()
+		kept := make([]NFSMount, 0, len(mounts))
+		for _, m := range mounts {
+			if m.Target != target {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) == len(mounts) {
+			jsonErr(w, "wpis nie istnieje", http.StatusNotFound)
+			return
+		}
+		data, err := json.MarshalIndent(kept, "", "  ")
+		if err == nil {
+			err = os.WriteFile(nfsMountsFile, data, 0644)
+		}
+		if err != nil {
+			jsonErr(w, "zapis "+nfsMountsFile+": "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		jsonOK(w, map[string]any{"status": "ok", "saved": len(kept)})
 	default:
 		jsonErr(w, "method not allowed", 405)
 	}

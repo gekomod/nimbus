@@ -7,6 +7,18 @@ const Docker = window.Docker;
 const Terminal = window.Terminal;
 const Storage = window.Storage;
 
+// Mutujące żądanie: zwraca komunikat błędu albo null przy sukcesie
+const usersMutate = async (url, opts = {}) => {
+  try {
+    const r = await fetch(url, {method:'POST', credentials:'include', ...opts});
+    const d = await r.json().catch(()=>({}));
+    if (!r.ok || d.error) return d.error || `HTTP ${r.status}`;
+    return null;
+  } catch (e) {
+    return e.message || 'Błąd sieci';
+  }
+};
+
 const PERMISSIONS = [
   { id:'admin',    label:'Administracja systemem'    },
   { id:'storage',  label:'Magazyn i pule'            },
@@ -304,9 +316,17 @@ const Users = () => {
 
   const deleteUser = async (login) => {
     if (!confirm(`Usunąć użytkownika ${login}? Tej operacji nie można cofnąć.`)) return;
-    await fetch('/api/system/users/' + encodeURIComponent(login), {
-      method:'DELETE', credentials:'include',
-    }).catch(()=>{});
+    try {
+      const r = await fetch('/api/system/users/' + encodeURIComponent(login), {
+        method:'DELETE', credentials:'include',
+      });
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+    } catch (e) {
+      window.toast?.error('Nie udało się usunąć użytkownika: ' + e.message);
+      return;
+    }
+    window.toast?.success(`Usunięto użytkownika ${login}`);
     const updated = users.filter(u => u.login !== login);
     setUsers(updated);
     storeSet('USERS', updated);
@@ -480,13 +500,19 @@ const Settings = () => {
 
   const saveGeneral = async () => {
     setSaving(true);
-    await fetch('/system/settings', {
-      method:'POST', credentials:'include',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({hostname, timezone: tz}),
-    }).catch(()=>{});
+    try {
+      const r = await fetch('/system/settings', {
+        method:'POST', credentials:'include',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({hostname, timezone: tz}),
+      });
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success('Zapisano');
+    } catch (e) {
+      window.toast?.error('Błąd zapisu ustawień: ' + e.message);
+    }
     setSaving(false);
-    alert('Zapisano');
   };
 
   const TABS = [
@@ -615,11 +641,11 @@ const Settings = () => {
               <hr className="div"/>
               <div className="row gap-sm">
                 <button className="btn" style={{justifyContent:'flex-start',flex:1}}
-                  onClick={async()=>{if(confirm('Uruchomić ponownie?')){await fetch('/api/system-restart',{method:'POST',credentials:'include'});}}}>
+                  onClick={async()=>{if(confirm('Uruchomić ponownie?')){const err=await usersMutate('/api/system-restart');if(err)window.toast?.error('Nie udało się zrestartować: '+err);else window.toast?.success('Restart serwera zainicjowany');}}}>
                   <Icon name="restart" size={14}/> Uruchom ponownie
                 </button>
                 <button className="btn danger" style={{justifyContent:'flex-start',flex:1}}
-                  onClick={async()=>{if(confirm('Wyłączyć serwer?')){await fetch('/api/system-shutdown',{method:'POST',credentials:'include'});}}}>
+                  onClick={async()=>{if(confirm('Wyłączyć serwer?')){const err=await usersMutate('/api/system-shutdown');if(err)window.toast?.error('Nie udało się wyłączyć serwera: '+err);else window.toast?.success('Wyłączanie serwera zainicjowane');}}}>
                   <Icon name="power" size={14}/> Wyłącz
                 </button>
               </div>
@@ -676,9 +702,10 @@ const Settings = () => {
                 </div>
                 <button className="btn primary" onClick={async()=>{
                   if(confirm('Zainstalować dostępne aktualizacje?')) {
-                    await fetch('/system/updates/install',{method:'POST',credentials:'include',
+                    const err = await usersMutate('/system/updates/install',{
                       headers:{'Content-Type':'application/json'},body:'{"packages":[]}'});
-                    alert('Aktualizacja uruchomiona — sprawdź zakładkę Aktualizacje');
+                    if (err) window.toast?.error('Nie udało się uruchomić aktualizacji: ' + err);
+                    else window.toast?.success('Aktualizacja uruchomiona — sprawdź zakładkę Aktualizacje');
                   }
                 }}>Zainstaluj</button>
               </div>
@@ -739,27 +766,52 @@ const NFSStartupCard = ({ cfg, set, runNow }) => {
   };
 
   const mountNow = async (m) => {
-    await fetch('/api/nfs/mount', {
-      method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source: m.source, target: m.target, fstype: m.fstype }),
-    });
-    setTimeout(load, 1500);
+    // Backend /api/nfs/mount obsługuje tylko NFS i oczekuje {server, export, target}
+    if (m.fstype && !String(m.fstype).startsWith('nfs')) {
+      window.toast?.warn(`Ręczne montowanie typu ${m.fstype} nie jest obsługiwane — użyj „Montuj teraz”`);
+      return;
+    }
+    const src = String(m.source || '');
+    const idx = src.lastIndexOf(':');
+    if (idx <= 0) {
+      window.toast?.error(`Nieprawidłowe źródło NFS: ${src}`);
+      return;
+    }
+    try {
+      const r = await fetch('/api/nfs/mount', {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ server: src.slice(0, idx), export: src.slice(idx + 1), target: m.target }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) window.toast?.error('Nie udało się zamontować: ' + (d.error || `HTTP ${r.status}`));
+      else window.toast?.success(`Zamontowano ${m.target}`);
+    } catch (e) {
+      window.toast?.error('Błąd połączenia: ' + e.message);
+    }
+    load();
   };
 
   const umountNow = async (target) => {
-    await fetch('/api/nfs/umount', {
-      method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target }),
-    });
-    setTimeout(load, 1500);
+    try {
+      const r = await fetch('/api/nfs/umount', {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) window.toast?.error('Nie udało się odmontować: ' + (d.error || `HTTP ${r.status}`));
+      else window.toast?.success(`Odmontowano ${target}`);
+    } catch (e) {
+      window.toast?.error('Błąd połączenia: ' + e.message);
+    }
+    load();
   };
 
   const removeEntry = async (target) => {
-    const updated = entries.filter(e => e.target !== target);
-    // Zapisz zaktualizowaną listę
-    await fetch('/api/startup/nfs', { method: 'POST', credentials: 'include' });
+    const err = await usersMutate('/api/startup/nfs?target=' + encodeURIComponent(target), { method: 'DELETE' });
+    if (err) window.toast?.error('Nie usunięto wpisu: ' + err);
+    else window.toast?.success('Usunięto z automatycznego montowania');
     load();
   };
 
@@ -895,11 +947,11 @@ const SettingsStartup = () => {
   const save = async () => {
     setSaving(true); setSaved(false);
     try {
-      await fetch('/api/startup/config', {
-        method: 'POST', credentials: 'include',
+      const err = await usersMutate('/api/startup/config', {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cfg),
       });
+      if (err) { window.toast?.error('Błąd zapisu ustawień uruchamiania: ' + err); return; }
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     } finally { setSaving(false); }
@@ -915,7 +967,9 @@ const SettingsStartup = () => {
   };
 
   const runNow = async (action) => {
-    await fetch(`/api/startup/${action}`, { method:'POST', credentials:'include' });
+    const err = await usersMutate(`/api/startup/${action}`);
+    if (err) window.toast?.error('Nie udało się uruchomić akcji: ' + err);
+    else window.toast?.success('Akcja uruchomiona');
     setTimeout(loadLog, 1500);
   };
 
@@ -1205,9 +1259,9 @@ const SettingsDocker = () => {
         <div className="row" style={{padding:'10px 16px',justifyContent:'space-between'}}>
           <div className="row gap-sm"><span className="dot pulse" style={{color:dockerStatus==='running'?'var(--ok)':'var(--warn)'}}/><span>Docker: <b>{dockerStatus==='running'?'Uruchomiony':'Zatrzymany'}</b></span></div>
           <div className="row gap-sm">
-            <button className="btn sm" onClick={async()=>{await fetch('/services/docker/start',{method:'POST',credentials:'include'});setDockerStatus('running');}}>Start</button>
-            <button className="btn sm" onClick={async()=>{await fetch('/services/docker/stop',{method:'POST',credentials:'include'});setDockerStatus('stopped');}}>Stop</button>
-            <button className="btn sm" onClick={async()=>{await fetch('/services/docker/restart',{method:'POST',credentials:'include'});setDockerStatus('running');}}>Restart</button>
+            <button className="btn sm" onClick={async()=>{const err=await usersMutate('/services/docker/start');if(err){window.toast?.error('Nie udało się uruchomić Dockera: '+err);return;}setDockerStatus('running');}}>Start</button>
+            <button className="btn sm" onClick={async()=>{const err=await usersMutate('/services/docker/stop');if(err){window.toast?.error('Nie udało się zatrzymać Dockera: '+err);return;}setDockerStatus('stopped');}}>Stop</button>
+            <button className="btn sm" onClick={async()=>{const err=await usersMutate('/services/docker/restart');if(err){window.toast?.error('Nie udało się zrestartować Dockera: '+err);return;}setDockerStatus('running');}}>Restart</button>
           </div>
         </div>
       </div>
@@ -1355,7 +1409,8 @@ const Settings2FA = () => {
 
   const startSetup = async () => {
     const r = await fetch('/api/totp/setup', {credentials:'include'});
-    const d = await r.json();
+    const d = await r.json().catch(()=>({}));
+    if (!r.ok || d.error) { flash(d.error || `HTTP ${r.status}`, true); return; }
     setSetupData(d); setSecret(d.secret); setStep('setup');
   };
 
@@ -1365,7 +1420,7 @@ const Settings2FA = () => {
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({secret, code}),
     });
-    const d = await r.json();
+    const d = await r.json().catch(()=>({}));
     if (!r.ok) { flash(d.error||'Błąd', true); return; }
     flash('✓ 2FA aktywowane!'); setStep('status'); setCode(''); load();
   };
@@ -1376,7 +1431,7 @@ const Settings2FA = () => {
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({code: disCode}),
     });
-    const d = await r.json();
+    const d = await r.json().catch(()=>({}));
     if (!r.ok) { flash(d.error||'Błąd', true); return; }
     flash('2FA wyłączone'); setStep('status'); setDisCode(''); load();
   };

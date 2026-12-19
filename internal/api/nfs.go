@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,6 +118,81 @@ func buildExportsLine(path string, clients []NFSExportClient) string {
 	return b.String()
 }
 
+// ─── Walidacja danych trafiających do /etc/exports i poleceń mount ──────────
+
+// Host w /etc/exports: IP, CIDR, nazwa hosta (z wildcardami), @netgroup, gss/krb5
+var nfsHostRe = regexp.MustCompile(`^[A-Za-z0-9*?.:/@_\[\]-]+$`)
+// Opcje eksportu/montowania: rw,sync,no_subtree_check,fsid=0,anonuid=1000,sec=krb5:krb5i
+var nfsOptsRe = regexp.MustCompile(`^[A-Za-z0-9_=,:./@+-]*$`)
+// Stary format: "host(opts)" lub "host"
+var nfsClientTokRe = regexp.MustCompile(`^([A-Za-z0-9*?.:/@_\[\]-]+)(\(([A-Za-z0-9_=,:./@+-]*)\))?$`)
+
+// nfsCleanPath — ścieżka musi być absolutna, bez białych znaków i znaków
+// specjalnych składni /etc/exports (inaczej można wstrzyknąć dodatkowy eksport)
+func nfsCleanPath(p string) (string, bool) {
+	if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n\v\f\"#()\\") {
+		return "", false
+	}
+	return filepath.Clean(p), true
+}
+
+// nfsArgvPath — ścieżka przekazywana jako argument polecenia (mount/umount):
+// absolutna (więc nie zaczyna się od '-'), bez znaków sterujących
+func nfsArgvPath(p string) (string, bool) {
+	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\x00\r\n") {
+		return "", false
+	}
+	return filepath.Clean(p), true
+}
+
+func nfsValidHost(h string) bool {
+	return h != "" && !strings.HasPrefix(h, "-") && nfsHostRe.MatchString(h)
+}
+
+func nfsValidOpts(o string) bool { return nfsOptsRe.MatchString(o) }
+
+func nfsValidClients(clients []NFSExportClient) bool {
+	for _, c := range clients {
+		if !nfsValidHost(c.Host) || !nfsValidOpts(c.Opts) {
+			return false
+		}
+	}
+	return true
+}
+
+// nfsValidLegacyOptions — stary format pola "options": "host(opts) host2(opts)"
+func nfsValidLegacyOptions(s string) bool {
+	if strings.ContainsAny(s, "\r\n") {
+		return false
+	}
+	for _, tok := range strings.Fields(s) {
+		m := nfsClientTokRe.FindStringSubmatch(tok)
+		if m == nil || strings.HasPrefix(m[1], "-") {
+			return false
+		}
+	}
+	return true
+}
+
+// nfsWriteExports zapisuje /etc/exports i przeładowuje eksporty.
+// Jeśli exportfs -ra się nie powiedzie, przywraca poprzednią zawartość pliku.
+func nfsWriteExports(newContent, oldContent string) error {
+	if err := writeFile("/etc/exports", newContent); err != nil {
+		return fmt.Errorf("zapis /etc/exports: %v", err)
+	}
+	out, err := runCmd("exportfs", "-ra")
+	if err == nil {
+		return nil
+	}
+	msg := "exportfs -ra: " + dockerCommandError(out, err)
+	if rerr := writeFile("/etc/exports", oldContent); rerr != nil {
+		return fmt.Errorf("%s (nie udało się przywrócić poprzedniego /etc/exports: %v)", msg, rerr)
+	}
+	// best-effort: ponowne załadowanie przywróconej konfiguracji
+	runCmd("exportfs", "-ra")
+	return fmt.Errorf("%s (przywrócono poprzedni /etc/exports)", msg)
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // NFS SERVER
 // ═══════════════════════════════════════════════════════════════════════════
@@ -202,12 +279,18 @@ func (s *Server) handleNFSServerToggle(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enable bool `json:"enable"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	svc := nfsSvc()
+	action := "disable"
 	if req.Enable {
-		runCmd("systemctl", "enable", "--now", svc)
-	} else {
-		runCmd("systemctl", "disable", "--now", svc)
+		action = "enable"
+	}
+	if out, err := runCmd("systemctl", action, "--now", svc); err != nil {
+		jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError)
+		return
 	}
 	jsonOK(w, map[string]any{
 		"status": "ok",
@@ -257,16 +340,31 @@ func (s *Server) handleNFSServerExports(w http.ResponseWriter, r *http.Request) 
 			jsonErr(w, "brak path", http.StatusBadRequest)
 			return
 		}
+		cleanPath, ok := nfsCleanPath(req.Path)
+		if !ok {
+			jsonErr(w, "nieprawidłowa ścieżka eksportu (wymagana ścieżka absolutna bez spacji i znaków specjalnych)", http.StatusBadRequest)
+			return
+		}
 		cur := readFileStr("/etc/exports")
 		var line string
 		if len(req.Clients) > 0 {
-			line = buildExportsLine(req.Path, req.Clients)
+			if !nfsValidClients(req.Clients) {
+				jsonErr(w, "nieprawidłowy host lub opcje eksportu", http.StatusBadRequest)
+				return
+			}
+			line = buildExportsLine(cleanPath, req.Clients)
 		} else {
 			// Stary format — path + options jako "host(opts)"
-			line = req.Path + "\t" + req.Options
+			if !nfsValidLegacyOptions(req.Options) {
+				jsonErr(w, "nieprawidłowe opcje eksportu", http.StatusBadRequest)
+				return
+			}
+			line = cleanPath + "\t" + req.Options
 		}
-		writeFile("/etc/exports", strings.TrimRight(cur, "\n")+"\n"+line+"\n")
-		runCmd("exportfs", "-ra")
+		if err := nfsWriteExports(strings.TrimRight(cur, "\n")+"\n"+line+"\n", cur); err != nil {
+			jsonErr(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 
 	default:
@@ -303,8 +401,10 @@ func (s *Server) handleNFSServerExportItem(w http.ResponseWriter, r *http.Reques
 			}
 			newLines = append(newLines, line)
 		}
-		writeFile("/etc/exports", strings.Join(newLines, "\n"))
-		runCmd("exportfs", "-ra")
+		if err := nfsWriteExports(strings.Join(newLines, "\n"), content); err != nil {
+			jsonErr(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 
 	case http.MethodPut:
@@ -312,7 +412,22 @@ func (s *Server) handleNFSServerExportItem(w http.ResponseWriter, r *http.Reques
 			Path    string           `json:"path"`
 			Clients []NFSExportClient `json:"clients"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if req.Path != "" {
+			p, ok := nfsCleanPath(req.Path)
+			if !ok {
+				jsonErr(w, "nieprawidłowa ścieżka eksportu (wymagana ścieżka absolutna bez spacji i znaków specjalnych)", http.StatusBadRequest)
+				return
+			}
+			req.Path = p
+		}
+		if !nfsValidClients(req.Clients) {
+			jsonErr(w, "nieprawidłowy host lub opcje eksportu", http.StatusBadRequest)
+			return
+		}
 		// Zastąp linię
 		var newLines []string
 		for _, line := range strings.Split(content, "\n") {
@@ -341,8 +456,10 @@ func (s *Server) handleNFSServerExportItem(w http.ResponseWriter, r *http.Reques
 			}
 			newLines = append(newLines, line)
 		}
-		writeFile("/etc/exports", strings.Join(newLines, "\n"))
-		runCmd("exportfs", "-ra")
+		if err := nfsWriteExports(strings.Join(newLines, "\n"), content); err != nil {
+			jsonErr(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 
 	default:
@@ -389,7 +506,9 @@ func (s *Server) handleNFSServerStats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleNFSServerLogs(w http.ResponseWriter, r *http.Request) {
 	n := "50"
 	if v := r.URL.Query().Get("n"); v != "" {
-		n = v
+		if k, err := strconv.Atoi(v); err == nil && k > 0 && k <= 10000 {
+			n = strconv.Itoa(k)
+		}
 	}
 	out, _ := runCmd("journalctl", "-u", nfsSvc(), "-n", n, "--no-pager", "--output=short-iso")
 	jsonOK(w, map[string]any{
@@ -547,27 +666,63 @@ func (s *Server) handleNFSServerConfig(w http.ResponseWriter, r *http.Request) {
 			Threads *int   `json:"threads"`
 			Domain  string `json:"domain"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if req.Threads != nil && (*req.Threads < 1 || *req.Threads > 1024) {
+			jsonErr(w, "liczba wątków musi być w zakresie 1–1024", http.StatusBadRequest)
+			return
+		}
+		if req.Domain != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`).MatchString(req.Domain) {
+			jsonErr(w, "nieprawidłowa domena NFSv4", http.StatusBadRequest)
+			return
+		}
+
+		if req.V3 != nil && req.V4 != nil && !*req.V3 && !*req.V4 {
+			jsonErr(w, "co najmniej jedna wersja NFS (v3 lub v4) musi być włączona", http.StatusBadRequest)
+			return
+		}
+		yn := func(b bool) string { if b { return "y" }; return "n" }
 
 		// Zastosuj zmiany do pliku konfiguracyjnego
 		content := readFileStr(cfgPath)
-		if req.Threads != nil {
+		if strings.HasSuffix(cfgPath, "nfs.conf") {
+			// /etc/nfs.conf to INI z sekcjami — opcje serwera należą do [nfsd]
+			// (wcześniej RPCNFSDCOUNT= lądował na końcu pliku, poza sekcją, i był ignorowany).
+			if req.Threads != nil { content = setINISectionKey(content, "nfsd", "threads", strconv.Itoa(*req.Threads)) }
+			if req.V3 != nil { content = setINISectionKey(content, "nfsd", "vers3", yn(*req.V3)) }
+			if req.V4 != nil { content = setINISectionKey(content, "nfsd", "vers4", yn(*req.V4)) }
+			if req.UDP != nil { content = setINISectionKey(content, "nfsd", "udp", yn(*req.UDP)) }
+		} else if req.Threads != nil {
 			content = replaceOrAppendINI(content, "RPCNFSDCOUNT", strconv.Itoa(*req.Threads))
 		}
 
-		writeFile(cfgPath, content)
+		if err := writeFile(cfgPath, content); err != nil {
+			jsonErr(w, "zapis "+cfgPath+": "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 
 		// Zmień domenę idmapd
 		if req.Domain != "" {
 			idmapdPath := "/etc/idmapd.conf"
 			idmapd := readFileStr(idmapdPath)
-			idmapd = replaceOrAppendINI(idmapd, "Domain", req.Domain)
-			writeFile(idmapdPath, idmapd)
-			runCmd("systemctl", "restart", "nfs-idmapd")
+			idmapd = setINISectionKey(idmapd, "General", "Domain", req.Domain)
+			if err := writeFile(idmapdPath, idmapd); err != nil {
+				jsonErr(w, "zapis "+idmapdPath+": "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if out, err := runCmd("systemctl", "restart", "nfs-idmapd"); err != nil {
+				jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError)
+				return
+			}
 		}
 
 		// Restart NFS
-		runCmd("systemctl", "restart", nfsSvc())
+		if out, err := runCmd("systemctl", "restart", nfsSvc()); err != nil {
+			jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError)
+			return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 		return
 	}
@@ -677,6 +832,21 @@ func (s *Server) handleNFSMount(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, "server, export i target są wymagane", http.StatusBadRequest)
 		return
 	}
+	if !nfsValidHost(req.Server) {
+		jsonErr(w, "nieprawidłowy adres serwera", http.StatusBadRequest)
+		return
+	}
+	exp, ok1 := nfsArgvPath(req.Export)
+	tgt, ok2 := nfsArgvPath(req.Target)
+	if !ok1 || !ok2 {
+		jsonErr(w, "export i target muszą być ścieżkami absolutnymi", http.StatusBadRequest)
+		return
+	}
+	if !nfsValidOpts(req.Options) {
+		jsonErr(w, "nieprawidłowe opcje montowania", http.StatusBadRequest)
+		return
+	}
+	req.Export, req.Target = exp, tgt
 
 	// Utwórz punkt montowania jeśli nie istnieje
 	if err := os.MkdirAll(req.Target, 0755); err != nil {
@@ -690,8 +860,8 @@ func (s *Server) handleNFSMount(w http.ResponseWriter, r *http.Request) {
 	}
 	args = append(args, req.Server+":"+req.Export, req.Target)
 
-	if _, err := runCmd("mount", args...); err != nil {
-		jsonErr(w, "mount nieudany: "+err.Error(), http.StatusInternalServerError)
+	if out, err := runCmd("mount", args...); err != nil {
+		jsonErr(w, "mount nieudany: "+dockerCommandError(out, err), http.StatusInternalServerError)
 		return
 	}
 	jsonOK(w, map[string]string{"status": "ok"})
@@ -707,18 +877,27 @@ func (s *Server) handleNFSUmount(w http.ResponseWriter, r *http.Request) {
 		Target string `json:"target"`
 		Lazy   bool   `json:"lazy"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Target == "" {
 		jsonErr(w, "target wymagany", http.StatusBadRequest)
 		return
 	}
+	tgt, ok := nfsArgvPath(req.Target)
+	if !ok {
+		jsonErr(w, "nieprawidłowa ścieżka punktu montowania", http.StatusBadRequest)
+		return
+	}
+	req.Target = tgt
 	args := []string{}
 	if req.Lazy {
 		args = append(args, "-l")
 	}
 	args = append(args, req.Target)
-	if _, err := runCmd("umount", args...); err != nil {
-		jsonErr(w, "umount nieudany: "+err.Error(), http.StatusInternalServerError)
+	if out, err := runCmd("umount", args...); err != nil {
+		jsonErr(w, "umount nieudany: "+dockerCommandError(out, err), http.StatusInternalServerError)
 		return
 	}
 	jsonOK(w, map[string]string{"status": "ok"})
@@ -752,7 +931,10 @@ func (s *Server) handleNFSScanNetStart(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Network string `json:"network"` // "192.168.1.0/24"
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Network == "" {
 		// Spróbuj wykryć automatycznie z trasy domyślnej
 		req.Network = detectLocalNetwork()
@@ -762,6 +944,11 @@ func (s *Server) handleNFSScanNetStart(w http.ResponseWriter, r *http.Request) {
 	_, ipNet, err := net.ParseCIDR(req.Network)
 	if err != nil {
 		jsonErr(w, "nieprawidłowy zakres sieci: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	// Ogranicz rozmiar skanu (IPv4, maks. /16) — inaczej np. /8 to 16 mln hostów w pamięci
+	if ones, bits := ipNet.Mask.Size(); bits != 32 || bits-ones > 16 {
+		jsonErr(w, "obsługiwane są tylko sieci IPv4 nie większe niż /16", http.StatusBadRequest)
 		return
 	}
 
@@ -910,6 +1097,10 @@ func (s *Server) handleNFSScanIP(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, "ip wymagane", http.StatusBadRequest)
 		return
 	}
+	if !nfsValidHost(ip) {
+		jsonErr(w, "nieprawidłowy adres", http.StatusBadRequest)
+		return
+	}
 
 	out, err := showmountWithTimeout(ip, 5*time.Second)
 	var exports []string
@@ -946,6 +1137,10 @@ func (s *Server) handleNFSScanIP(w http.ResponseWriter, r *http.Request) {
 // GET /api/nfs/exports/{server} — alias dla scan-ip
 func (s *Server) handleNFSExports(w http.ResponseWriter, r *http.Request) {
 	srv := pathSuffix(r, "/api/nfs/exports/")
+	if !nfsValidHost(srv) {
+		jsonErr(w, "nieprawidłowy adres serwera", http.StatusBadRequest)
+		return
+	}
 	out, err := runCmd("showmount", "-e", srv)
 	jsonOK(w, map[string]any{
 		"server":  srv,
@@ -967,16 +1162,19 @@ func (s *Server) handleNFSServerInstall(w http.ResponseWriter, r *http.Request) 
     }
     
     // Zainstaluj pakiety NFS
+    // best-effort: nieudany update nie musi blokować instalacji z lokalnego cache
     runCmd("apt-get", "update")
     out, err := runCmd("apt-get", "install", "-y", "nfs-kernel-server", "nfs-common", "rpcbind")
     if err != nil {
-        jsonErr(w, "Installation failed: "+err.Error(), http.StatusInternalServerError)
+        jsonErr(w, "Installation failed: "+dockerCommandError(out, err), http.StatusInternalServerError)
         return
     }
     
     // Włącz i uruchom usługi
-    runCmd("systemctl", "enable", "nfs-server", "rpcbind")
-    runCmd("systemctl", "start", "nfs-server", "rpcbind")
+    if o, e := runCmd("systemctl", "enable", "--now", "nfs-server", "rpcbind"); e != nil {
+        jsonErr(w, "pakiety zainstalowane, ale uruchomienie usług NFS nie powiodło się: "+dockerCommandError(o, e), http.StatusInternalServerError)
+        return
+    }
     
     jsonOK(w, map[string]string{
         "status": "ok",
@@ -1066,4 +1264,57 @@ func (s *Server) handleNFSDiscoverStart(w http.ResponseWriter, r *http.Request) 
 }
 func (s *Server) handleNFSDiscoverStatus(w http.ResponseWriter, r *http.Request) {
 	s.handleNFSScanNetStatus(w, r)
+}
+
+// setINISectionKey ustawia key=value w sekcji [section] (tworzy sekcję, jeśli jej brak).
+// Zakomentowany wpis "# key=..." w tej sekcji zostaje zastąpiony.
+func setINISectionKey(content, section, key, value string) string {
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	if content == "" {
+		lines = nil
+	}
+	newLine := key + "=" + value
+	inSec, secEnd, commented := false, -1, -1
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+			if inSec {
+				break
+			}
+			inSec = strings.EqualFold(strings.Trim(t, "[] "), section)
+			if inSec {
+				secEnd = i
+			}
+			continue
+		}
+		if !inSec {
+			continue
+		}
+		if t != "" {
+			secEnd = i
+		}
+		raw := strings.TrimSpace(strings.TrimLeft(t, "#;"))
+		if kv := strings.SplitN(raw, "=", 2); len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), key) {
+			if !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, ";") {
+				lines[i] = newLine
+				return strings.Join(lines, "\n") + "\n"
+			}
+			if commented < 0 {
+				commented = i
+			}
+		}
+	}
+	if commented >= 0 {
+		lines[commented] = newLine
+		return strings.Join(lines, "\n") + "\n"
+	}
+	if secEnd >= 0 {
+		lines = append(lines[:secEnd+1], append([]string{newLine}, lines[secEnd+1:]...)...)
+		return strings.Join(lines, "\n") + "\n"
+	}
+	if len(lines) > 0 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, "["+section+"]", newLine)
+	return strings.Join(lines, "\n") + "\n"
 }

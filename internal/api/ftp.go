@@ -4,6 +4,8 @@ package api
 import (
     "encoding/json"
     "fmt"
+    "io"
+    "log"
     "net/http"
     "os"
     "os/exec"
@@ -54,21 +56,26 @@ func (s *Server) handleFTPToggle(w http.ResponseWriter, r *http.Request) {
     var req struct {
         Enable bool `json:"enable"`
     }
-    json.NewDecoder(r.Body).Decode(&req)
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        jsonErr(w, "invalid request", http.StatusBadRequest)
+        return
+    }
     
     // Znajdź zainstalowaną usługę
     for _, svc := range []string{"vsftpd", "proftpd", "pure-ftpd"} {
         if _, err := exec.LookPath(svc); err == nil {
-            if req.Enable {
-                runCmd("systemctl", "enable", "--now", svc)
-            } else {
-                runCmd("systemctl", "disable", "--now", svc)
+            action := "disable"
+            if req.Enable { action = "enable" }
+            if out, err := runCmd("systemctl", action, "--now", svc); err != nil {
+                jsonErr(w, svc+": "+dockerCommandError(out, err), http.StatusInternalServerError)
+                return
             }
-            break
+            jsonOK(w, map[string]string{"status": "ok"})
+            return
         }
     }
     
-    jsonOK(w, map[string]string{"status": "ok"})
+    jsonErr(w, "Brak zainstalowanego serwera FTP", http.StatusNotFound)
 }
 
 // handleFTPInstall - POST /api/services/ftp-sftp/install
@@ -81,18 +88,33 @@ func (s *Server) handleFTPInstall(w http.ResponseWriter, r *http.Request) {
     var req struct {
         Service string `json:"service"` // vsftpd, proftpd
     }
-    json.NewDecoder(r.Body).Decode(&req)
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+        jsonErr(w, "invalid request", http.StatusBadRequest)
+        return
+    }
     
     if req.Service == "" {
         req.Service = "vsftpd"
     }
+    switch req.Service {
+    case "vsftpd", "proftpd", "pure-ftpd":
+    default:
+        jsonErr(w, "nieobsługiwany serwer FTP", http.StatusBadRequest)
+        return
+    }
     
     // Zainstaluj
-    runCmd("apt-get", "update")
-    runCmd("apt-get", "install", "-y", req.Service)
+    runCmd("apt-get", "update") // best-effort: instalacja może się udać ze starym indeksem
+    if out, err := runCmd("apt-get", "install", "-y", req.Service); err != nil {
+        jsonErr(w, "Instalacja "+req.Service+" nie powiodła się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+        return
+    }
     
     // Podstawowa konfiguracja
-    setupBasicFTP(req.Service)
+    if err := setupBasicFTP(req.Service); err != nil {
+        jsonErr(w, "Zainstalowano, ale konfiguracja nie powiodła się: "+err.Error(), http.StatusInternalServerError)
+        return
+    }
     
     jsonOK(w, map[string]string{"status": "ok", "service": req.Service})
 }
@@ -301,7 +323,10 @@ func (s *Server) handleFTPCreateUser(w http.ResponseWriter, r *http.Request) {
         // Użytkownik istnieje - dodaj tylko do FTP
     } else {
         // Utwórz użytkownika systemowego
-        if out, err := runCmd("useradd", "-m", "-d", req.Root, "-s", "/bin/false", "--", req.Name); err != nil {
+        // Powłoka bez logowania, ale wpisana do /etc/shells — inaczej pam_shells w vsftpd
+        // odrzuca login (wcześniej /bin/false blokował użytkowników FTP).
+        shell := ftpNoLoginShell()
+        if out, err := runCmd("useradd", "-m", "-d", req.Root, "-s", shell, "--", req.Name); err != nil {
             jsonErr(w, "useradd: "+dockerCommandError(out, err), http.StatusInternalServerError)
             return
         }
@@ -315,14 +340,24 @@ func (s *Server) handleFTPCreateUser(w http.ResponseWriter, r *http.Request) {
     // Dodaj do listy użytkowników vsftpd
     f, err := os.OpenFile("/etc/vsftpd.userlist", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
     if err == nil {
-        f.WriteString(req.Name + "\n")
-        f.Close()
+        _, err = f.WriteString(req.Name + "\n")
+        if cerr := f.Close(); err == nil { err = cerr }
+    }
+    if err != nil {
+        jsonErr(w, "Nie udało się zapisać /etc/vsftpd.userlist: "+err.Error(), http.StatusInternalServerError)
+        return
     }
     
     // Utwórz katalog domowy jeśli nie istnieje
     if _, err := os.Stat(req.Root); os.IsNotExist(err) {
-        os.MkdirAll(req.Root, 0755)
-        runCmd("chown", req.Name+":"+req.Name, req.Root)
+        if err := os.MkdirAll(req.Root, 0755); err != nil {
+            jsonErr(w, "Nie udało się utworzyć katalogu: "+err.Error(), http.StatusInternalServerError)
+            return
+        }
+        if out, err := runCmd("chown", "--", req.Name+":"+req.Name, req.Root); err != nil {
+            jsonErr(w, "chown: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
     }
     
     jsonOK(w, map[string]any{
@@ -357,7 +392,10 @@ func (s *Server) handleFTPUserItem(w http.ResponseWriter, r *http.Request) {
                 lines = append(lines, line)
             }
         }
-        os.WriteFile("/etc/vsftpd.userlist", []byte(strings.Join(lines, "\n")), 0644)
+        if err := os.WriteFile("/etc/vsftpd.userlist", []byte(strings.Join(lines, "\n")), 0644); err != nil {
+            jsonErr(w, "Nie udało się zapisać /etc/vsftpd.userlist: "+err.Error(), http.StatusInternalServerError)
+            return
+        }
         
         jsonOK(w, map[string]string{"status": "ok"})
     } else {
@@ -410,10 +448,27 @@ func (s *Server) handleFTPKillConn(w http.ResponseWriter, r *http.Request) {
     var req struct {
         PID string `json:"pid"`
     }
-    json.NewDecoder(r.Body).Decode(&req)
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        jsonErr(w, "invalid request", http.StatusBadRequest)
+        return
+    }
     
-    if req.PID != "" {
-        runCmd("kill", req.PID)
+    // Tylko procesy serwera FTP — wcześniej dowolny PID (np. 1) trafiał do kill.
+    pid, err := strconv.Atoi(strings.TrimSpace(req.PID))
+    if err != nil || pid <= 1 {
+        jsonErr(w, "nieprawidłowy PID", http.StatusBadRequest)
+        return
+    }
+    comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+    switch strings.TrimSpace(string(comm)) {
+    case "vsftpd", "proftpd", "pure-ftpd":
+    default:
+        jsonErr(w, "PID nie należy do sesji FTP", http.StatusBadRequest)
+        return
+    }
+    if out, err := runCmd("kill", "--", strconv.Itoa(pid)); err != nil {
+        jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError)
+        return
     }
     
     jsonOK(w, map[string]string{"status": "ok"})
@@ -421,7 +476,14 @@ func (s *Server) handleFTPKillConn(w http.ResponseWriter, r *http.Request) {
 
 // handleFTPRepairConfig - POST
 func (s *Server) handleFTPRepairConfig(w http.ResponseWriter, r *http.Request) {
-    setupBasicFTP("vsftpd")
+    if r.Method != http.MethodPost {
+        jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
+        return
+    }
+    if err := setupBasicFTP("vsftpd"); err != nil {
+        jsonErr(w, err.Error(), http.StatusInternalServerError)
+        return
+    }
     jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -510,7 +572,7 @@ func ftpConfigSet(key, value string) error {
     return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644)
 }
 
-func setupBasicFTP(service string) {
+func setupBasicFTP(service string) error {
     if service == "vsftpd" {
         config := `listen=YES
 anonymous_enable=NO
@@ -539,8 +601,36 @@ rsa_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem
 rsa_private_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
 seccomp_sandbox=NO
 `
-        os.WriteFile("/etc/vsftpd.conf", []byte(config), 0644)
-        runCmd("systemctl", "enable", "vsftpd")
-        runCmd("systemctl", "start", "vsftpd")
+        if err := os.WriteFile("/etc/vsftpd.conf", []byte(config), 0644); err != nil { return err }
+        if out, err := runCmd("systemctl", "enable", "vsftpd"); err != nil { return fmt.Errorf("systemctl enable vsftpd: %s", dockerCommandError(out, err)) }
+        if out, err := runCmd("systemctl", "start", "vsftpd"); err != nil { return fmt.Errorf("systemctl start vsftpd: %s", dockerCommandError(out, err)) }
     }
+    return nil
+}
+
+// ftpNoLoginShell zwraca nologin (blokuje SSH/konsolę) i dopisuje go do /etc/shells,
+// żeby PAM vsftpd (pam_shells) przepuścił logowanie FTP.
+func ftpNoLoginShell() string {
+	shell := "/usr/sbin/nologin"
+	if _, err := os.Stat(shell); err != nil {
+		shell = "/sbin/nologin"
+	}
+	data, _ := os.ReadFile("/etc/shells")
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(l) == shell {
+			return shell
+		}
+	}
+	f, err := os.OpenFile("/etc/shells", os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
+	if err != nil {
+		log.Printf("ftp: nie można dopisać %s do /etc/shells: %v", shell, err)
+		return shell
+	}
+	defer f.Close()
+	prefix := ""
+	if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
+		prefix = "\n"
+	}
+	f.WriteString(prefix + shell + "\n")
+	return shell
 }

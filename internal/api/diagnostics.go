@@ -48,7 +48,7 @@ func (s *Server) handleDiagDebugLogs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDiagCreateTestLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	runCmd("logger", "-t", "nimbus-test", "Test log entry from Nimbus diagnostics")
+	if out, err := runCmd("logger", "-t", "nimbus-test", "Test log entry from Nimbus diagnostics"); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -107,10 +107,15 @@ func (s *Server) handleDiagProcesses(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDiagProcessKill(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	var req struct { PID string `json:"pid"`; Signal string `json:"signal"` }
-	json.NewDecoder(r.Body).Decode(&req)
-	sig := req.Signal; if sig == "" { sig = "15" }
-	if _, err := runCmd("kill", "-"+sig, req.PID); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+	// PID przychodzi z frontendu jako liczba — json.Number przyjmuje liczbę i napis.
+	var req struct { PID json.Number `json:"pid"`; Signal string `json:"signal"` }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	sig := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(req.Signal)), "SIG"); if sig == "" { sig = "15" }
+	// PID ≤ 1 (np. -1 = wszystkie procesy) i dowolne napisy jako sygnał były przekazywane do kill bez kontroli.
+	pid, err := strconv.Atoi(req.PID.String())
+	if err != nil || pid <= 1 { jsonErr(w, "nieprawidłowy PID", http.StatusBadRequest); return }
+	if !regexp.MustCompile(`^([0-9]{1,2}|[A-Z0-9+-]{2,10})$`).MatchString(sig) || strings.HasPrefix(sig, "-") { jsonErr(w, "nieprawidłowy sygnał", http.StatusBadRequest); return }
+	if out, err := runCmd("kill", "-"+sig, "--", strconv.Itoa(pid)); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -121,7 +126,7 @@ func (s *Server) handleDiagRemoteLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDiagRemoteLogsConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:  jsonOK(w, map[string]any{})
-	case http.MethodPost: jsonOK(w, map[string]string{"status": "ok"})
+	case http.MethodPost: jsonErr(w, "Zdalne logi nie są jeszcze obsługiwane — konfiguracja nie została zapisana", http.StatusNotImplemented) // wcześniej fałszywy sukces
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }

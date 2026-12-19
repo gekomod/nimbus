@@ -442,26 +442,49 @@ const UPSScreen = () => {
   };
 
   const serviceAction = async (service, action="restart") => {
-    const r=await fetch("/api/ups/service",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({service,action})});
-    const d=await r.json();
-    setCmdMsg("✅ "+d.results?.join(" · "));
+    try {
+      const r=await fetch("/api/ups/service",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({service,action})});
+      const d=await r.json().catch(()=>({}));
+      if (!r.ok || d.error) setCmdMsg("❌ "+(d.error || (d.results||[]).join(" · ") || `HTTP ${r.status}`));
+      else setCmdMsg("✅ "+((d.results||[]).join(" · ") || "OK"));
+    } catch(e) {
+      setCmdMsg("❌ Błąd połączenia: "+e.message);
+    }
     setTimeout(()=>{ setCmdMsg(""); loadStatus(); },3000);
   };
 
   const simulate = async (type) => {
     setSimMsg("⏳ Symulacja…");
-    const r=await fetch("/api/ups/simulate",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({type})});
-    const d=await r.json();
-    setSimMsg((d.status==="ok"?"✅ ":"⚠ ")+(d.message||d.status));
+    try {
+      const r=await fetch("/api/ups/simulate",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({type})});
+      const d=await r.json().catch(()=>({}));
+      if (!r.ok || d.error) setSimMsg("❌ "+(d.error || `HTTP ${r.status}`));
+      else setSimMsg((d.status==="ok"?"✅ ":"⚠ ")+(d.message||d.status));
+    } catch(e) {
+      setSimMsg("❌ Błąd połączenia: "+e.message);
+    }
     setTimeout(()=>setSimMsg(""),5000);
   };
 
   const saveRule = async (rule) => {
-    await fetch("/api/ups/rules",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify(rule)});
+    try {
+      const r=await fetch("/api/ups/rules",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify(rule)});
+      const d=await r.json().catch(()=>({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+    } catch(e) {
+      window.toast?.error("Nie udało się zapisać reguły: "+e.message);
+    }
     loadRules();
   };
   const deleteRule = async (id) => {
-    await fetch("/api/ups/rules",{method:"DELETE",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})});
+    try {
+      const r=await fetch("/api/ups/rules",{method:"DELETE",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})});
+      const d=await r.json().catch(()=>({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success("Reguła usunięta");
+    } catch(e) {
+      window.toast?.error("Nie udało się usunąć reguły: "+e.message);
+    }
     loadRules();
   };
   const toggleRule = async (rule) => saveRule({...rule, on: !rule.on});
@@ -511,8 +534,8 @@ const UPSScreen = () => {
     setRunning(cmd); setCmdMsg("");
     try {
       const r=await fetch("/api/ups/command",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({command:cmd})});
-      const d=await r.json();
-      setCmdMsg(d.status==="ok"?`✅ OK — ${d.response||cmd}`:`❌ ${d.error||"błąd"}`);
+      const d=await r.json().catch(()=>({}));
+      setCmdMsg(r.ok && d.status==="ok"?`✅ OK — ${d.response||cmd}`:`❌ ${d.error||`HTTP ${r.status}`}`);
       setTimeout(()=>setCmdMsg(""),5000);
     } catch(e){setCmdMsg("❌ Błąd");}
     finally{setRunning("");}
@@ -903,7 +926,7 @@ const UPSScreen = () => {
                     <td><span className="badge mono" style={{fontSize:10}}>{c.type}</span></td>
                     <td className="mono" style={{fontSize:11}}>{c.target||c.chat_id||c.user_key||"—"}</td>
                     <td style={{textAlign:"right"}}>
-                      <button className="icon-btn" title="Wyślij test" onClick={async()=>{ await fetch("/api/notifications/channels/"+c.id+"/test",{method:"POST",credentials:"include"}); }}><Icon name="send" size={12}/></button>
+                      <button className="icon-btn" title="Wyślij test" onClick={async()=>{ try { const r=await fetch("/api/notifications/channels/"+c.id+"/test",{method:"POST",credentials:"include"}); const d=await r.json().catch(()=>({})); if(!r.ok||d.error) throw new Error(d.error||`HTTP ${r.status}`); window.toast?.success("Wysłano wiadomość testową"); } catch(e) { window.toast?.error("Test kanału nie powiódł się: "+e.message); } }}><Icon name="send" size={12}/></button>
                       <button className="icon-btn" onClick={()=>{ window.location.hash="notifications"; }}><Icon name="edit" size={12}/></button>
                     </td>
                   </tr>

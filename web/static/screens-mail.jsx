@@ -154,19 +154,34 @@ const MailServer = () => {
   };
 
   const queueAction = async (id, action) => {
-    await fetch('/api/mail/queue/action', {
-      method:'POST', credentials:'include',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ id, action }),
-    });
+    // Backend przyjmuje tylko pojedyncze identyfikatory kolejki (ALL jest odrzucane)
+    if (!id || String(id).toUpperCase() === 'ALL') {
+      window.toast?.error('Nieprawidłowy identyfikator wiadomości w kolejce');
+      return;
+    }
+    try {
+      const r = await fetch('/api/mail/queue/action', {
+        method:'POST', credentials:'include',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ id, action }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+    } catch (e) {
+      window.toast?.error(`Kolejka (${action} ${id}): ${e.message}`);
+    }
     await load();
   };
 
   const queueFlush = async () => {
     setBusy('flush');
     try {
-      await fetch('/api/mail/queue/flush', { method:'POST', credentials:'include' });
+      const r = await fetch('/api/mail/queue/flush', { method:'POST', credentials:'include' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) window.toast?.error('Wymuszenie wysyłki kolejki nie powiodło się: ' + (d.error || `HTTP ${r.status}`));
       await load();
+    } catch (e) {
+      window.toast?.error('Wymuszenie wysyłki kolejki nie powiodło się: ' + e.message);
     } finally { setBusy(''); }
   };
 
@@ -506,8 +521,10 @@ const MailConfigEditor = ({ onReload, serviceAction }) => {
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ hostname, domain }),
       });
-      const d = await r.json();
-      if (d.status === 'ok') {
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error || d.status !== 'ok') {
+        setFixMsg('❌ Naprawa nie powiodła się: ' + (d.error || `HTTP ${r.status}`));
+      } else {
         setFixMsg('✅ Naprawiono: ' + (d.fixed || []).join(', '));
         // Odśwież diagnostykę
         const r2 = await fetch('/api/mail/postfix/diag', { credentials:'include' });
@@ -516,19 +533,23 @@ const MailConfigEditor = ({ onReload, serviceAction }) => {
         const d3 = await r3.json();
         if (d3.config) setPfCfg(d3.config);
       }
-    } catch(e) { setFixMsg('❌ Błąd'); }
+    } catch(e) { setFixMsg('❌ Błąd: ' + e.message); }
     finally { setFixing(false); }
   };
 
   const setKey = async (key, value) => {
     setSaving(key);
     try {
-      await fetch('/api/mail/postfix/config', {
+      const r = await fetch('/api/mail/postfix/config', {
         method:'POST', credentials:'include',
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ key, value }),
       });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
       setPfCfg(c => ({...c, [key]: value}));
+    } catch (e) {
+      window.toast?.error(`Nie zapisano ${key}: ${e.message}`);
     } finally { setSaving(''); }
   };
 
@@ -767,9 +788,14 @@ const MailDomainsTab = ({ domains, onReload }) => {
   const deleteDomain = async (name) => {
     setDeleting(name);
     try {
-      await fetch(`/api/mail/domains/${name}`, { method:'DELETE', credentials:'include' });
+      const r = await fetch(`/api/mail/domains/${encodeURIComponent(name)}`, { method:'DELETE', credentials:'include' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
       onReload();
-    } catch(e){setErr(e.message);} finally { setDeleting(''); }
+    } catch(e){
+      setErr('Nie usunięto domeny: ' + e.message);
+      window.toast?.error('Nie usunięto domeny ' + name + ': ' + e.message);
+    } finally { setDeleting(''); }
   };
 
   return (
@@ -1082,13 +1108,19 @@ const MailDNSPanel = () => {
     if (!newFrom || !newTo) return;
     setSaving(true);
     try {
-      await fetch('/api/mail/aliases', {
+      const r = await fetch('/api/mail/aliases', {
         method:'POST', credentials:'include',
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ from: newFrom, to: newTo }),
       });
+      const d = await r.json().catch(() => ({}));
+      // Backend waliduje nazwy i cele aliasów (bez |polecenie, /plik, :include:)
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success(`Dodano alias ${newFrom} → ${newTo}`);
       setNewFrom('root'); setNewTo('');
       load();
+    } catch (e) {
+      window.toast?.error('Nie dodano aliasu: ' + e.message);
     } finally { setSaving(false); }
   };
 

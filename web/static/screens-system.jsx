@@ -299,23 +299,33 @@ const Processes = () => {
   const totalMem = procs.reduce((s,p) => s + (p.mem||0), 0);
 
   const killProcess = async (pid, signal) => {
+    const numPid = Number(pid);
+    if (!Number.isInteger(numPid) || numPid <= 1) {
+      window.toast?.error(`Nieprawidłowy PID: ${pid}`);
+      return;
+    }
     try {
-      await fetch('/diagnostics/processes/kill', {
+      const r = await fetch('/diagnostics/processes/kill', {
         method: 'POST', credentials: 'include',
         headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({pid, signal}),
+        body: JSON.stringify({pid: numPid, signal}),
       });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success(`Wysłano SIG${signal} do procesu ${numPid}`);
       // Odśwież po 1s
       setTimeout(async () => {
-        const r = await fetch('/api/processes', {credentials:'include'});
-        if (r.ok) {
-          const raw = await r.json();
-          const parsed = parseProcs(raw);
-          if (parsed.length) setProcs(parsed);
-        }
+        try {
+          const r2 = await fetch('/api/processes', {credentials:'include'});
+          if (r2.ok) {
+            const raw = await r2.json();
+            const parsed = parseProcs(raw);
+            if (parsed.length) setProcs(parsed);
+          }
+        } catch (_) {}
       }, 1000);
     } catch(e) {
-      alert('Błąd: ' + e.message);
+      window.toast?.error(`Nie udało się wysłać sygnału do procesu ${numPid}: ` + e.message);
     }
   };
 
@@ -501,7 +511,10 @@ const Terminal = () => {
           headers:{'Content-Type':'application/json'},
           body: JSON.stringify({command: cmd, cwd}),
         });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!r.ok) {
+          const ed = await r.json().catch(() => ({}));
+          throw new Error(ed.error || `HTTP ${r.status}`);
+        }
         const data = await r.json();
 
         const output = (data.output || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -516,7 +529,7 @@ const Terminal = () => {
         return;
       } catch(e) {
         setApiOk(false);
-        appendLines(['[API niedostępne — przełączono na tryb lokalny]'], 'sys');
+        appendLines([`[API niedostępne (${e.message}) — przełączono na tryb lokalny]`], 'sys');
       }
     }
 

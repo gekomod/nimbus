@@ -198,7 +198,10 @@ func (s *Server) handleFilesRename(w http.ResponseWriter, r *http.Request) {
 		From string `json:"from"`
 		To   string `json:"to"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !filepath.IsAbs(req.From) || !filepath.IsAbs(req.To) {
+		jsonErr(w, "Podaj pełne ścieżki źródłową i docelową", http.StatusBadRequest)
+		return
+	}
 	if err := os.Rename(filepath.Clean(req.From), filepath.Clean(req.To)); err != nil {
 		jsonErr(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -218,7 +221,11 @@ func (s *Server) handleFilesChmod(w http.ResponseWriter, r *http.Request) {
 		Owner string `json:"owner"`
 		Group string `json:"group"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	// Pusta ścieżka dawała "." — zmiana uprawnień katalogu roboczego procesu.
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !filepath.IsAbs(req.Path) {
+		jsonErr(w, "Podaj pełną ścieżkę", http.StatusBadRequest)
+		return
+	}
 	clean := filepath.Clean(req.Path)
 
 	if req.Mode != "" {
@@ -546,7 +553,10 @@ func (s *Server) handlePkgInstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Name == "" {
 		jsonErr(w, "missing name", http.StatusBadRequest)
 		return
@@ -586,7 +596,10 @@ func (s *Server) handlePkgRemove(w http.ResponseWriter, r *http.Request) {
 		Name  string `json:"name"`
 		Purge bool   `json:"purge"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Name == "" {
 		jsonErr(w, "missing name", http.StatusBadRequest)
 		return
@@ -629,13 +642,20 @@ func (s *Server) handlePkgMarkManual(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if !aptPkgRE.MatchString(req.Name) {
 		jsonErr(w, "nieprawidłowa nazwa pakietu", http.StatusBadRequest)
 		return
 	}
 	out, err := runCmd("apt-mark", "manual", req.Name)
-	jsonOK(w, map[string]any{"ok": err == nil, "output": out})
+	if err != nil {
+		jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError)
+		return
+	}
+	jsonOK(w, map[string]any{"ok": true, "output": out})
 }
 
 // POST /api/packages/autoremove  — removes unused auto packages
@@ -651,7 +671,11 @@ func (s *Server) handlePkgAutoremove(w http.ResponseWriter, r *http.Request) {
 	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 	cmd.Stdout = &flushWriter{w: w, f: flusher, ok: canFlush}
 	cmd.Stderr = cmd.Stdout
-	cmd.Run()
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(w, "\n[ERROR] %v\n", err)
+	} else {
+		fmt.Fprintf(w, "\n[OK] Done.\n")
+	}
 	if canFlush {
 		flusher.Flush()
 	}
@@ -669,7 +693,11 @@ func (s *Server) handlePkgUpdate(w http.ResponseWriter, r *http.Request) {
 	cmd := exec.Command("apt-get", "update")
 	cmd.Stdout = &flushWriter{w: w, f: flusher, ok: canFlush}
 	cmd.Stderr = cmd.Stdout
-	cmd.Run()
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(w, "\n[ERROR] %v\n", err)
+	} else {
+		fmt.Fprintf(w, "\n[OK] Done.\n")
+	}
 	if canFlush {
 		flusher.Flush()
 	}

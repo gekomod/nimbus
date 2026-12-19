@@ -45,6 +45,7 @@ func (s *Server) handleDockerRestart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockerInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	// TODO: instalacja w tle bez raportowania błędu (fire-and-forget) — stan sprawdza status Dockera.
 	go runCmd("bash", "-c", "curl -fsSL https://get.docker.com | sh")
 	jsonOK(w, map[string]string{"status": "ok", "message": "Installing Docker..."})
 }
@@ -530,9 +531,9 @@ func createComposeStack(name, content string, deploy bool) (file string, output 
 func (s *Server) handleDockerComposeDeploy(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct{ File string `json:"file"` }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.File) == "" { jsonErr(w, "file required", http.StatusBadRequest); return }
 	out, err := runCmd("docker", "compose", "-f", req.File, "up", "-d")
-	if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "output": out})
 }
 

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,7 +37,14 @@ type DDNSEntry struct {
 
 type DDNSConfig struct {
 	Services []DDNSEntry `json:"services"`
+	// Interval — co ile minut serwer sam odświeża rekordy (0 = wyłączone).
+	Interval int `json:"interval,omitempty"`
 }
+
+// ddnsMu chroni plik konfiguracji przed równoczesnym zapisem z harmonogramu i z API.
+var ddnsMu sync.Mutex
+
+const legacyDDNSCron = "/etc/cron.d/nimbus-ddns"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -386,25 +395,24 @@ func (s *Server) handleDynDNSItem(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /network/dynamic-dns/update-all — aktualizuj wszystkie aktywne wpisy
-func (s *Server) handleDynDNSUpdateAll(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+type ddnsResult struct {
+	ID       string `json:"id"`
+	Hostname string `json:"hostname"`
+	Status   string `json:"status"`
+	Msg      string `json:"msg"`
+}
+
+// ddnsUpdateAll aktualizuje wszystkie włączone wpisy i zapisuje ich stan.
+func ddnsUpdateAll() (string, []ddnsResult, error) {
+	ddnsMu.Lock()
+	defer ddnsMu.Unlock()
 	cfg := loadDDNSConfig()
 	ip, err := getPublicIP()
 	if err != nil {
-		jsonErr(w, "nie można pobrać IP: "+err.Error(), http.StatusInternalServerError)
-		return
+		return "", nil, fmt.Errorf("nie można pobrać IP: %w", err)
 	}
 	now := time.Now().Format(time.RFC3339)
-	type Result struct {
-		ID       string `json:"id"`
-		Hostname string `json:"hostname"`
-		Status   string `json:"status"`
-		Msg      string `json:"msg"`
-	}
-	var results []Result
+	results := []ddnsResult{}
 	for i, entry := range cfg.Services {
 		if !entry.Enabled {
 			continue
@@ -413,16 +421,60 @@ func (s *Server) handleDynDNSUpdateAll(w http.ResponseWriter, r *http.Request) {
 		if err2 != nil {
 			cfg.Services[i].Status = "error"
 			cfg.Services[i].StatusMsg = err2.Error()
-			results = append(results, Result{entry.ID, entry.Hostname, "error", err2.Error()})
+			results = append(results, ddnsResult{entry.ID, entry.Hostname, "error", err2.Error()})
 		} else {
 			cfg.Services[i].Status = "active"
 			cfg.Services[i].StatusMsg = result
 			cfg.Services[i].LastIP = ip
-			results = append(results, Result{entry.ID, entry.Hostname, "active", result})
+			results = append(results, ddnsResult{entry.ID, entry.Hostname, "active", result})
 		}
 		cfg.Services[i].LastUpdate = now
 	}
-	saveDDNSConfig(cfg)
+	if err := saveDDNSConfig(cfg); err != nil {
+		return ip, results, fmt.Errorf("nie można zapisać stanu DDNS: %w", err)
+	}
+	return ip, results, nil
+}
+
+// startDDNSScheduler — wewnętrzny harmonogram zamiast crona. Poprzedni wpis w
+// /etc/cron.d wywoływał API z nieistniejącym ciasteczkiem sesji, więc nigdy nie działał.
+func startDDNSScheduler() {
+	// Stary, niedziałający wpis crona — przenieś jego interwał i usuń plik.
+	if content, err := os.ReadFile(legacyDDNSCron); err == nil {
+		n := 0
+		for _, line := range strings.Split(string(content), "\n") {
+			if strings.HasPrefix(line, "*/") { fmt.Sscanf(line, "*/%d", &n) }
+		}
+		ddnsMu.Lock()
+		cfg := loadDDNSConfig()
+		if cfg.Interval == 0 && n > 0 { cfg.Interval = n; saveDDNSConfig(cfg) }
+		ddnsMu.Unlock()
+		os.Remove(legacyDDNSCron)
+	}
+	go func() {
+		var last time.Time
+		for {
+			time.Sleep(time.Minute)
+			ddnsMu.Lock()
+			cfg := loadDDNSConfig()
+			ddnsMu.Unlock()
+			if cfg.Interval <= 0 || time.Since(last) < time.Duration(cfg.Interval)*time.Minute { continue }
+			last = time.Now()
+			if _, _, err := ddnsUpdateAll(); err != nil { log.Printf("ddns: %v", err) }
+		}
+	}()
+}
+
+func (s *Server) handleDynDNSUpdateAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ip, results, err := ddnsUpdateAll()
+	if err != nil {
+		jsonErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	jsonOK(w, map[string]any{"ip": ip, "updated": len(results), "results": results})
 }
 
@@ -440,60 +492,50 @@ func (s *Server) handleDynDNSInstallCron(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Interval int `json:"interval"` // minuty: 5, 15, 30, 60
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	if req.Interval > 60 {
+		jsonErr(w, "interwał musi mieć wartość 1–60 minut", http.StatusBadRequest)
+		return
+	}
 	if req.Interval <= 0 {
 		req.Interval = 5
 	}
 
-	// Sprawdź ścieżkę binarki
-	selfPath, _ := os.Executable()
-	if selfPath == "" {
-		selfPath = "/usr/local/bin/nimbus"
-	}
-
-	cronLine := fmt.Sprintf("*/%d * * * * root curl -sf -X POST http://localhost/network/dynamic-dns/update-all -H 'Cookie: session=$(cat /etc/nas-panel/.session 2>/dev/null)' > /dev/null 2>&1", req.Interval)
-	marker := "# NimbusNAS DynDNS"
-	cronFile := "/etc/cron.d/nimbus-ddns"
-
-	content := marker + "\n" + cronLine + "\n"
-	if err := os.WriteFile(cronFile, []byte(content), 0644); err != nil {
-		jsonErr(w, "nie można zapisać crona: "+err.Error(), http.StatusInternalServerError)
+	ddnsMu.Lock()
+	cfg := loadDDNSConfig()
+	cfg.Interval = req.Interval
+	err := saveDDNSConfig(cfg)
+	ddnsMu.Unlock()
+	if err != nil {
+		jsonErr(w, "nie można zapisać harmonogramu: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// Upewnij się że cron.d jest obsługiwane
-	runCmd("systemctl", "reload", "cron")
+	os.Remove(legacyDDNSCron)
 
 	jsonOK(w, map[string]any{
 		"installed": true,
-		"file":      cronFile,
 		"interval":  req.Interval,
-		"line":      cronLine,
+		"line":      ddnsScheduleLine(req.Interval),
 	})
 }
 
-// GET /network/dynamic-dns/cron-status
+func ddnsScheduleLine(interval int) string {
+	return fmt.Sprintf("*/%d * * * * nimbus: aktualizacja Dynamic DNS (harmonogram wewnętrzny)", interval)
+}
+
 func (s *Server) handleDynDNSCronStatus(w http.ResponseWriter, r *http.Request) {
-	cronFile := "/etc/cron.d/nimbus-ddns"
-	content := readFileStr(cronFile)
-	installed := content != ""
-
-	interval := 5
-	if installed {
-		for _, line := range strings.Split(content, "\n") {
-			if strings.HasPrefix(line, "*/") {
-				var n int
-				fmt.Sscanf(line, "*/%d", &n)
-				if n > 0 {
-					interval = n
-				}
-			}
-		}
-	}
-
+	cfg := loadDDNSConfig()
+	installed := cfg.Interval > 0
+	interval := cfg.Interval
+	if !installed { interval = 5 }
+	content := ""
+	if installed { content = ddnsScheduleLine(cfg.Interval) }
 	jsonOK(w, map[string]any{
 		"installed": installed,
 		"interval":  interval,
-		"file":      cronFile,
 		"content":   content,
 	})
 }

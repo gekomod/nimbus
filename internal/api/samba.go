@@ -56,14 +56,23 @@ func (s *Server) handleSambaToggle(w http.ResponseWriter, r *http.Request) {
     var req struct {
         Enable bool `json:"enable"`
     }
-    json.NewDecoder(r.Body).Decode(&req)
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        jsonErr(w, "invalid request", http.StatusBadRequest)
+        return
+    }
     
     if req.Enable {
-        runCmd("systemctl", "enable", "--now", "smbd")
-        runCmd("systemctl", "enable", "--now", "nmbd")
+        if out, err := runCmd("systemctl", "enable", "--now", "smbd"); err != nil {
+            jsonErr(w, "smbd: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
+        runCmd("systemctl", "enable", "--now", "nmbd") // best-effort: nmbd bywa wyłączony celowo (brak NetBIOS)
     } else {
-        runCmd("systemctl", "disable", "--now", "smbd")
-        runCmd("systemctl", "disable", "--now", "nmbd")
+        if out, err := runCmd("systemctl", "disable", "--now", "smbd"); err != nil {
+            jsonErr(w, "smbd: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
+        runCmd("systemctl", "disable", "--now", "nmbd") // best-effort: nmbd może nie istnieć
     }
     
     jsonOK(w, map[string]string{"status": "ok"})
@@ -80,7 +89,7 @@ func (s *Server) handleSambaRestart(w http.ResponseWriter, r *http.Request) {
         jsonErr(w, "restart smbd: "+dockerCommandError(out, err), http.StatusInternalServerError)
         return
     }
-    runCmd("systemctl", "restart", "nmbd") // nmbd bywa wyłączony celowo (brak NetBIOS)
+    runCmd("systemctl", "restart", "nmbd") // best-effort: nmbd bywa wyłączony celowo (brak NetBIOS)
     
     jsonOK(w, map[string]string{"status": "ok"})
 }
@@ -130,7 +139,10 @@ func (s *Server) handleSambaSettings(w http.ResponseWriter, r *http.Request) {
             jsonErr(w, err.Error(), http.StatusInternalServerError)
             return
         }
-        runCmd("systemctl", "reload", "smbd")
+        if out, err := runCmd("systemctl", "reload", "smbd"); err != nil && serviceActive("smbd") {
+            jsonErr(w, "Zapisano, ale przeładowanie smbd nie powiodło się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
         jsonOK(w, map[string]string{"status": "ok"})
         
     default:
@@ -568,7 +580,7 @@ func deleteSambaShare(name string) error {
     lines, found := removeSmbSection(lines, name)
     if !found { return os.ErrNotExist }
     if err := writeSmbConf(lines); err != nil { return err }
-    runCmd("systemctl", "reload", "smbd")
+    if out, err := runCmd("systemctl", "reload", "smbd"); err != nil && serviceActive("smbd") { return fmt.Errorf("przeładowanie smbd: %s", dockerCommandError(out, err)) }
     return nil
 }
 
@@ -588,10 +600,16 @@ func (s *Server) handleSambaHomedirs(w http.ResponseWriter, r *http.Request) {
         var req struct {
             Enabled bool `json:"enabled"`
         }
-        json.NewDecoder(r.Body).Decode(&req)
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+            jsonErr(w, "invalid request", http.StatusBadRequest)
+            return
+        }
         
         if req.Enabled {
-            runCmd("bash", "-c", "sed -i '/^\\[homes\\]/,/^\\[/{s/^\\s*;*\\s*browseable.*/browseable = no/; s/^\\s*;*\\s*read only.*/read only = no/}' /etc/samba/smb.conf")
+            if out, err := runCmd("bash", "-c", "sed -i '/^\\[homes\\]/,/^\\[/{s/^\\s*;*\\s*browseable.*/browseable = no/; s/^\\s*;*\\s*read only.*/read only = no/}' /etc/samba/smb.conf"); err != nil {
+                jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError)
+                return
+            }
         }
         
         jsonOK(w, map[string]string{"status": "ok"})
@@ -610,8 +628,11 @@ func (s *Server) handleSambaInstall(w http.ResponseWriter, r *http.Request) {
     // Sprawdź czy samba jest zainstalowana
     if _, err := exec.LookPath("smbd"); err != nil {
         // Zainstaluj
-        runCmd("apt-get", "update")
-        runCmd("apt-get", "install", "-y", "samba", "samba-common-bin")
+        runCmd("apt-get", "update") // best-effort: instalacja może się udać ze starym indeksem
+        if out, err := runCmd("apt-get", "install", "-y", "samba", "samba-common-bin"); err != nil {
+            jsonErr(w, "Instalacja Samby nie powiodła się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
     }
     
     jsonOK(w, map[string]string{"status": "ok"})

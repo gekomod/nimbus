@@ -446,8 +446,8 @@ const ContainerEditDialog = ({ c, onClose, onSaved }) => {
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({command: cmd}),
     });
-    const d = await r.json();
-    if (d.ok === false || d.error) throw new Error(d.output || d.error || 'Błąd wykonania');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false || d.error) throw new Error(d.error || d.output || `Błąd wykonania (HTTP ${r.status})`);
     return d;
   };
 
@@ -517,10 +517,10 @@ const ContainerEditDialog = ({ c, onClose, onSaved }) => {
         await dockerExec(`docker run -d --name ${name} ${rstArg} ${memArg} ${cpuArg} ${portArgs} ${firstNet} ${envArgs} ${mntArgs} ${img}`);
 
         for (const n of addNets.slice(1)) {
-          await dockerExec(`docker network connect ${n} ${name}`).catch(()=>{});
+          await dockerExec(`docker network connect ${n} ${name}`).catch(e=>window.toast?.warn(`Nie udało się podłączyć do sieci ${n}: ${e.message}`));
         }
         for (const n of rmNets) {
-          await dockerExec(`docker network disconnect ${n} ${name}`).catch(()=>{});
+          await dockerExec(`docker network disconnect ${n} ${name}`).catch(e=>window.toast?.warn(`Nie udało się odłączyć od sieci ${n}: ${e.message}`));
         }
       }
 
@@ -530,10 +530,10 @@ const ContainerEditDialog = ({ c, onClose, onSaved }) => {
         const addNets  = networks.filter(n=>!origNets.includes(n));
         const rmNets   = origNets.filter(n=>!networks.includes(n) && n !== 'bridge');
         for (const n of addNets) {
-          await dockerExec(`docker network connect ${n} ${c.id}`).catch(()=>{});
+          await dockerExec(`docker network connect ${n} ${c.id}`).catch(e=>window.toast?.warn(`Nie udało się podłączyć do sieci ${n}: ${e.message}`));
         }
         for (const n of rmNets) {
-          await dockerExec(`docker network disconnect ${n} ${c.id}`).catch(()=>{});
+          await dockerExec(`docker network disconnect ${n} ${c.id}`).catch(e=>window.toast?.warn(`Nie udało się odłączyć od sieci ${n}: ${e.message}`));
         }
       }
 
@@ -1906,10 +1906,6 @@ const DockerCompose = () => {
 // NETWORK
 // ═══════════════════════════════════════════════════════════════════════════
 
-const WG_PEERS_PLACEHOLDER = [
-  { name:'laptop',   pubkey:'8Gf3kL9...mNpQ', ip:'10.8.0.2/32', endpoint:'dynamic', last:'teraz',   rx:'0', tx:'0', on:true },
-];
-
 // ═══════════════════════════════════════════════════════════════════════════
 // DYNAMIC DNS
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2035,20 +2031,29 @@ const CronDialog = ({ current, onClose, onInstalled }) => {
 
   const install = async () => {
     setBusy(true); setLog('');
-    const r = await fetch('/network/dynamic-dns/install-cron', {
-      method:'POST', credentials:'include',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ interval: interval }),
-    });
-    const d = await r.json();
+    let r, d;
+    try {
+      r = await fetch('/network/dynamic-dns/install-cron', {
+        method:'POST', credentials:'include',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ interval: interval }),
+      });
+      d = await r.json().catch(() => ({}));
+    } catch (e) {
+      setBusy(false);
+      setLog('[BŁĄD] '+e.message);
+      return;
+    }
     setBusy(false);
-    if (!r.ok) { setLog('[BŁĄD] '+(d.error||'Nieznany błąd')); return; }
-    setLog('[OK] Zainstalowano: '+d.file);
-    setTimeout(() => { onInstalled(d); onClose(); }, 1500);
+    if (!r.ok || d.error) { setLog('[BŁĄD] '+(d.error||`HTTP ${r.status}`)); return; }
+    setLog(`[OK] Harmonogram aktywny · co ${d.interval} min`);
+    // Odpowiedź: {installed, interval, line} — ujednolicamy z kształtem cron-status ({installed, interval, content})
+    const status = { installed: !!d.installed, interval: d.interval, content: d.line || '' };
+    setTimeout(() => { onInstalled(status); onClose(); }, 1500);
   };
 
   return (
-    <Modal title="Harmonogram aktualizacji DNS" sub="/etc/cron.d/nimbus-ddns" onClose={onClose} width={440}
+    <Modal title="Harmonogram aktualizacji DNS" sub="Harmonogram wewnętrzny Nimbus" onClose={onClose} width={440}
       footer={<div className="row gap-sm" style={{marginLeft:'auto'}}>
         <button className="btn sm" onClick={onClose}>Anuluj</button>
         <button className="btn sm primary" onClick={install} disabled={busy}>
@@ -2116,9 +2121,12 @@ const DynamicDNS = () => {
     setUpdating(u=>({...u,[entry.id]:true}));
     try {
       const r = await fetch(`/network/dynamic-dns/${entry.id}/update`,{method:'POST',credentials:'include'});
-      const d = await r.json();
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
       setEntries(es=>es.map(e=>e.id===entry.id?{...e,...d,status:d.status,statusMsg:d.statusMsg||d.result,lastIp:d.ip,lastUpdate:d.lastUpdate}:e));
-    } catch {}
+    } catch (e) {
+      window.toast?.error(`Aktualizacja ${entry.hostname || entry.domain || entry.id} nie powiodła się: ${e.message}`);
+    }
     setUpdating(u=>({...u,[entry.id]:false}));
   };
 
@@ -2126,7 +2134,8 @@ const DynamicDNS = () => {
     setUpdAll(true);
     try {
       const r = await fetch('/network/dynamic-dns/update-all',{method:'POST',credentials:'include'});
-      const d = await r.json();
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
       if (d.results) {
         setEntries(es=>es.map(e=>{
           const res=d.results.find(x=>x.id===e.id);
@@ -2134,7 +2143,9 @@ const DynamicDNS = () => {
         }));
         if (d.ip) setPublicIP(d.ip);
       }
-    } catch {}
+    } catch (e) {
+      window.toast?.error('Aktualizacja wszystkich wpisów nie powiodła się: ' + e.message);
+    }
     setUpdAll(false);
   };
 
@@ -2537,126 +2548,149 @@ const ReverseProxyInstallCheck = () => {
 
 
 // ── WireGuard ─────────────────────────────────────────────────────────────────
+// Podgląd stanu z /api/vpn/wireguard. Pełne zarządzanie peerami (klucze, QR,
+// konfiguracje klientów) jest w ekranie VPN — tutaj nie dublujemy tej logiki.
+const wgBytes = n => {
+  if (!n) return '0 B';
+  const u = ['B','KiB','MiB','GiB','TiB']; let i = 0; let v = n;
+  while (v >= 1024 && i < u.length-1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
+};
 const NetworkWireGuard = () => {
-  const [peers, setPeers] = React.useState(WG_PEERS_PLACEHOLDER);
-  const [showAdd, setShowAdd] = React.useState(false);
-  const [newName, setNewName] = React.useState('');
-  const [wgRunning, setWgRunning] = React.useState(false);
-  const [wgInstalled, setWgInstalled] = React.useState(null); // null=loading, true/false
+  const [confirmEl, confirmFn] = useConfirm();
+  const [installed, setInstalled] = React.useState(null); // null = sprawdzanie
+  const [data, setData] = React.useState(null);
+  const [autostart, setAutostart] = React.useState(null);
+  const [error, setError] = React.useState('');
+  const [busy, setBusy] = React.useState('');
 
-  React.useEffect(() => {
-    // Sprawdź czy WireGuard jest zainstalowany przez dedykowany endpoint
-    fetch('/api/vpn/wireguard', {credentials:'include'})
-      .then(r => {
-        if (!r.ok) { setWgInstalled(false); return null; }
-        return r.json();
-      })
-      .then(data => {
-        if (!data) return;
-        // Jeśli wg show zwraca cokolwiek lub są pliki konfiguracyjne — zainstalowany
-        const hasConf = data.configs && data.configs.some(c => c && c.trim() !== '');
-        const hasStatus = data.status && data.status.trim() !== '';
-        setWgInstalled(hasConf || hasStatus || true); // installed if endpoint works
-        setWgRunning(hasStatus); // running if wg show returned output
-        // Load real peers from wg show
-        if (data.status) {
-          const peerLines = data.status.split('\n').filter(l => l.startsWith('peer:'));
-          if (peerLines.length > 0) {
-            const realPeers = peerLines.map((l, i) => ({
-              name: 'Peer '+(i+1),
-              pubkey: l.replace('peer:', '').trim().slice(0,20)+'…',
-              ip: '10.8.0.'+(i+2)+'/32',
-              endpoint: 'dynamic',
-              last: '—', rx: '0 B', tx: '0 B', on: true,
-            }));
-            setPeers(realPeers);
-          }
-        }
-      })
-      .catch(() => {
-        // Endpoint 404/error → WireGuard nie zainstalowany
-        setWgInstalled(false);
-      });
-
-    // Sprawdź też przez interfejsy
-    fetch('/api/network', {credentials:'include'})
-      .then(r=>r.ok?r.json():null)
-      .then(data=>{
-        if (!data) return;
-        const ifaces = data.interfaces||[];
-        const wg = ifaces.find(i=>(i.Name||i.name||'').startsWith('wg'));
-        if (wg) { setWgRunning(wg.State==='up'||wg.state==='up'); }
-      }).catch(()=>{});
+  const load = React.useCallback(async () => {
+    try {
+      const ov = await fetch('/api/vpn/overview', {credentials:'include'}).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)));
+      const isInst = !!ov?.wireguard?.installed;
+      setInstalled(isInst);
+      if (!isInst) return;
+      const r = await fetch('/api/vpn/wireguard', {credentials:'include'});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setData(d);
+      const name = d.interface?.name || 'wg0';
+      const a = await fetch(`/api/vpn/wireguard/${encodeURIComponent(name)}/autostart`, {credentials:'include'}).then(r => r.ok ? r.json() : null).catch(() => null);
+      setAutostart(a ? !!a.enabled : null);
+      setError('');
+    } catch (e) {
+      setError(e.message);
+    }
   }, []);
 
-  const inpSt = {background:'var(--bg-2)',border:'1px solid var(--line-strong)',borderRadius:5,
-    padding:'5px 10px',color:'var(--fg)',fontFamily:'var(--font-mono)',fontSize:'var(--fs-sm)',outline:'none',width:'100%'};
+  React.useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 10000);
+    return () => clearInterval(t);
+  }, [load]);
 
-  if (wgInstalled === false) return (
+  const wgi = data?.interface || {};
+  const iface = wgi.name || 'wg0';
+  const peers = Array.isArray(data?.peers) ? data.peers : [];
+  const up = wgi.state === 'up';
+  const noConfig = data && !wgi.pubkey && !wgi.listen_port;
+
+  const act = async (action) => {
+    if (action === 'down' && !await confirmFn(`Zatrzymać ${iface}?`, 'Wszyscy połączeni klienci VPN stracą połączenie.', true)) return;
+    setBusy(action);
+    try {
+      const r = await fetch(`/api/vpn/wireguard/${encodeURIComponent(iface)}/${action}`, {method:'POST', credentials:'include'});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success({up:`${iface} uruchomiony`, down:`${iface} zatrzymany`, restart:`${iface} zrestartowany`, enable:'Autostart włączony', disable:'Autostart wyłączony'}[action]);
+    } catch (e) {
+      window.toast?.error(`${iface}: ${e.message}`);
+    } finally {
+      setBusy('');
+      load();
+    }
+  };
+
+  const openVpn = () => { location.hash = 'vpn'; };
+
+  if (installed === false) return (
     <InstallBanner
       name="WireGuard VPN" icon="shield"
       desc="WireGuard to nowoczesny, wydajny tunel VPN. Po instalacji możesz zarządzać peerami i połączeniami."
       packages={['wireguard', 'wireguard-tools']}
       installEndpoint="/api/vpn/install-wireguard"
-      onInstalled={()=>setWgInstalled(true)}
+      onInstalled={()=>{ setInstalled(null); load(); }}
       docsUrl="https://www.wireguard.com/install/"
       docsLabel="wireguard.com"
     />
   );
 
+  if (installed === null || (!data && !error)) return (
+    <div className="card" style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>
+      {error ? `Nie udało się odczytać stanu WireGuard: ${error}` : 'Odczytywanie stanu WireGuard…'}
+    </div>
+  );
+
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
+      {error && <div className="card" style={{padding:'10px 16px',color:'var(--err)'}}>Nie udało się odświeżyć stanu: {error}</div>}
+      {noConfig ? (
+        <div className="card" style={{padding:24}}>
+          <div className="card-title" style={{marginBottom:6}}>Brak skonfigurowanego interfejsu</div>
+          <div className="dim" style={{marginBottom:12}}>WireGuard jest zainstalowany, ale nie ma jeszcze pliku /etc/wireguard/{iface}.conf. Utwórz serwer w ekranie VPN.</div>
+          <button className="btn primary" onClick={openVpn}><Icon name="shield" size={13}/> Otwórz VPN</button>
+        </div>
+      ) : <>
       <div className="grid grid-4">
         <div className="kpi">
           <div className="kpi-label">STATUS</div>
-          <div className="kpi-value" style={{fontSize:20,color:wgRunning?'var(--ok)':'var(--fg-dim)'}}>{wgRunning?'ONLINE':'STOPPED'}</div>
-          <div className="kpi-foot"><span>wg0 · port 51820/UDP</span></div>
+          <div className="kpi-value" style={{fontSize:20,color:up?'var(--ok)':'var(--fg-dim)'}}>{up?'ONLINE':'ZATRZYMANY'}</div>
+          <div className="kpi-foot"><span>{iface}{wgi.listen_port ? ` · port ${wgi.listen_port}/UDP` : ''}{up && wgi.uptime ? ` · ${wgi.uptime}` : ''}</span></div>
         </div>
-        <div className="kpi"><div className="kpi-label">PEERS</div><div className="kpi-value">{peers.length}</div><div className="kpi-foot"><span>{peers.filter(p=>p.on).length} aktywnych</span></div></div>
-        <div className="kpi"><div className="kpi-label">TRANSFER ↓</div><div className="kpi-value" style={{fontSize:18,color:'var(--accent)'}}>—</div><div className="kpi-foot"><span>łącznie</span></div></div>
-        <div className="kpi"><div className="kpi-label">TRANSFER ↑</div><div className="kpi-value" style={{fontSize:18}}>—</div><div className="kpi-foot"><span>łącznie</span></div></div>
+        <div className="kpi"><div className="kpi-label">PEERY</div><div className="kpi-value">{peers.length}</div><div className="kpi-foot"><span>{peers.filter(p=>p.state==='online').length} online</span></div></div>
+        <div className="kpi"><div className="kpi-label">ODEBRANO</div><div className="kpi-value" style={{fontSize:18,color:'var(--accent)'}}>{(wgi.total_rx||0).toFixed(2)} GiB</div><div className="kpi-foot"><span>łącznie</span></div></div>
+        <div className="kpi"><div className="kpi-label">WYSŁANO</div><div className="kpi-value" style={{fontSize:18}}>{(wgi.total_tx||0).toFixed(2)} GiB</div><div className="kpi-foot"><span>łącznie</span></div></div>
       </div>
       <div className="card">
         <div className="card-head">
-          <div><div className="card-title">Peery</div><div className="card-sub">{peers.length} skonfigurowanych</div></div>
+          <div>
+            <div className="card-title">Interfejs {iface}</div>
+            <div className="card-sub">{wgi.subnet || '—'}{wgi.endpoint ? ` · endpoint ${wgi.endpoint}` : ''}</div>
+          </div>
           <div className="card-actions">
-            <button className="btn sm primary" onClick={()=>setShowAdd(s=>!s)}><Icon name="plus" size={12}/> Dodaj peera</button>
+            {up
+              ? <><button className="btn sm" disabled={!!busy} onClick={()=>act('restart')}><Icon name="refresh" size={12}/> {busy==='restart'?'Restart…':'Restart'}</button>
+                  <button className="btn sm danger" disabled={!!busy} onClick={()=>act('down')}>{busy==='down'?'Zatrzymywanie…':'Zatrzymaj'}</button></>
+              : <button className="btn sm primary" disabled={!!busy} onClick={()=>act('up')}>{busy==='up'?'Uruchamianie…':'Uruchom'}</button>}
+            {autostart !== null && (
+              <label className="row gap-sm" style={{fontSize:'var(--fs-sm)',alignItems:'center',cursor:'pointer'}} title="Uruchamiaj przy starcie systemu (wg-quick@)">
+                <div className={'toggle '+(autostart?'on':'')} onClick={()=>!busy&&act(autostart?'disable':'enable')}/> Autostart
+              </label>
+            )}
+            <button className="btn sm primary" onClick={openVpn}><Icon name="shield" size={12}/> Zarządzaj peerami</button>
           </div>
         </div>
-        {showAdd && (
-          <div style={{padding:'12px var(--pad-card)',borderBottom:'1px solid var(--line)',background:'var(--bg-2)',display:'grid',gridTemplateColumns:'1fr 1fr auto',gap:10,alignItems:'end'}}>
-            <div>
-              <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Nazwa</div>
-              <input style={inpSt} value={newName} onChange={e=>setNewName(e.target.value)} placeholder="laptop-nowy"/>
-            </div>
-            <div>
-              <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Adres IP peera</div>
-              <input style={inpSt} defaultValue={`10.8.0.${peers.length+2}/32`}/>
-            </div>
-            <div className="row gap-sm">
-              <button className="btn sm primary" onClick={()=>{if(newName){setPeers(ps=>[...ps,{name:newName,pubkey:'(generowany)',ip:`10.8.0.${ps.length+2}/32`,endpoint:'dynamic',last:'nigdy',rx:'0',tx:'0',on:true}]);setShowAdd(false);setNewName('');}}}>Generuj klucze</button>
-              <button className="btn sm" onClick={()=>setShowAdd(false)}>✕</button>
-            </div>
-          </div>
-        )}
-        <table className="table">
-          <thead><tr><th>Nazwa</th><th>Klucz publiczny</th><th>Adres IP</th><th>Endpoint</th><th>Ostatni handshake</th><th>↓ / ↑</th><th>Aktywny</th><th></th></tr></thead>
-          <tbody>
-            {peers.map((p,i)=>(
-              <tr key={i}>
-                <td style={{fontWeight:500}}>{p.name}</td>
-                <td className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{p.pubkey}</td>
-                <td className="mono">{p.ip}</td>
-                <td className="mono dim">{p.endpoint}</td>
-                <td className="mono dim">{p.last}</td>
-                <td className="mono">{p.rx} / {p.tx}</td>
-                <td><div className={'toggle '+(p.on?'on':'')} onClick={()=>setPeers(ps=>ps.map((x,j)=>j===i?{...x,on:!x.on}:x))}/></td>
-                <td><button className="icon-btn" onClick={()=>setPeers(ps=>ps.filter((_,j)=>j!==i))}><Icon name="trash" size={13}/></button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {peers.length === 0
+          ? <div style={{padding:24,textAlign:'center',color:'var(--fg-dim)'}}>Brak peerów. Dodaj je w ekranie VPN.</div>
+          : <table className="table">
+              <thead><tr><th>Nazwa</th><th>Klucz publiczny</th><th>Adres IP</th><th>Endpoint</th><th>Ostatni handshake</th><th>↓ / ↑</th><th>Stan</th></tr></thead>
+              <tbody>
+                {peers.map(p=>(
+                  <tr key={p.public_key || p.id}>
+                    <td style={{fontWeight:500}}>{p.name || '—'}</td>
+                    <td className="mono dim" style={{fontSize:'var(--fs-xs)'}} title={p.public_key}>{(p.public_key||'').slice(0,16)}…</td>
+                    <td className="mono">{p.ip || p.allowed_ips || '—'}</td>
+                    <td className="mono dim">{p.endpoint || '—'}</td>
+                    <td className="mono dim">{p.last_handshake || '—'}</td>
+                    <td className="mono">{wgBytes(p.rx_bytes)} / {wgBytes(p.tx_bytes)}</td>
+                    <td>{p.state==='online'?<span className="badge ok">online</span>:p.state==='idle'?<span className="badge warn">bezczynny</span>:<span className="badge dim">offline</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>}
       </div>
+      </>}
     </div>
   );
 };
@@ -2984,7 +3018,8 @@ const FileServices = () => {
     let timeoutId = null;
     
     try {
-      if (ep[id]) {
+      if (!ep[id]) throw new Error('Przełączanie tej usługi nie jest obsługiwane');
+      {
         // Ustaw timeout 15 sekund
         const timeoutPromise = new Promise((_, reject) => {
           timeoutId = setTimeout(() => reject(new Error('Timeout: usługa nie odpowiada')), 15000);
@@ -2999,8 +3034,9 @@ const FileServices = () => {
         const response = await Promise.race([fetchPromise, timeoutPromise]);
         clearTimeout(timeoutId);
         
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+        const respData = await response.json().catch(() => ({}));
+        if (!response.ok || respData.error) {
+          throw new Error(respData.error || `HTTP ${response.status}`);
         }
       }
       

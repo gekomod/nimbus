@@ -29,9 +29,9 @@ func setupDone() bool {
 	return err == nil
 }
 
-func markSetupDone() {
-	os.MkdirAll("/etc/nas-panel", 0755)
-	os.WriteFile(setupDoneFile, []byte("1"), 0644)
+func markSetupDone() error {
+	if err := os.MkdirAll("/etc/nas-panel", 0755); err != nil { return err }
+	return os.WriteFile(setupDoneFile, []byte("1"), 0644)
 }
 
 func binVersion(name string, args ...string) string {
@@ -114,7 +114,10 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	markSetupDone()
+	if err := markSetupDone(); err != nil {
+		jsonErr(w, "nie udało się zapisać stanu konfiguracji: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -137,6 +140,11 @@ func (s *Server) handleSetupInstall(w http.ResponseWriter, r *http.Request) {
 
 	// Sanitize — tylko dozwolone znaki w nazwach pakietów
 	for _, p := range req.Packages {
+		// Pusta nazwa lub wiodący '-' zostałyby zinterpretowane przez apt-get jako opcja
+		if p == "" || strings.HasPrefix(p, "-") {
+			jsonErr(w, "invalid package name: "+p, http.StatusBadRequest)
+			return
+		}
 		for _, c := range p {
 			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
 				c == '-' || c == '.' || c == '_' || c == ':' || c == '+') {
@@ -147,6 +155,7 @@ func (s *Server) handleSetupInstall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// apt-get update + install
+	// best-effort: nieudany update (np. chwilowy brak sieci) nie musi blokować instalacji z lokalnego cache
 	runCmd("apt-get", "update", "-qq")
 	args := append([]string{"install", "-y", "--no-install-recommends"}, req.Packages...)
 	out, err := runCmd("apt-get", args...)
@@ -156,29 +165,38 @@ func (s *Server) handleSetupInstall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Post-install hooks dla konkretnych komponentów
+	// step uruchamia krok konfiguracji; błąd przerywa instalację i jest zwracany użytkownikowi
+	step := func(name string, args ...string) bool {
+		if o, e := runCmd(name, args...); e != nil {
+			jsonErr(w, "pakiety zainstalowane, ale konfiguracja nie powiodła się ("+name+" "+strings.Join(args, " ")+"): "+dockerCommandError(o, e), http.StatusInternalServerError)
+			return false
+		}
+		return true
+	}
 	switch req.Component {
 	case "docker":
-		runCmd("systemctl", "enable", "docker")
-		runCmd("systemctl", "start", "docker")
+		if !step("systemctl", "enable", "--now", "docker") { return }
 		// Dodaj użytkownika do grupy docker jeśli istnieje nie-root
 		if user := os.Getenv("SUDO_USER"); user != "" && user != "root" {
+			// best-effort: brak członkostwa w grupie nie wpływa na działanie panelu (root)
 			runCmd("usermod", "-aG", "docker", user)
 		}
 	case "clamav":
-		runCmd("systemctl", "enable", "clamav-daemon")
-		runCmd("systemctl", "start", "clamav-daemon")
-		runCmd("freshclam") // Aktualizuj bazy wirusów (w tle)
+		if !step("systemctl", "enable", "--now", "clamav-daemon") { return }
+		// best-effort: freshclam może zawieść (limit CDN, blokada przez clamav-freshclam) — bazy zaktualizuje usługa
+		runCmd("freshclam") // Aktualizuj bazy wirusów
 	case "fail2ban":
-		runCmd("systemctl", "enable", "fail2ban")
-		runCmd("systemctl", "start", "fail2ban")
+		if !step("systemctl", "enable", "--now", "fail2ban") { return }
 	case "wireguard":
 		// WireGuard konfiguracja odbywa się przez /api/vpn
 	case "ufw":
-		runCmd("ufw", "allow", "22/tcp")   // SSH
-		runCmd("ufw", "allow", "8585/tcp") // Nimbus
-		runCmd("ufw", "--force", "enable")
-		runCmd("systemctl", "enable", "ufw")
+		// Reguły SSH/Nimbus muszą się udać PRZED włączeniem ufw — inaczej grozi odcięcie dostępu
+		if !step("ufw", "allow", "22/tcp") { return }   // SSH
+		if !step("ufw", "allow", "8585/tcp") { return } // Nimbus
+		if !step("ufw", "--force", "enable") { return }
+		if !step("systemctl", "enable", "ufw") { return }
 	case "sensors":
+		// best-effort: sensors-detect bywa niekompletny na części sprzętu, ale sensors działa i bez niego
 		runCmd("sensors-detect", "--auto")
 	}
 
@@ -192,6 +210,9 @@ func (s *Server) handleSetupInstall(w http.ResponseWriter, r *http.Request) {
 // handleSetupReset — POST /api/setup/reset (debug — usuwa flagę)
 func (s *Server) handleSetupReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	os.Remove(setupDoneFile)
+	if err := os.Remove(setupDoneFile); err != nil && !os.IsNotExist(err) {
+		jsonErr(w, "nie udało się usunąć flagi konfiguracji: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	jsonOK(w, map[string]string{"status": "ok"})
 }

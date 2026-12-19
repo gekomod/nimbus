@@ -25,8 +25,7 @@ const vpnPost = (path, body) => vpnApi(path, {
   body: JSON.stringify(body),
 });
 
-const vpnDelete = (path) => fetch(path, { method: "DELETE", credentials: "include" })
-  .then(r => r.ok ? r.json().catch(() => ({})) : r.text().then(t => { throw new Error(t || r.status) }));
+const vpnDelete = (path) => vpnApi(path, { method: "DELETE" });
 const vpnPatch  = (path, body) => vpnApi(path, {
   method: "PATCH",
   headers: { "Content-Type": "application/json" },
@@ -93,7 +92,9 @@ const InstallBanner = ({ module, onInstalled }) => {
         setTimeout(() => onInstalled && onInstalled(), 1200);
       } else {
         const t = await r.text().catch(() => "");
-        setErr("Błąd: " + (t || r.status));
+        let msg = t;
+        try { msg = JSON.parse(t).error || t; } catch (_) {}
+        setErr("Błąd: " + (msg || `HTTP ${r.status}`));
       }
     } catch (e) {
       setErr("Błąd: " + e.message);
@@ -186,9 +187,12 @@ const WgConfigurator = ({ onCreated }) => {
       if (d.status === "ok") {
         // Uruchom interfejs
         await vpnApi(`/api/vpn/wireguard/${form.interface}/start`, { method: "POST", credentials: "include" });
-        // Backend nie ma endpointu do włączania autostartu interfejsu — informujemy uczciwie
         if (form.autostart) {
-          window.toast?.warn(`Autostart nie został włączony automatycznie. Wykonaj na serwerze: systemctl enable wg-quick@${form.interface}`, { duration: 10000 });
+          try {
+            await vpnApi(`/api/vpn/wireguard/${form.interface}/enable`, { method: "POST", credentials: "include" });
+          } catch (e) {
+            window.toast?.warn(`Interfejs utworzony, ale nie włączono autostartu: ${e.message}`, { duration: 10000 });
+          }
         }
         setResult(d);
         setStep(4);
@@ -340,7 +344,7 @@ PostDown = iptables -D FORWARD -i %i -j ACCEPT
               onChange={e => setForm(f => ({ ...f, autostart: e.target.checked }))}
               style={{ width: 15, height: 15, cursor: "pointer" }}/>
             <label htmlFor="wg-autostart" style={{ fontSize: 12, cursor: "pointer" }}>
-              Przypomnij o autostarcie (panel nie włącza go sam — wymaga ręcznego: systemctl enable wg-quick@{form.interface})
+              Uruchamiaj automatycznie przy starcie systemu (systemctl enable wg-quick@{form.interface})
             </label>
           </div>
           <div style={{ padding: "10px 14px", borderRadius: 8, background: "color-mix(in oklch,var(--accent) 6%,transparent)",
@@ -994,11 +998,13 @@ const ServerConfigCard = ({ wgi, iface, onReload }) => {
 
   const saveEndpoint = async () => {
     setBusy("ep");
-    await vpnApi(`/api/vpn/wireguard/${iface}/config`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ endpoint }),
-    }).catch(() => {});
+    try {
+      await vpnPatch(`/api/vpn/wireguard/${iface}/config`, { endpoint });
+    } catch (e) {
+      setBusy("");
+      window.toast?.error("Nie zapisano endpointu: " + e.message);
+      return;
+    }
     setBusy(""); setEpSaved(true);
     setTimeout(() => setEpSaved(false), 2000);
   };
@@ -1026,13 +1032,17 @@ const ServerConfigCard = ({ wgi, iface, onReload }) => {
   const backup  = () => { window.open(`/api/vpn/wireguard/${iface}/backup`, "_blank"); };
 
   const showLogs = async () => {
-    const d = await vpnApi(`/api/vpn/wireguard/${iface}/logs`);
-    setLog((d.logs || []).join("\n"));
+    try {
+      const d = await vpnApi(`/api/vpn/wireguard/${iface}/logs`);
+      setLog((d.logs || []).join("\n"));
+    } catch (e) { setLog("❌ " + e.message); }
   };
 
   const genKeys = async () => {
-    const d = await vpnApi("/api/vpn/wireguard-keys/generate", { method: "POST", credentials: "include" });
-    setLog(`PrivateKey: ${d.private_key}\nPublicKey:  ${d.public_key}\nPresharedKey: ${d.preshared_key}`);
+    try {
+      const d = await vpnApi("/api/vpn/wireguard-keys/generate", { method: "POST", credentials: "include" });
+      setLog(`PrivateKey: ${d.private_key}\nPublicKey:  ${d.public_key}\nPresharedKey: ${d.preshared_key}`);
+    } catch (e) { setLog("❌ " + e.message); }
   };
 
   return (

@@ -28,10 +28,17 @@ const PkgBadge = ({ section }) => (
 
 // ── API helpers ──────────────────────────────────────────────────────────────
 
+// Wyciąga komunikat błędu z odpowiedzi ({error} w JSON lub surowy tekst)
+async function respError(r) {
+  const t = await r.text().catch(() => '');
+  try { const d = JSON.parse(t); if (d && d.error) return d.error; } catch (_) {}
+  return t.trim() || `HTTP ${r.status}`;
+}
+
 async function apiGet(path) {
   try {
     const r = await fetch(path, { credentials: 'include' });
-    if (!r.ok) return { error: await r.text() };
+    if (!r.ok) return { error: await respError(r) };
     return r.json();
   } catch (e) { return { error: String(e) }; }
 }
@@ -43,7 +50,8 @@ async function apiPost(path, body) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    return r.ok ? r.json() : { error: await r.text() };
+    if (!r.ok) return { error: await respError(r) };
+    return r.json().catch(() => ({}));
   } catch (e) { return { error: String(e) }; }
 }
 
@@ -55,6 +63,11 @@ async function streamPost(path, body, onLine, onDone) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+    if (!r.ok) {
+      onLine('[BŁĄD] ' + await respError(r));
+      onDone(false);
+      return;
+    }
     const reader = r.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -364,7 +377,9 @@ const PackageManager = () => {
   };
 
   const markManual = async (pkg) => {
-    await apiPost('/api/packages/mark-manual', { name: pkg.name });
+    const d = await apiPost('/api/packages/mark-manual', { name: pkg.name });
+    if (d.error) window.toast?.error(`Nie udało się oznaczyć ${pkg.name}: ${d.error}`);
+    else window.toast?.success(`${pkg.name} oznaczony jako zainstalowany ręcznie`);
     loadInstalled();
   };
 

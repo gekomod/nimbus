@@ -2,6 +2,18 @@
 
 const Icon = window.Icon;
 
+// Wspólny helper: wykonuje mutujące żądanie i zwraca komunikat błędu (lub null przy sukcesie)
+const nfsMutate = async (url, opts) => {
+  try {
+    const r = await fetch(url, {credentials:'include', ...opts});
+    const d = await r.json().catch(()=>({}));
+    if (!r.ok || d.error) return d.error || `HTTP ${r.status}`;
+    return null;
+  } catch(e) {
+    return e.message || 'Błąd sieci';
+  }
+};
+
 const KV = ({k, v}) => (
   <div className="row" style={{justifyContent:'space-between',gap:16}}>
     <span className="dim" style={{fontSize:'var(--fs-sm)'}}>{k}</span>
@@ -319,22 +331,29 @@ const NfsServerTab = () => {
 
   const toggleService = async () => {
     const enable = !status?.active;
-    await fetch('/api/nfs-server/toggle', {
-      method:'POST', credentials:'include',
+    const err = await nfsMutate('/api/nfs-server/toggle', {
+      method:'POST',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({enable}),
-    }).catch(()=>{});
+    });
+    if (err) window.toast?.error((enable ? 'Nie udało się uruchomić NFS: ' : 'Nie udało się zatrzymać NFS: ') + err);
+    else window.toast?.success(enable ? 'Serwer NFS uruchomiony' : 'Serwer NFS zatrzymany');
     await loadStatus();
   };
 
   const addExport = async () => {
     if (!form.path) return;
     const clientEntry = [{host: form.clients, opts: form.opts}];
-    await fetch('/api/nfs-server/exports', {
-      method:'POST', credentials:'include',
+    const err = await nfsMutate('/api/nfs-server/exports', {
+      method:'POST',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({path: form.path, clients: clientEntry}),
-    }).catch(()=>{});
+    });
+    if (err) {
+      window.toast?.error('Nie udało się dodać eksportu: ' + err);
+      return;
+    }
+    window.toast?.success('Eksport dodany');
     setShowAdd(false);
     setForm({path:'/mnt/', clients:'192.168.1.0/24', opts:'rw,sync,no_subtree_check'});
     await loadExports();
@@ -343,19 +362,22 @@ const NfsServerTab = () => {
   const deleteExport = async (path) => {
     if (!confirm(`Usunąć eksport ${path}?`)) return;
     const encoded = encodeURIComponent(path.replace(/^\//, ''));
-    await fetch(`/api/nfs-server/exports/${encoded}`, {
-      method:'DELETE', credentials:'include',
-    }).catch(()=>{});
+    const err = await nfsMutate(`/api/nfs-server/exports/${encoded}`, {method:'DELETE'});
+    if (err) window.toast?.error('Nie udało się usunąć eksportu: ' + err);
+    else window.toast?.success('Eksport usunięty');
     await loadExports();
   };
 
   const saveConfig = async (patch) => {
     setConfig(prev => ({...prev, ...patch}));
-    await fetch('/api/nfs-server/config', {
-      method:'POST', credentials:'include',
+    const err = await nfsMutate('/api/nfs-server/config', {
+      method:'POST',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify(patch),
-    }).catch(()=>{});
+    });
+    if (err) window.toast?.error('Nie udało się zapisać konfiguracji: ' + err);
+    // Odśwież z serwera — przy błędzie cofa optymistyczną zmianę
+    await loadConfig();
   };
 
   const installNFS = async () => {
@@ -735,16 +757,14 @@ const NfsClientTab = () => {
 
   const doUmount = async (mount) => {
     if (!confirm(`Odmontować ${mount.mountPoint}?`)) return;
-    try {
-      await fetch('/api/nfs/umount', {
-        method:'POST', credentials:'include',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({target: mount.mountPoint}),
-      });
-      await loadMounts();
-    } catch(e) {
-      console.error('umount error:', e);
-    }
+    const err = await nfsMutate('/api/nfs/umount', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({target: mount.mountPoint}),
+    });
+    if (err) window.toast?.error('Nie udało się odmontować: ' + err);
+    else window.toast?.success(`Odmontowano ${mount.mountPoint}`);
+    await loadMounts();
   };
 
   const OPTS_PRESETS = [

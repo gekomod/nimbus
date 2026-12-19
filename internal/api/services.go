@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 )
 
@@ -39,10 +38,9 @@ func (s *Server) handleLBConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		jsonOK(w, map[string]string{"config": readFileStr("/etc/nginx/nginx.conf")})
 	case http.MethodPost:
-		var req struct{ Config string `json:"config"` }
-		json.NewDecoder(r.Body).Decode(&req)
-		writeFile("/etc/nginx/nginx.conf", req.Config)
-		jsonOK(w, map[string]string{"status": "ok"})
+		// Wcześniej błędne JSON zapisywało pusty nginx.conf, a błąd zapisu był ignorowany.
+		// Ta sama ścieżka co /webserver/config: walidacja, nginx -t na kopii, zapis z obsługą błędu.
+		s.handleWebserverConfigSave(w, r)
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

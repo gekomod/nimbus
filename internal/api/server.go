@@ -36,6 +36,7 @@ func NewServer(cfg Config) *Server {
 	for _, dir := range []string{"/opt/stacks", "/etc/nas-panel"} {
 		os.MkdirAll(dir, 0755)
 	}
+	startDDNSScheduler()
 
 	// Inicjalizuj proxy do nimbus-dl
 	dlTarget, _ := url.Parse("http://127.0.0.1:9797")

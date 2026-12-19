@@ -53,20 +53,29 @@ git clone https://github.com/gekomod/nimbus && cd nimbus
 sudo bash install.sh
 ```
 
-Instalator automatycznie:
-- instaluje Go i esbuild jeśli brak
-- kompiluje backend + frontend
-- tworzy i włącza `nimbus.service`
-- konfiguruje udev dla UPS (Cypress 0665)
-- uruchamia panel
+Instalator pokazuje menu:
+
+- **Nowa instalacja** — wybór portu i modułów (Docker, KVM, Samba, NFS, FTP, UPS, ClamAV, poczta, WireGuard, OpenVPN, UFW, dnsmasq, ZFS, czujniki, Download Center),
+- **Aktualizacja** — kompilacja ze źródeł, kopia konfiguracji w `/var/backups/nimbus-*`, port zostaje bez zmian; opcjonalnie doinstalowanie modułów,
+- **Szybka aktualizacja** — gotowe pliki (`nimbus`, `bundle.js`) bez kompilacji.
+
+Każdy etap przesuwa pasek postępu, a wyjście apt/make trafia do `/var/log/nimbus-install.log`
+(przy błędzie instalator pokazuje ostatnie linie logu). Go i przypięta wersja esbuild instalują się same, jeśli ich brak.
+
+Logowanie do panelu: konto systemowe z grupy `sudo`, `wheel`, `admin` lub `nimbus`
+(listę grup zmienia zmienna `NIMBUS_ADMIN_GROUPS` w usłudze). Po 5 nieudanych próbach adres IP jest blokowany na 15 minut.
 
 ### Opcje instalatora
 
 ```bash
-sudo bash install.sh                # świeża instalacja (port 80)
-sudo bash install.sh --port 8585    # inny port
-sudo bash install.sh --update       # aktualizacja (backup config)
-sudo bash install.sh --skip-build   # użyj gotowych plików
+sudo bash install.sh                                   # menu interaktywne
+sudo bash install.sh --install --port 8585             # nowa instalacja na innym porcie
+sudo bash install.sh --update                          # aktualizacja (kopia konfiguracji)
+sudo bash install.sh --quick-update                    # szybka aktualizacja z gotowych plików
+sudo bash install.sh --update --packages docker,samba  # aktualizacja + nowe moduły
+sudo bash install.sh -y --install --all                # bez pytań, wszystkie moduły
+sudo bash install.sh --list-packages                   # lista modułów
+sudo bash update.sh [--quick]                          # skrót do aktualizacji
 ```
 
 ### Ręczna kompilacja

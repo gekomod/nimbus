@@ -118,7 +118,7 @@ vet: ## go vet
 # ── Instalacja narzędzi ───────────────────────────────────────────────────────
 install-tools: ## Zainstaluj esbuild i inne narzędzia
 	@echo "📥  Instalacja esbuild…"
-	go install github.com/evanw/esbuild/cmd/esbuild@latest
+	go install github.com/evanw/esbuild/cmd/esbuild@v0.28.0
 	@echo "✓  esbuild: $$(esbuild --version)"
 
 # ── Dystrybucja ───────────────────────────────────────────────────────────────

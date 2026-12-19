@@ -89,14 +89,15 @@ func loadVPNMeta() []PeerMeta {
 	return vpnMetaCache
 }
 
-func saveVPNMeta(meta []PeerMeta) {
+func saveVPNMeta(meta []PeerMeta) error {
 	vpnMetaMu.Lock()
 	defer vpnMetaMu.Unlock()
-	os.MkdirAll("/etc/nimbus", 0755)
+	if err := os.MkdirAll("/etc/nimbus", 0755); err != nil { return err }
 	data, _ := json.MarshalIndent(meta, "", "  ")
-	os.WriteFile(vpnMetaPath, data, 0600)
+	if err := os.WriteFile(vpnMetaPath, data, 0600); err != nil { return err }
 	vpnMetaCache = meta
 	vpnMetaLoaded = true
+	return nil
 }
 
 func isBase64Key(s string) bool {
@@ -272,10 +273,10 @@ func extractPeerBlock(conf, pubkey string) string {
 	return strings.Join(block, "\n")
 }
 
-func removeFromConf(iface, pubkey string) {
+func removeFromConf(iface, pubkey string) error {
 	confPath := "/etc/wireguard/" + iface + ".conf"
 	data, err := os.ReadFile(confPath)
-	if err != nil { return }
+	if err != nil { if os.IsNotExist(err) { return nil }; return err }
 	lines := strings.Split(string(data), "\n")
 	var result []string
 	skip := false
@@ -304,7 +305,7 @@ func removeFromConf(iface, pubkey string) {
 		}
 		result = append(result, line)
 	}
-	os.WriteFile(confPath, []byte(strings.Join(result, "\n")), 0600)
+	return os.WriteFile(confPath, []byte(strings.Join(result, "\n")), 0600)
 }
 
 func randomHex(n int) string {
@@ -397,7 +398,7 @@ func (s *Server) handleVPNWireguardCreate(w http.ResponseWriter, r *http.Request
 		MTU        int    `json:"mtu"`
 		NatIface   string `json:"nat_iface"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	if req.Interface == "" { req.Interface = "wg0" }
 	if req.MTU == 0 { req.MTU = 1420 }
 	if !validIface(req.Interface) { jsonErr(w,"nieprawidłowa nazwa interfejsu",400);return }
@@ -406,6 +407,8 @@ func (s *Server) handleVPNWireguardCreate(w http.ResponseWriter, r *http.Request
 	port,err := strconv.Atoi(req.ListenPort); if err != nil || port < 1 || port > 65535 { jsonErr(w,"port musi mieć wartość 1–65535",400);return }
 	if req.MTU < 576 || req.MTU > 9216 { jsonErr(w,"MTU poza zakresem 576–9216",400);return }
 	if req.NatIface != "" && !validIface(req.NatIface) { jsonErr(w,"nieprawidłowy interfejs NAT",400);return }
+	// DNS trafia do pliku konfiguracyjnego — nowa linia pozwalała dopisać np. PostUp (polecenie jako root).
+	if strings.ContainsAny(req.DNS, "\r\n") { jsonErr(w,"pole DNS nie może zawierać znaków nowej linii",400);return }
 
 	// Auto-wykryj interfejs wyjściowy jeśli nie podano
 	natIface := req.NatIface
@@ -431,6 +434,7 @@ func (s *Server) handleVPNWireguardCreate(w http.ResponseWriter, r *http.Request
 			"iptables -t mangle -D FORWARD -o %%i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", natIface)
 
 	// Włącz IP forwarding trwale
+	// best-effort: forwarding potrzebny tylko do NAT; brak nie blokuje zapisu konfiguracji
 	os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0644)
 	runCmd("bash", "-c", "grep -q ip_forward /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf")
 
@@ -456,10 +460,10 @@ func loadVPNServerConfig() VPNServerConfig {
 	return c
 }
 
-func saveVPNServerConfig(c VPNServerConfig) {
-	os.MkdirAll("/etc/nimbus", 0755)
+func saveVPNServerConfig(c VPNServerConfig) error {
+	if err := os.MkdirAll("/etc/nimbus", 0755); err != nil { return err }
 	data, _ := json.MarshalIndent(c, "", "  ")
-	os.WriteFile(vpnCfgPath, data, 0600)
+	return os.WriteFile(vpnCfgPath, data, 0600)
 }
 
 func resolveEndpoint(iface string) string {
@@ -494,6 +498,17 @@ func (s *Server) handleVPNWireguardIface(w http.ResponseWriter, r *http.Request)
 	if !regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,15}$`).MatchString(iface) { jsonErr(w,"nieprawidłowa nazwa interfejsu",400);return }
 	if len(parts) > 1 { action = parts[1] }
 	switch action {
+	case "up", "start", "down", "stop", "restart", "enable", "disable":
+		if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	}
+	switch action {
+	case "enable", "disable":
+		// Autostart interfejsu przy starcie systemu (wg-quick@<iface>).
+		if _, err := os.Stat("/etc/wireguard/" + iface + ".conf"); err != nil { jsonErr(w, "brak konfiguracji /etc/wireguard/"+iface+".conf", http.StatusNotFound); return }
+		if out, err := runCmd("systemctl", action, "wg-quick@"+iface); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
+		jsonOK(w, map[string]any{"status": "ok", "enabled": action == "enable"})
+	case "autostart":
+		jsonOK(w, map[string]any{"enabled": serviceEnabled("wg-quick@" + iface)})
 	case "up", "start":
 		// Sprawdź czy już działa
 		if isWGIfaceUp(iface) {
@@ -514,7 +529,9 @@ func (s *Server) handleVPNWireguardIface(w http.ResponseWriter, r *http.Request)
 		}
 		jsonOK(w, map[string]any{"status": "ok", "output": strings.TrimSpace(string(out))})
 	case "restart":
-		exec.Command("wg-quick", "down", iface).CombinedOutput()
+		if isWGIfaceUp(iface) {
+			if out, err := exec.Command("wg-quick", "down", iface).CombinedOutput(); err != nil { jsonErr(w, strings.TrimSpace(string(out)), 500); return }
+		}
 		cmd := exec.Command("wg-quick", "up", iface)
 		out, err := cmd.CombinedOutput()
 		if err != nil { jsonErr(w, strings.TrimSpace(string(out)), 500); return }
@@ -542,7 +559,8 @@ func (s *Server) handleVPNWireguardIface(w http.ResponseWriter, r *http.Request)
 			jsonErr(w, "invalid json", 400); return
 		}
 		req.Endpoint = strings.TrimSpace(req.Endpoint)
-		saveVPNServerConfig(req)
+		if strings.ContainsAny(req.Endpoint, "\r\n \t") { jsonErr(w, "nieprawidłowy endpoint", http.StatusBadRequest); return }
+		if err := saveVPNServerConfig(req); err != nil { jsonErr(w, "Nie udało się zapisać konfiguracji: "+err.Error(), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok", "endpoint": req.Endpoint})
 	default:
 		out, _ := runCmd("wg", "show", iface)
@@ -649,7 +667,7 @@ func (s *Server) handleVPNPeerCreate(w http.ResponseWriter, r *http.Request) {
 	meta = append(meta, PeerMeta{ID: id, PublicKey: pub, Name: req.Name, Device: req.Device,
 		Location: req.Location, Country: req.Country, Lat: req.Lat, Lon: req.Lon,
 		CreatedAt: time.Now().Format("2006-01-02")})
-	saveVPNMeta(meta)
+	if err := saveVPNMeta(meta); err != nil { jsonErr(w, "Peer dodany, ale zapis metadanych nie powiódł się: "+err.Error(), http.StatusInternalServerError); return }
 
 	// Config klienta
 	endpoint := resolveEndpoint(req.Iface)
@@ -670,8 +688,8 @@ func (s *Server) handleVPNPeerCreate(w http.ResponseWriter, r *http.Request) {
 		wgi.PublicKey, psk, req.AllowedIPs, endpoint, req.PersistKA)
 
 	// Zapisz conf klienta na dysk (potrzebne do QR i ponownego pobrania)
-	os.MkdirAll("/etc/nimbus/vpn-client-confs", 0700)
-	os.WriteFile("/etc/nimbus/vpn-client-confs/"+id+".conf", []byte(clientConf), 0600)
+	if err := os.MkdirAll("/etc/nimbus/vpn-client-confs", 0700); err != nil { jsonErr(w, "Peer dodany, ale zapis konfiguracji klienta nie powiódł się: "+err.Error(), http.StatusInternalServerError); return }
+	if err := os.WriteFile("/etc/nimbus/vpn-client-confs/"+id+".conf", []byte(clientConf), 0600); err != nil { jsonErr(w, "Peer dodany, ale zapis konfiguracji klienta nie powiódł się: "+err.Error(), http.StatusInternalServerError); return }
 
 	jsonOK(w, map[string]any{"id": id, "public_key": pub, "private_key": priv, "ip": peerIP, "conf": clientConf, "name": req.Name})
 }
@@ -689,11 +707,11 @@ func (s *Server) handleVPNPeerDelete(w http.ResponseWriter, r *http.Request) {
 	if out, err := runCmd("wg", "set", iface, "peer", pub, "remove"); err != nil && serviceActive("wg-quick@"+iface) {
 		jsonErr(w, "nie udało się usunąć peera z aktywnego interfejsu: "+dockerCommandError(out, err), http.StatusInternalServerError); return
 	}
-	removeFromConf(iface, pub)
+	if err := removeFromConf(iface, pub); err != nil { jsonErr(w, "Nie udało się zapisać konfiguracji interfejsu: "+err.Error(), http.StatusInternalServerError); return }
 	meta := loadVPNMeta()
-	newMeta := meta[:0]
+	newMeta := make([]PeerMeta, 0, len(meta))
 	for _, m := range meta { if m.PublicKey != pub && m.ID != pub { newMeta = append(newMeta, m) } }
-	saveVPNMeta(newMeta)
+	if err := saveVPNMeta(newMeta); err != nil { jsonErr(w, "Nie udało się zapisać metadanych: "+err.Error(), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -707,7 +725,7 @@ func (s *Server) handleVPNPeerUpdate(w http.ResponseWriter, r *http.Request) {
 		Lat      float64 `json:"lat"`
 		Lon      float64 `json:"lon"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	meta := loadVPNMeta()
 	for i := range meta {
 		if meta[i].ID == id || meta[i].PublicKey == id {
@@ -717,7 +735,7 @@ func (s *Server) handleVPNPeerUpdate(w http.ResponseWriter, r *http.Request) {
 			if req.Country != "" { meta[i].Country = req.Country }
 			if req.Lat != 0 { meta[i].Lat = req.Lat }
 			if req.Lon != 0 { meta[i].Lon = req.Lon }
-			saveVPNMeta(meta)
+			if err := saveVPNMeta(meta); err != nil { jsonErr(w, "Nie udało się zapisać metadanych: "+err.Error(), http.StatusInternalServerError); return }
 			jsonOK(w, map[string]string{"status": "ok"}); return
 		}
 	}
@@ -909,7 +927,7 @@ func (s *Server) handleVPNOverview(w http.ResponseWriter, r *http.Request) {
 // ─── Install handlers (per-moduł, wzorem /api/install-webdav) ─────────────────
 
 func vpnAptInstall(packages []string) (string, error) {
-	runCmd("apt-get", "update", "-qq")
+	runCmd("apt-get", "update", "-qq") // best-effort: instalacja może się udać ze starym indeksem
 	args := append([]string{"install", "-y", "--no-install-recommends"}, packages...)
 	out, err := runCmd("apt-get", args...)
 	return out, err
@@ -966,10 +984,14 @@ func autoConfigureWireGuard() (string, error) {
 	}
 
 	// Włącz IP forwarding
-	runCmd("bash", "-c", "echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf && sysctl -p")
+	// best-effort: forwarding potrzebny tylko do NAT (bez duplikowania wpisu w sysctl.conf)
+	os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0644)
+	runCmd("bash", "-c", "grep -q '^net.ipv4.ip_forward' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf")
 
 	// Uruchom i włącz autostart
-	runCmd("systemctl", "enable", "wg-quick@wg0")
+	if out, err := runCmd("systemctl", "enable", "wg-quick@wg0"); err != nil {
+		return "", fmt.Errorf("systemctl enable wg-quick@wg0: %s", dockerCommandError(out, err))
+	}
 	out, err := runCmd("wg-quick", "up", "wg0")
 	if err != nil {
 		return fmt.Sprintf("wg0.conf utworzony (pubkey: %s), ale wg-quick up wg0 zwrócił błąd: %s", strings.TrimSpace(pub), out), nil
@@ -978,6 +1000,7 @@ func autoConfigureWireGuard() (string, error) {
 }
 
 func (s *Server) handleVPNInstallWireGuard(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	// qrencode potrzebne do QR kodów peerów
 	pkgs := []string{"wireguard", "wireguard-tools", "qrencode"}
 	out, err := vpnAptInstall(pkgs)
@@ -1008,6 +1031,7 @@ func (s *Server) handleVPNInstallWireGuard(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleVPNInstallOpenVPN(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	pkgs := []string{"openvpn", "easy-rsa"}
 	out, err := vpnAptInstall(pkgs)
 	if err != nil {
@@ -1015,7 +1039,10 @@ func (s *Server) handleVPNInstallOpenVPN(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// Włącz usługę (nie startuj — brak konfiguracji bez setup PKI)
-	runCmd("systemctl", "enable", "openvpn")
+	if eout, err := runCmd("systemctl", "enable", "openvpn"); err != nil {
+		jsonErr(w, "Zainstalowano, ale systemctl enable openvpn nie powiodło się: "+dockerCommandError(eout, err), http.StatusInternalServerError)
+		return
+	}
 	jsonOK(w, map[string]any{"status": "ok", "packages": pkgs, "output": out})
 }
 
@@ -1028,8 +1055,12 @@ func (s *Server) handleVPNInstallIPSec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Włącz i uruchom strongSwan
-	runCmd("systemctl", "enable", "strongswan-starter")
-	runCmd("systemctl", "start",  "strongswan-starter")
+	for _, act := range []string{"enable", "start"} {
+		if sout, err := runCmd("systemctl", act, "strongswan-starter"); err != nil {
+			jsonErr(w, "Zainstalowano, ale systemctl "+act+" strongswan-starter nie powiodło się: "+dockerCommandError(sout, err), http.StatusInternalServerError)
+			return
+		}
+	}
 	jsonOK(w, map[string]any{"status": "ok", "packages": pkgs, "output": out})
 }
 

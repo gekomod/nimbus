@@ -1412,7 +1412,10 @@ func (s *Server) handleStorageExecCommand(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Command string `json:"command"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Command == "" {
 		jsonErr(w, "command required", http.StatusBadRequest)
 		return
@@ -1554,11 +1557,20 @@ func (s *Server) handleStorageSMARTMonitoring(w http.ResponseWriter, r *http.Req
 		var req struct {
 			Enable bool `json:"enable"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
-		if req.Enable {
-			runCmd("systemctl", "enable", "--now", "smartd")
-		} else {
-			runCmd("systemctl", "disable", "--now", "smartd")
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		action := "disable"
+		if req.Enable { action = "enable" }
+		// Na Debianie/Ubuntu smartd.service to alias smartmontools.service — enable na aliasie zwraca błąd.
+		out, err := runCmd("systemctl", action, "--now", "smartmontools")
+		if err != nil {
+			out, err = runCmd("systemctl", action, "--now", "smartd")
+		}
+		if err != nil {
+			jsonErr(w, "smartd: "+dockerCommandError(out, err), http.StatusInternalServerError)
+			return
 		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
@@ -1975,10 +1987,8 @@ func (s *Server) handleZFSSnapPolicy(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, policy)
 
 	case http.MethodPost:
-		var policy map[string]int
-		json.NewDecoder(r.Body).Decode(&policy)
-		// Zapisz politykę (można do pliku konfiguracyjnego)
-		jsonOK(w, map[string]string{"status": "ok"})
+		// Wcześniej zwracało sukces bez zapisywania czegokolwiek.
+		jsonErr(w, "Zapis polityki retencji snapshotów nie jest jeszcze obsługiwany", http.StatusNotImplemented)
 
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)

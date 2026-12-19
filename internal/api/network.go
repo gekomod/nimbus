@@ -132,7 +132,7 @@ func (s *Server) handleNetworkInterfaceDetail(w http.ResponseWriter, r *http.Req
 func (s *Server) handleNetworkInterfaceAdd(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct { Name, Type string }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	if !validIface(req.Name) { jsonErr(w,"nieprawidłowa nazwa interfejsu",400);return }
 	if req.Type == "" { req.Type = "dummy" }
 	if _, err := runCmd("ip", "link", "add", req.Name, "type", req.Type); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
@@ -155,12 +155,15 @@ func (s *Server) handleFirewallStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFirewallStatusAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	action := pathSuffix(r, "/network/firewall/status/")
+	var out string
+	var err error
 	switch action {
-	case "enable":  runCmd("ufw", "--force", "enable")
-	case "disable": runCmd("ufw", "disable")
-	case "reload":  runCmd("ufw", "reload")
+	case "enable":  out, err = runCmd("ufw", "--force", "enable")
+	case "disable": out, err = runCmd("ufw", "disable")
+	case "reload":  out, err = runCmd("ufw", "reload")
 	default: jsonErr(w, "unknown action: "+action, http.StatusBadRequest); return
 	}
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -173,23 +176,27 @@ func (s *Server) handleFirewallRules(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]any{"rules": rules, "raw": out})
 	case http.MethodPost:
 		var req struct { Action, Port, Proto, From, Comment string }
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		if !validUFWAction(req.Action) { jsonErr(w, "nieprawidłowa akcja (allow, deny, reject, limit)", http.StatusBadRequest); return }
 		args := []string{req.Action}
 		if req.From != "" { args = append(args, "from", req.From) }
 		if req.Port != "" { args = append(args, "to", "any", "port", req.Port) }
 		if req.Proto != "" { args = append(args, "proto", req.Proto) }
 		if req.Comment != "" { args = append(args, "comment", req.Comment) }
-		if _, err := runCmd("ufw", args...); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if out, err := runCmd("ufw", args...); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
+func validUFWAction(a string) bool { return a == "allow" || a == "deny" || a == "reject" || a == "limit" }
+
 func (s *Server) handleFirewallRuleDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	id := pathSuffix(r, "/network/firewall/rules/")
-	runCmd("ufw", "--force", "delete", id)
+	if n, err := strconv.Atoi(id); err != nil || n < 1 { jsonErr(w, "nieprawidłowy numer reguły", http.StatusBadRequest); return }
+	if out, err := runCmd("ufw", "--force", "delete", id); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -205,10 +212,13 @@ func (s *Server) handleIPTablesRules(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]string{"raw": out})
 	case http.MethodPost:
 		var req struct { Chain, Rule, Action string }
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 		act := req.Action; if act == "" { act = "-A" }
+		// Tylko dodawanie/wstawianie reguł — wcześniej akcja "-F"/"-X" czyściła całe łańcuchy.
+		if act != "-A" && act != "-I" { jsonErr(w, "nieprawidłowa akcja (-A lub -I)", http.StatusBadRequest); return }
+		if !regexp.MustCompile(`^[A-Za-z0-9_-]{1,28}$`).MatchString(req.Chain) { jsonErr(w, "nieprawidłowy łańcuch", http.StatusBadRequest); return }
 		args := append([]string{act, req.Chain}, strings.Fields(req.Rule)...)
-		if _, err := runCmd("iptables", args...); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if out, err := runCmd("iptables", args...); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -240,7 +250,8 @@ func (s *Server) handleNetDockerStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNetDockerInstallUFW(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	jsonOK(w, map[string]string{"status": "ok", "message": "UFW-Docker rule applied"})
+	// Wcześniej zwracało sukces bez wykonania czegokolwiek.
+	jsonErr(w, "Automatyczna instalacja ufw-docker nie jest obsługiwana — skonfiguruj /etc/ufw/after.rules ręcznie", http.StatusNotImplemented)
 }
 
 func (s *Server) handleNetDockerContainers(w http.ResponseWriter, r *http.Request) {
@@ -253,11 +264,12 @@ func (s *Server) handleNetDockerContainers(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleNetDockerUFWRule(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct { Action, Port, IP string }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	if !validUFWAction(req.Action) { jsonErr(w, "nieprawidłowa akcja (allow, deny, reject, limit)", http.StatusBadRequest); return }
 	args := []string{req.Action}
 	if req.IP != "" { args = append(args, "from", req.IP) }
 	if req.Port != "" { args = append(args, "to", "any", "port", req.Port) }
-	runCmd("ufw", args...)
+	if out, err := runCmd("ufw", args...); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -274,6 +286,7 @@ func (s *Server) handleSpeedtestStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSpeedtestInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	// TODO: instalacja w tle bez raportowania błędu (fire-and-forget) — stan sprawdza /status.
 	go runCmd("bash", "-c", "curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | bash && apt-get install -y speedtest")
 	jsonOK(w, map[string]string{"status": "ok", "message": "Installing speedtest..."})
 }
@@ -468,8 +481,11 @@ func (s *Server) handleDNSHosts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDNSUpstream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct{ Servers []string `json:"servers"` }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	if len(req.Servers) == 0 { jsonErr(w, "servers wymagane", http.StatusBadRequest); return }
+	for _, srv := range req.Servers {
+		if t := strings.TrimSpace(srv); t != "" && net.ParseIP(t) == nil { jsonErr(w, "nieprawidłowy adres serwera DNS: "+t, http.StatusBadRequest); return }
+	}
 
 	// Zapisz do /etc/resolv.conf
 	content := "# Wygenerowane przez Nimbus\n"
@@ -484,7 +500,7 @@ func (s *Server) handleDNSUpstream(w http.ResponseWriter, r *http.Request) {
 
 	// Jeśli dnsmasq działa — też zaktualizuj
 	if serviceActive("dnsmasq") {
-		runCmd("systemctl", "restart", "dnsmasq")
+		if out, err := runCmd("systemctl", "restart", "dnsmasq"); err != nil { jsonErr(w, "Zapisano resolv.conf, ale restart dnsmasq nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError); return }
 	}
 	jsonOK(w, map[string]string{"status": "ok"})
 }

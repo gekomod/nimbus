@@ -183,7 +183,11 @@ func (s *Server) handleSSHKeys(w http.ResponseWriter, r *http.Request) {
         }
         
         if req.User != "root" {
-            runCmd("chown", "-R", "--", req.User+":"+req.User, sshDir)
+            // sshd (StrictModes) odrzuca klucze, jeśli authorized_keys nie należy do użytkownika.
+            if out, err := runCmd("chown", "-R", "--", req.User+":"+req.User, sshDir); err != nil {
+                jsonErr(w, "Klucz dodany, ale chown nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+                return
+            }
         }
         
         jsonOK(w, map[string]string{"status": "ok"})

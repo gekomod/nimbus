@@ -145,12 +145,19 @@ const SystemUpdates = () => {
   async function saveAutoConfig() {
     setAutoSaving(true);
     try {
-      await fetch(UPD.autoConfig, {
+      const r = await fetch(UPD.autoConfig, {
         method: 'POST', credentials: 'include',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({auto_update:autoUpdate, auto_security:autoSecurity, auto_reboot:autoReboot}),
       });
-    } catch {}
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success('Zapisano ustawienia automatycznych aktualizacji');
+    } catch (e) {
+      window.toast?.error('Nie zapisano ustawień automatycznych aktualizacji: ' + e.message);
+      // Przywróć stan z serwera
+      await loadAutoConfig();
+    }
     setAutoSaving(false);
   }
 
@@ -211,7 +218,8 @@ const SystemUpdates = () => {
       body: JSON.stringify({packages: names}),
     }).then(async r => {
       if (!r.ok) {
-        const err = await r.text().catch(() => `HTTP ${r.status}`);
+        let err = await r.text().catch(() => `HTTP ${r.status}`);
+        try { err = JSON.parse(err).error || err; } catch (_) {}
         setInstallLog(l => [...l, `BŁĄD HTTP ${r.status}: ${err}`]);
         setInstalling(false);
         setInstallDone(true);

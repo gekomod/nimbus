@@ -1,10 +1,45 @@
 // ===== Antywirus ClamAV — podłączony pod /api/clamav/* =====
 const { useState: useCS, useEffect: useCE, useRef: useCR } = React;
 
+// Wspólny klient API — przy HTTP 4xx/5xx lub polu {error} rzuca Error(d.error);
+// pełna odpowiedź (np. {results}) dostępna w err.data
+const clamReq = async (method, p, b) => {
+  const opts = {method, credentials:'include'};
+  if (b !== undefined) { opts.headers = {'Content-Type':'application/json'}; opts.body = JSON.stringify(b); }
+  const r = await fetch('/api/clamav/'+p, opts);
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok || d.error) {
+    const e = new Error(d.error || `HTTP ${r.status}`);
+    e.data = d; e.status = r.status;
+    throw e;
+  }
+  return d;
+};
 const clamAPI = {
-  get:  (p)    => fetch('/api/clamav/'+p, {credentials:'include'}).then(r=>r.json()),
-  post: (p, b) => fetch('/api/clamav/'+p, {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json()),
-  del:  (p, b) => fetch('/api/clamav/'+p, {method:'DELETE',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json()),
+  get:  (p)    => clamReq('GET', p),
+  post: (p, b) => clamReq('POST', p, b),
+  del:  (p, b) => clamReq('DELETE', p, b),
+};
+
+// Akcja usługi (systemctl) — przy błędzie backend zwraca 500 z {results, error}
+const clamServiceAction = async (service, action, label) => {
+  try {
+    const d = await clamAPI.post('service',{service,action});
+    toast.ok(d.results?.join(' · ') || (label+' OK'));
+  } catch(e) {
+    toast.err(label+' nie powiódł się: '+e.message);
+  }
+};
+
+// Otwiera wynik VirusTotal tylko gdy backend zwrócił poprawny URL
+const clamOpenVT = async (file, id) => {
+  try {
+    const d = await clamAPI.post('virustotal',{file, id});
+    if (!d.url) throw new Error('brak adresu URL w odpowiedzi');
+    window.open(d.url,'_blank','noopener');
+  } catch(e) {
+    toast.err('VirusTotal: '+e.message);
+  }
 };
 
 // Toast helpers — delegują do ui-modern.jsx window.toast
@@ -168,7 +203,7 @@ const ClamOverview = ({status,scans,quarantine,history,fresh30d,onNewScan}) => {
           <div className="card-head">
             <div><div className="card-title">{activeScan?'Trwające skanowanie':'Status skanera'}</div><div className="card-sub">{activeScan?activeScan.target:'brak aktywnych skanów'}</div></div>
             <div className="card-actions">
-              {activeScan?<button className="btn sm danger" onClick={async()=>{await clamAPI.post('scan/'+activeScan.id+'?action=stop',{});toast.ok('Skan zatrzymany');}}><Icon name="stop" size={11}/> Zatrzymaj</button>
+              {activeScan?<button className="btn sm danger" onClick={async()=>{try{await clamAPI.post('scan/'+activeScan.id+'?action=stop',{});toast.ok('Skan zatrzymany');}catch(e){toast.err('Nie udało się zatrzymać skanu: '+e.message);}}}><Icon name="stop" size={11}/> Zatrzymaj</button>
                :<button className="btn sm primary" onClick={onNewScan}><Icon name="play" size={12}/> Nowy skan</button>}
             </div>
           </div>
@@ -251,13 +286,20 @@ const ClamScans = ({scans,setScans,history}) => {
 
   const startScan = async (form) => {
     toast.load('Uruchamianie skanu…');
-    const d = await clamAPI.post('scan',form);
-    if(d.scan) { setScans(s=>[...s,d.scan]); toast.ok('Skan uruchomiony: '+form.target); }
-    else toast.err('Błąd uruchamiania skanu');
+    try {
+      const d = await clamAPI.post('scan',form);
+      if(d.scan) { setScans(s=>[...s,d.scan]); toast.ok('Skan uruchomiony: '+form.target); }
+      else toast.err('Błąd uruchamiania skanu');
+    } catch(e) { toast.err('Błąd uruchamiania skanu: '+e.message); }
   };
 
   const act = async (id,action) => {
-    await clamAPI.post('scan/'+id+'?action='+action,{});
+    try {
+      await clamAPI.post('scan/'+id+'?action='+action,{});
+    } catch(e) {
+      toast.err('Operacja na skanie nie powiodła się: '+e.message);
+      return;
+    }
     if(action==='stop') { setScans(s=>s.filter(x=>x.id!==id)); toast.ok('Skan zatrzymany'); }
     else setScans(s=>s.map(x=>x.id===id?(action==='pause'?{...x,state:'paused'}:{...x,state:'running'}):x));
   };
@@ -268,7 +310,7 @@ const ClamScans = ({scans,setScans,history}) => {
       <div style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8}}>
         <span style={{color:'var(--fg-dim)',fontSize:'var(--fs-sm)'}}>{scans.filter(s=>s.state==='running').length} aktywnych</span>
         <div className="row gap-sm">
-          <button className="btn sm" onClick={()=>clamAPI.get('scan').then(d=>setScans(d.scans||[]))}><Icon name="refresh" size={11}/></button>
+          <button className="btn sm" onClick={()=>clamAPI.get('scan').then(d=>setScans(d.scans||[])).catch(e=>toast.err('Błąd odświeżania: '+e.message))}><Icon name="refresh" size={11}/></button>
           <button className="btn sm primary" onClick={()=>setShowNew(true)}><Icon name="plus" size={11}/> Nowy skan</button>
         </div>
       </div>
@@ -332,10 +374,20 @@ const ClamQuarantine = ({quarantine,setQuarantine}) => {
   const allSel = quarantine.length>0&&sel.size===quarantine.length;
 
   const remove = async (ids,action='delete') => {
-    await clamAPI.del('quarantine',{ids,action});
-    setQuarantine(qs=>qs.filter(q=>!ids.includes(q.id)));
+    let failed = null;
+    try {
+      await clamAPI.del('quarantine',{ids,action});
+    } catch(e) { failed = e; }
     setSel(new Set());
-    toast.ok(action==='restore'?'Przywrócono pliki':'Usunięto z kwarantanny');
+    // Przy częściowym błędzie część plików mogła zostać przetworzona — odśwież z serwera
+    try {
+      const d = await clamAPI.get('quarantine');
+      setQuarantine(d.files||[]);
+    } catch(_) {
+      if (!failed) setQuarantine(qs=>qs.filter(q=>!ids.includes(q.id)));
+    }
+    if (failed) toast.err((action==='restore'?'Błąd przywracania: ':'Błąd usuwania: ')+failed.message);
+    else toast.ok(action==='restore'?'Przywrócono pliki':'Usunięto z kwarantanny');
   };
 
   return (
@@ -351,7 +403,7 @@ const ClamQuarantine = ({quarantine,setQuarantine}) => {
           <span>{sel.size} wybranych</span>
           <div className="row gap-sm" style={{marginLeft:'auto'}}>
             <button className="btn sm" onClick={()=>remove([...sel],'restore')}>Przywróć</button>
-            <button className="btn sm" onClick={async()=>{for(const id of sel){const q=quarantine.find(x=>x.id===id);if(q){const d=await clamAPI.post('virustotal',{file:q.file});window.open(d.url,'_blank');}}}}>VirusTotal</button>
+            <button className="btn sm" onClick={async()=>{for(const id of sel){const q=quarantine.find(x=>x.id===id);if(q) await clamOpenVT(q.file, q.id);}}}>VirusTotal</button>
             <button className="btn sm danger" onClick={()=>remove([...sel])}><Icon name="trash" size={11}/> Usuń</button>
           </div>
         </div>
@@ -361,7 +413,7 @@ const ClamQuarantine = ({quarantine,setQuarantine}) => {
         <div className="card-head">
           <div><div className="card-title">Kwarantanna</div><div className="card-sub">/var/lib/clamav/quarantine</div></div>
           <div className="card-actions">
-            <button className="btn sm" onClick={()=>clamAPI.get('quarantine').then(d=>setQuarantine(d.files||[]))}><Icon name="refresh" size={11}/></button>
+            <button className="btn sm" onClick={()=>clamAPI.get('quarantine').then(d=>setQuarantine(d.files||[])).catch(e=>toast.err('Błąd odświeżania: '+e.message))}><Icon name="refresh" size={11}/></button>
             {quarantine.length>0&&<button className="btn sm danger" onClick={()=>remove(quarantine.map(q=>q.id))}>Wyczyść wszystko</button>}
           </div>
         </div>
@@ -379,7 +431,7 @@ const ClamQuarantine = ({quarantine,setQuarantine}) => {
                 <td className="mono">{q.size}</td>
                 <td className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{q.added}</td>
                 <td><div className="row gap-sm">
-                  <button className="btn sm ghost" onClick={async()=>{const d=await clamAPI.post('virustotal',{file:q.file});window.open(d.url,'_blank');}}>VT</button>
+                  <button className="btn sm ghost" onClick={()=>clamOpenVT(q.file, q.id)}>VT</button>
                   <button className="btn sm" onClick={()=>remove([q.id],'restore')}>Przywróć</button>
                   <button className="icon-btn" onClick={()=>remove([q.id])}><Icon name="trash" size={13}/></button>
                 </div></td>
@@ -401,8 +453,18 @@ const ClamSignatures = ({signatures,status,onRefresh}) => {
   const update = async () => {
     setBusy(true);
     toast.load('Aktualizacja sygnatur…');
-    await clamAPI.post('freshclam',{});
-    setTimeout(()=>{setBusy(false);onRefresh();toast.ok('Sygnatury zaktualizowane');},6000);
+    try {
+      // freshclam działa synchronicznie; przy błędzie zwraca {status:'error', output}
+      const d = await clamAPI.post('freshclam',{});
+      if (d.status === 'error') {
+        const out = String(d.output||'').trim().split('\n').slice(-2).join(' · ');
+        toast.err('Aktualizacja sygnatur nie powiodła się'+(out?': '+out:''));
+      } else toast.ok('Sygnatury zaktualizowane');
+    } catch(e) {
+      toast.err('Aktualizacja sygnatur nie powiodła się: '+e.message);
+    }
+    setBusy(false);
+    onRefresh();
   };
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
@@ -437,29 +499,50 @@ const ClamSignatures = ({signatures,status,onRefresh}) => {
 // ── Schedule ──────────────────────────────────────────────────────────────────
 const ClamSchedule = ({schedules,setSchedules}) => {
   const [dialog,setDialog] = useCS(null);
+  const reload = async () => {
+    try {
+      const d = await clamAPI.get('schedules');
+      setSchedules(d.schedules||[]);
+    } catch(_) {}
+  };
 
   const save = async (form) => {
-    const d = await clamAPI.post('schedules',form);
-    if(d.status==='ok') {
-      const updated = await clamAPI.get('schedules');
-      setSchedules(updated.schedules||[]);
+    try {
+      await clamAPI.post('schedules',form);
       toast.ok(form.id?'Zadanie zaktualizowane':'Zadanie dodane');
-    } else toast.err('Błąd zapisu');
+    } catch(e) {
+      toast.err('Błąd zapisu: '+e.message);
+    }
+    await reload();
   };
   const toggle = async (id) => {
     const item = schedules.find(x=>x.id===id);
     if(!item) return;
-    await clamAPI.post('schedules',{...item,on:!item.on});
-    setSchedules(l=>l.map(x=>x.id===id?{...x,on:!x.on}:x));
+    try {
+      await clamAPI.post('schedules',{...item,on:!item.on});
+      setSchedules(l=>l.map(x=>x.id===id?{...x,on:!x.on}:x));
+    } catch(e) {
+      toast.err('Nie udało się zmienić zadania: '+e.message);
+      await reload();
+    }
   };
   const del = async (id) => {
-    await clamAPI.del('schedules',{id});
-    setSchedules(l=>l.filter(x=>x.id!==id));
-    toast.ok('Zadanie usunięte');
+    try {
+      await clamAPI.del('schedules',{id});
+      setSchedules(l=>l.filter(x=>x.id!==id));
+      toast.ok('Zadanie usunięte');
+    } catch(e) {
+      toast.err('Nie udało się usunąć zadania: '+e.message);
+      await reload();
+    }
   };
   const runNow = async (target) => {
-    await clamAPI.post('scan',{target,recursive:true});
-    toast.ok('Skan uruchomiony: '+target);
+    try {
+      await clamAPI.post('scan',{target,recursive:true});
+      toast.ok('Skan uruchomiony: '+target);
+    } catch(e) {
+      toast.err('Nie udało się uruchomić skanu: '+e.message);
+    }
   };
 
   return (
@@ -518,14 +601,13 @@ const ClamOnAccess = ({onAccess,onSave}) => {
       const d = await clamAPI.post('onaccess',{enabled,prevention,extra,max_size:maxSize,paths});
       if(d.status==='ok') { toast.ok('Konfiguracja OnAccess zapisana · clamd zrestartowany'); onSave(); }
       else toast.err('Błąd: '+(d.error||'nieznany'));
-    } catch(e) { toast.err('Błąd połączenia'); }
+    } catch(e) { toast.err('Błąd zapisu OnAccess: '+e.message); onSave(); }
     finally { setSaving(false); }
   };
 
   const restartClamd = async () => {
     toast.load('Restart clamd…');
-    const d = await clamAPI.post('service',{service:'daemon',action:'restart'});
-    toast.ok(d.results?.join(' · ')||'Restart OK');
+    await clamServiceAction('daemon','restart','Restart clamd');
   };
 
   return (
@@ -680,17 +762,19 @@ const ClamConfig = ({config,onReload}) => {
       const freshText  = raw ? rawText.freshclam : buildConf(config.freshclam, fresh);
       const d = await clamAPI.post('config',{clamd:clamdText,freshclam:freshText,restart:restart?'true':'false'});
       if(d.status==='ok') {
-        toast.ok('Konfiguracja zapisana'+(restart?' · restart clamd zaplanowany':''));
-        setTimeout(onReload,restart?3000:0);
+        toast.ok('Konfiguracja zapisana'+(restart?' · clamd zrestartowany':''));
+        onReload();
       } else toast.err('Błąd: '+(d.output||'sprawdź logi'));
-    } catch(e) { toast.err('Błąd połączenia'); }
+    } catch(e) { toast.err('Błąd zapisu konfiguracji: '+e.message); onReload(); }
     finally { setSaving(false); }
   };
 
   const testSyntax = async () => {
     toast.load('Sprawdzanie składni…');
-    const d = await clamAPI.post('config',{clamd:rawText.clamd,action:'test'});
-    if(d.status==='ok') toast.ok('Składnia OK'); else toast.err('Błąd składni: '+d.output);
+    try {
+      const d = await clamAPI.post('config',{clamd:rawText.clamd,action:'test'});
+      if(d.status==='ok') toast.ok('Składnia OK'); else toast.err('Błąd składni: '+(d.output||'nieznany'));
+    } catch(e) { toast.err('Błąd sprawdzania składni: '+e.message); }
   };
 
   const CLAMD_FIELDS = [
@@ -786,8 +870,8 @@ const ClamConfig = ({config,onReload}) => {
                   <td className="mono" style={{fontSize:'var(--fs-xs)'}}>{name}</td>
                   <td><span className="badge ok"><span className="dot pulse"/>aktywny</span></td>
                   <td><div className="row gap-sm">
-                    <button className="btn sm" onClick={async()=>{toast.load('Restart '+name+'…');const d=await clamAPI.post('service',{service:key,action:'restart'});toast.ok(d.results?.join(' · ')||'OK');}}>restart</button>
-                    <button className="btn sm" onClick={async()=>{const d=await clamAPI.post('service',{service:key,action:'stop'});toast.ok(d.results?.join(' · ')||'OK');}}>stop</button>
+                    <button className="btn sm" onClick={async()=>{toast.load('Restart '+name+'…');await clamServiceAction(key,'restart','Restart '+name);}}>restart</button>
+                    <button className="btn sm" onClick={()=>clamServiceAction(key,'stop','Zatrzymanie '+name)}>stop</button>
                   </div></td>
                 </tr>
               ))}
@@ -844,7 +928,8 @@ const ClamAV = () => {
   };
 
   const reloadStatus = async () => {
-    const d = await clamAPI.get('status');
+    let d;
+    try { d = await clamAPI.get('status'); } catch(_) { return; }
     setStatus(d);
     const api = d.active_scans||[];
     if(api.length>0) setScans(api);
@@ -882,7 +967,7 @@ const ClamAV = () => {
       {tab==='sigs'       && <ClamSignatures signatures={status.signatures||[]} status={status} onRefresh={reloadStatus}/>}
       {tab==='schedule'   && <ClamSchedule schedules={schedules} setSchedules={setSched}/>}
       {tab==='onaccess'   && <ClamOnAccess onAccess={status.on_access||{}} onSave={reloadStatus}/>}
-      {tab==='logs'       && <ClamLogs logs={logs} onReload={()=>clamAPI.get('logs?n=100').then(d=>setLogs(d.logs||[]))}/>}
+      {tab==='logs'       && <ClamLogs logs={logs} onReload={()=>clamAPI.get('logs?n=100').then(d=>setLogs(d.logs||[])).catch(e=>toast.err('Błąd odświeżania logów: '+e.message))}/>}
       {tab==='config'     && <ClamConfig config={config} onReload={loadAll}/>}
     </div>
   );

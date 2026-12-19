@@ -159,7 +159,7 @@ func (s *Server) handleScheduleShutdown(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCancelShutdown(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	runCmd("shutdown", "-c")
+	if out, err := runCmd("shutdown", "-c"); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -401,33 +401,13 @@ func (s *Server) handlePublicStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // Dodaj endpoint dla DDNS cron jobs
+// handleCronDDNS — harmonogram DDNS (wewnętrzny) pokazywany na liście zadań cron, tylko do odczytu.
 func (s *Server) handleCronDDNS(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		content, err := os.ReadFile("/etc/cron.d/nimbus-ddns")
-		if err != nil {
-			jsonOK(w, map[string]any{"jobs": []any{}})
-			return
-		}
-		
-		var jobs []map[string]any
-		lines := strings.Split(string(content), "\n")
-		for i, line := range lines {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			jobs = append(jobs, map[string]any{
-				"id":      i,
-				"line":    line,
-				"name":    "DDNS Update",
-				"enabled": true,
-				"source":  "/etc/cron.d/nimbus-ddns",
-			})
-		}
-		jsonOK(w, map[string]any{"jobs": jobs})
-		
-	default:
-		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
+	if r.Method != http.MethodGet { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	cfg := loadDDNSConfig()
+	jobs := []map[string]any{}
+	if cfg.Interval > 0 {
+		jobs = append(jobs, map[string]any{"id": "ddns", "line": ddnsScheduleLine(cfg.Interval), "name": "DDNS Update", "enabled": true, "source": "nimbus"})
 	}
+	jsonOK(w, map[string]any{"jobs": jobs})
 }

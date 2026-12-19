@@ -6,6 +6,8 @@ package api
 import (
 	"encoding/json"
 	"context"
+	"errors"
+	"io"
 	"os/exec"
 	"fmt"
 	"net/http"
@@ -196,8 +198,10 @@ func readPWMMode(pwmFile string) int {
 
 // setPWMManual — przełącza na manual i ustawia wartość
 func setPWMManual(pwmFile string, val int) error {
-	// Włącz tryb manual (1)
-	os.WriteFile(pwmFile+"_enable", []byte("1"), 0644)
+	// Włącz tryb manual (1) — część sterowników nie ma pliku *_enable, wtedy pomiń
+	if err := os.WriteFile(pwmFile+"_enable", []byte("1"), 0644); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s_enable: %v", pwmFile, err)
+	}
 	// Ustaw wartość
 	return os.WriteFile(pwmFile, []byte(strconv.Itoa(val)), 0644)
 }
@@ -324,20 +328,23 @@ const (
 	fanCfgPath       = "/var/lib/nimbus/fan_config.json"
 )
 
+// saveFanAutoState — błąd zapisu oznacza tylko, że stan nie przetrwa restartu; logujemy zamiast przerywać
 func saveFanAutoState(v bool) {
 	os.MkdirAll("/var/lib/nimbus", 0755)
 	s := "0"; if v { s = "1" }
-	os.WriteFile(fanAutoStatePath, []byte(s), 0644)
+	if err := os.WriteFile(fanAutoStatePath, []byte(s), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "fan: zapis %s: %v\n", fanAutoStatePath, err)
+	}
 }
 func loadFanAutoState() bool {
 	d, err := os.ReadFile(fanAutoStatePath)
 	return err == nil && strings.TrimSpace(string(d)) == "1"
 }
-func saveFanConfig(cfg FanConfig) {
-	os.MkdirAll("/var/lib/nimbus", 0755)
-	if d, err := json.Marshal(cfg); err == nil {
-		os.WriteFile(fanCfgPath, d, 0644)
-	}
+func saveFanConfig(cfg FanConfig) error {
+	if err := os.MkdirAll("/var/lib/nimbus", 0755); err != nil { return err }
+	d, err := json.Marshal(cfg)
+	if err != nil { return err }
+	return os.WriteFile(fanCfgPath, d, 0644)
 }
 func loadFanConfig() FanConfig {
 	d, err := os.ReadFile(fanCfgPath)
@@ -361,6 +368,7 @@ func setAllFansPWM(pwmVal int) {
 	hwFans := discoverHwmonFans()
 	if len(hwFans) > 0 {
 		for _, hf := range hwFans {
+			// best-effort: pętla auto — pojedynczy niesterowalny kanał nie może zatrzymać pozostałych
 			setPWMManual(hf.pwmFile, pwmVal)
 		}
 		return
@@ -423,7 +431,7 @@ func startFanAutoLoop() {
 						fanAutoRuntimeMu.Lock()
 						fanAutoLastError = err.Error()
 						fanAutoRuntimeMu.Unlock()
-						runCmd("logger","-t","nimbus-fan","iLO4 fan control error: "+err.Error())
+						runCmd("logger","-t","nimbus-fan","iLO4 fan control error: "+err.Error()) // best-effort: wpis do sysloga
 					}
 				}
 				pushPWMHistory(lastPWM)
@@ -965,7 +973,8 @@ func (s *Server) handleTemps(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTempsInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", 405); return }
 	out, err := runCmd("apt-get", "install", "-y", "lm-sensors", "fancontrol")
-	if err != nil { jsonErr(w, out, 500); return }
+	if err != nil { jsonErr(w, dockerCommandError(out, err), 500); return }
+	// best-effort: sensors-detect bywa niekompletny na części sprzętu, ale sensors działa i bez niego
 	runCmd("sensors-detect", "--auto")
 	jsonOK(w, map[string]string{"status": "ok", "output": out})
 }
@@ -978,7 +987,7 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 		PWM     int    `json:"pwm"`      // 0-255
 		PWMFile string `json:"pwm_file"` // opcjonalnie: bezpośrednia ścieżka /sys/.../pwmN
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 
 	if req.PWM < 0 || req.PWM > 255 {
 		jsonErr(w, "pwm must be 0-255", 400); return
@@ -1014,17 +1023,26 @@ func (s *Server) handleFanControl(w http.ResponseWriter, r *http.Request) {
 	// Jeśli podano bezpośrednią ścieżkę — użyj jej
 	if req.PWMFile != "" {
 		// Walidacja bezpieczeństwa — tylko /sys/class/hwmon/
-		if !strings.HasPrefix(req.PWMFile, "/sys/class/hwmon/") {
+		// Sam prefiks nie wystarczał ("/sys/class/hwmon/../../etc/x") — dopuszczamy tylko wykryte kanały PWM
+		known := false
+		for _, hf := range hwFans {
+			if hf.pwmFile == req.PWMFile { known = true; break }
+		}
+		if !known {
 			jsonErr(w, "invalid pwm_file path", 400); return
 		}
-		setPWMManual(req.PWMFile, req.PWM)
+		if err := setPWMManual(req.PWMFile, req.PWM); err != nil { jsonErr(w, err.Error(), 500); return }
 	} else if req.Fan == 0 {
 		// Ustaw wszystkie
+		var errs []string
 		for _, hf := range hwFans {
-			setPWMManual(hf.pwmFile, req.PWM)
+			if err := setPWMManual(hf.pwmFile, req.PWM); err != nil { errs = append(errs, err.Error()) }
 		}
+		if len(errs) > 0 { jsonErr(w, strings.Join(errs, "; "), 500); return }
 	} else if req.Fan >= 1 && req.Fan <= len(hwFans) {
-		setPWMManual(hwFans[req.Fan-1].pwmFile, req.PWM)
+		if err := setPWMManual(hwFans[req.Fan-1].pwmFile, req.PWM); err != nil { jsonErr(w, err.Error(), 500); return }
+	} else {
+		jsonErr(w, "nieprawidłowy numer wentylatora", 400); return
 	}
 
 	time.Sleep(300 * time.Millisecond)
@@ -1039,7 +1057,8 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 	// Nie pozwól UI udawać trybu AUTO na serwerze HPE, gdy brakuje lokalnego PWM.
 	if isHPServer() {
 		var probe struct { Enable *bool `json:"enable"`; Preset string `json:"preset"` }
-		_ = json.NewDecoder(r.Body).Decode(&probe)
+		// Pusty body jest dozwolony (enable=false), ale uszkodzony JSON nie może po cichu wyłączyć trybu Auto
+		if err := json.NewDecoder(r.Body).Decode(&probe); err != nil && !errors.Is(err, io.EOF) { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 		enable := probe.Enable != nil && *probe.Enable
 		if !ilo4FanControlConfigured() {
 			jsonErr(w, "Tryb Auto iLO4 wymaga zapisanej i włączonej konfiguracji SSH.", 400)
@@ -1048,8 +1067,9 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 		if probe.Preset != "" {
 			fanCfgMu.Lock()
 			if probe.Preset == "silent" || probe.Preset == "balanced" || probe.Preset == "turbo" { fanCfg.Preset = probe.Preset }
-			saveFanConfig(fanCfg)
+			err := saveFanConfig(fanCfg)
 			fanCfgMu.Unlock()
+			if err != nil { jsonErr(w, "zapis konfiguracji wentylatorów: "+err.Error(), 500); return }
 		}
 		fanAutoMu.Lock()
 		defer fanAutoMu.Unlock()
@@ -1079,13 +1099,15 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 		Preset string `json:"preset"`
 	}
 	req.Enable = true
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 
 	if req.Preset != "" {
+		if req.Preset != "silent" && req.Preset != "balanced" && req.Preset != "turbo" { jsonErr(w, "nieprawidłowy profil", 400); return }
 		fanCfgMu.Lock()
 		fanCfg.Preset = req.Preset
-		saveFanConfig(fanCfg)
+		err := saveFanConfig(fanCfg)
 		fanCfgMu.Unlock()
+		if err != nil { jsonErr(w, "zapis konfiguracji wentylatorów: "+err.Error(), 500); return }
 	}
 
 	fanAutoMu.Lock()
@@ -1104,9 +1126,11 @@ func (s *Server) handleFanAuto(w http.ResponseWriter, r *http.Request) {
 		fanAutoEnabled = false
 		saveFanAutoState(false)
 		// Przywróć sterowanie automatyczne BIOS
+		var errs []string
 		for _, hf := range discoverHwmonFans() {
-			setPWMAuto(hf.pwmFile)
+			if err := setPWMAuto(hf.pwmFile); err != nil { errs = append(errs, err.Error()) }
 		}
+		if len(errs) > 0 { jsonErr(w, "tryb Auto wyłączony, ale nie przywrócono sterowania BIOS: "+strings.Join(errs, "; "), 500); return }
 		jsonOK(w, map[string]any{"status":"ok","auto":false})
 	} else {
 		fanCfgMu.RLock(); preset := fanCfg.Preset; fanCfgMu.RUnlock()
@@ -1134,7 +1158,8 @@ func (s *Server) handleFanConfig(w http.ResponseWriter, r *http.Request) {
 		if req.Hyst <= 0 || req.Hyst > 20 { req.Hyst = 5 }
 		if req.NightFrom < 0 || req.NightFrom > 23 { req.NightFrom = 22 }
 		if req.NightTo   < 0 || req.NightTo   > 23 { req.NightTo = 6 }
-		fanCfgMu.Lock(); fanCfg = req; saveFanConfig(req); fanCfgMu.Unlock()
+		fanCfgMu.Lock(); fanCfg = req; saveErr := saveFanConfig(req); fanCfgMu.Unlock()
+		if saveErr != nil { jsonErr(w, "zapis konfiguracji wentylatorów: "+saveErr.Error(), 500); return }
 		lastPWM = -1
 		if isHPServer() && ilo4FanControlConfigured() {
 			// Kliknięcie Cichy/Zbalansowany/Turbo od razu aplikuje profil

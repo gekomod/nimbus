@@ -2,10 +2,19 @@ package api
 
 import (
 	"encoding/json"
+	"log"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 )
+
+// powerRun — wywoływane po wysłaniu odpowiedzi (serwer zaraz się wyłącza), więc błąd można tylko zalogować
+func powerRun(args ...string) {
+	if out, err := runCmd("systemctl", args...); err != nil {
+		log.Printf("power: systemctl %s: %s", strings.Join(args, " "), dockerCommandError(out, err))
+	}
+}
 
 func (s *Server) handlePowerAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
@@ -23,7 +32,7 @@ func (s *Server) handlePowerAction(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(2 * time.Second)
 			}
 			saveStartupState()
-			runCmd("systemctl", "poweroff")
+			powerRun("poweroff")
 		case "reboot", "restart":
 			cfg := getStartupConfig()
 			if cfg.NotifyShutdown {
@@ -31,9 +40,9 @@ func (s *Server) handlePowerAction(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(2 * time.Second)
 			}
 			saveStartupState()
-			runCmd("systemctl", "reboot")
-		case "suspend":   runCmd("systemctl", "suspend")
-		case "hibernate": runCmd("systemctl", "hibernate")
+			powerRun("reboot")
+		case "suspend":   powerRun("suspend")
+		case "hibernate": powerRun("hibernate")
 		}
 	}()
 }
@@ -46,7 +55,8 @@ func (s *Server) handlePowerHistory(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePowerSchedules(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:  jsonOK(w, map[string]any{"schedules": []any{}})
-	case http.MethodPost: jsonOK(w, map[string]string{"status": "ok", "id": "1"})
+	// Stub — wcześniej zwracał "ok" choć niczego nie zapisywał
+	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -54,8 +64,7 @@ func (s *Server) handlePowerSchedules(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePowerScheduleItem(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:    jsonOK(w, map[string]any{})
-	case http.MethodPut:    jsonOK(w, map[string]string{"status": "ok"})
-	case http.MethodDelete: jsonOK(w, map[string]string{"status": "ok"})
+	case http.MethodPut, http.MethodDelete: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -77,7 +86,7 @@ func (s *Server) handleEnergyDevices(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleEnergyRate(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:  jsonOK(w, map[string]any{"rate": 0.0, "currency": "USD"})
-	case http.MethodPost: jsonOK(w, map[string]string{"status": "ok"})
+	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -113,7 +122,9 @@ func (s *Server) handleUPSLogs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUPSServiceRestart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	runCmd("systemctl", "restart", "nut-server", "nut-monitor")
+	if out, err := runCmd("systemctl", "restart", "nut-server", "nut-monitor"); err != nil {
+		jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return
+	}
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -126,7 +137,7 @@ func (s *Server) handleUPSTest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWoLConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:  jsonOK(w, map[string]any{})
-	case http.MethodPost: jsonOK(w, map[string]string{"status": "ok"})
+	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -134,7 +145,7 @@ func (s *Server) handleWoLConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWoLDevices(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:  jsonOK(w, map[string]any{"devices": []any{}})
-	case http.MethodPost: jsonOK(w, map[string]string{"status": "ok", "id": "1"})
+	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -142,8 +153,7 @@ func (s *Server) handleWoLDevices(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWoLDeviceItem(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:    jsonOK(w, map[string]any{})
-	case http.MethodPut:    jsonOK(w, map[string]string{"status": "ok"})
-	case http.MethodDelete: jsonOK(w, map[string]string{"status": "ok"})
+	case http.MethodPut, http.MethodDelete: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -151,8 +161,10 @@ func (s *Server) handleWoLDeviceItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWoLWake(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct { MAC, IP, Interface string }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	if req.MAC == "" { jsonErr(w, "mac required", http.StatusBadRequest); return }
+	if _, err := net.ParseMAC(req.MAC); err != nil { jsonErr(w, "nieprawidłowy adres MAC", http.StatusBadRequest); return }
+	if req.IP != "" && net.ParseIP(req.IP) == nil { jsonErr(w, "nieprawidłowy adres IP", http.StatusBadRequest); return }
 	args := []string{req.MAC}
 	if req.IP != "" { args = append([]string{"-i", req.IP}, args...) }
 	out, err := runCmd("wakeonlan", args...)
@@ -160,5 +172,6 @@ func (s *Server) handleWoLWake(w http.ResponseWriter, r *http.Request) {
 		// Fallback do etherwake
 		out, err = runCmd("etherwake", req.MAC)
 	}
-	jsonOK(w, map[string]any{"ok": err == nil, "output": out})
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
+	jsonOK(w, map[string]any{"ok": true, "output": out})
 }

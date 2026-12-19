@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -503,9 +504,16 @@ func (s *Server) handleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Time string `json:"time"` // "03:00" lub "now+2hours"
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Time == "" {
 		req.Time = "03:00"
+	}
+	if strings.HasPrefix(req.Time, "-") || strings.ContainsAny(req.Time, "\r\n") {
+		jsonErr(w, "nieprawidłowy czas", http.StatusBadRequest)
+		return
 	}
 	// Sprawdź czy `at` jest zainstalowany
 	if _, err := exec.LookPath("at"); err != nil {
@@ -548,7 +556,10 @@ func (s *Server) handleUpdatesAutoConfig(w http.ResponseWriter, r *http.Request)
 			AutoSecurity bool `json:"auto_security"`
 			AutoReboot   bool `json:"auto_reboot"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 
 		boolStr := func(v bool) string {
 			if v { return "1" } else { return "0" }
@@ -560,17 +571,27 @@ APT::Periodic::Download-Upgradeable-Packages "` + boolStr(req.AutoUpdate) + `";
 APT::Periodic::AutocleanInterval "7";
 APT::Periodic::Unattended-Upgrade "` + boolStr(req.AutoUpdate) + `";
 `
-		os.WriteFile("/etc/apt/apt.conf.d/20auto-upgrades", []byte(autoUpgradesContent), 0644)
+		if err := os.WriteFile("/etc/apt/apt.conf.d/20auto-upgrades", []byte(autoUpgradesContent), 0644); err != nil {
+			jsonErr(w, "Nie udało się zapisać 20auto-upgrades: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 
 		// AutoReboot w 50unattended-upgrades
-		if req.AutoReboot {
-			exec.Command("sed", "-i",
-				`s|//Unattended-Upgrade::Automatic-Reboot .*|Unattended-Upgrade::Automatic-Reboot "true";|`,
-				"/etc/apt/apt.conf.d/50unattended-upgrades").Run()
+		const uuConf = "/etc/apt/apt.conf.d/50unattended-upgrades"
+		if _, err := os.Stat(uuConf); err != nil {
+			if req.AutoReboot {
+				jsonErr(w, "Brak "+uuConf+" — zainstaluj pakiet unattended-upgrades", http.StatusConflict)
+				return
+			}
 		} else {
-			exec.Command("sed", "-i",
-				`s|Unattended-Upgrade::Automatic-Reboot .*|//Unattended-Upgrade::Automatic-Reboot "false";|`,
-				"/etc/apt/apt.conf.d/50unattended-upgrades").Run()
+			// Kotwica ^ — wcześniej wyłączanie dopisywało kolejne "//" do już zakomentowanej linii.
+			val := "false"
+			if req.AutoReboot { val = "true" }
+			expr := `s|^\s*\(//\s*\)\?Unattended-Upgrade::Automatic-Reboot .*|Unattended-Upgrade::Automatic-Reboot "` + val + `";|`
+			if out, err := exec.Command("sed", "-i", expr, uuConf).CombinedOutput(); err != nil {
+				jsonErr(w, "Nie udało się zapisać "+uuConf+": "+dockerCommandError(string(out), err), http.StatusInternalServerError)
+				return
+			}
 		}
 
 		jsonOK(w, map[string]string{"status": "ok"})

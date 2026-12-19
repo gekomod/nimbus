@@ -243,7 +243,10 @@ func (s *Server) handleServerItem(w http.ResponseWriter, r *http.Request) {
 
 		case http.MethodPut:
 			var updated remoteServer
-			json.NewDecoder(r.Body).Decode(&updated)
+			// Błędne JSON nadpisywało serwer pustymi polami.
+			if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
+				jsonErr(w, "invalid request", http.StatusBadRequest); return
+			}
 			updated.ID = id
 			// Zachowaj hasło jeśli nie przesłano nowego
 			remoteServersMu.Lock()

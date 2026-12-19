@@ -4,15 +4,33 @@ package api
 // Odpytuje upsc przez exec zamiast walczyć z hidraw
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 )
+
+// Nazwa UPS i host trafiają do argv upsc/upscmd ("nazwa@host") i do generowanego upsmon.conf
+var (
+	upsNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	upsHostRe = regexp.MustCompile(`^[A-Za-z0-9_\[][A-Za-z0-9_.:\[\]-]*$`)
+	upsNumRe  = regexp.MustCompile(`^[0-9]+$`)
+)
+
+// upsWriteStatus — odpowiedź JSON z kodem HTTP, zachowująca kształt oczekiwany przez frontend
+func upsWriteStatus(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
 
 type UPSStatus struct {
 	// Bateria
@@ -74,16 +92,16 @@ func loadUPSConfig() UPSConfig {
 	}
 	var cfg UPSConfig
 	json.Unmarshal(data, &cfg)
-	if cfg.UPSName == "" { cfg.UPSName = "moj_ups" }
-	if cfg.Host == "" { cfg.Host = "localhost" }
+	if cfg.UPSName == "" || !upsNameRe.MatchString(cfg.UPSName) { cfg.UPSName = "moj_ups" }
+	if cfg.Host == "" || !upsHostRe.MatchString(cfg.Host) { cfg.Host = "localhost" }
 	if cfg.RatedVA == 0 { cfg.RatedVA = 600 }
 	return cfg
 }
 
-func saveUPSConfig(cfg UPSConfig) {
-	os.MkdirAll("/var/lib/nimbus", 0755)
+func saveUPSConfig(cfg UPSConfig) error {
+	if err := os.MkdirAll("/var/lib/nimbus", 0755); err != nil { return err }
 	data, _ := json.Marshal(cfg)
-	os.WriteFile(upsConfigPath, data, 0644)
+	return os.WriteFile(upsConfigPath, data, 0644)
 }
 
 // upscQuery — odpytuje upsc i zwraca mapę klucz→wartość
@@ -238,7 +256,7 @@ func upsInfoHandler(w http.ResponseWriter, r *http.Request) {
 func upsCommandHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", 405); return }
 	var req struct{ Command string `json:"command"` }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 
 	cfg := loadUPSConfig()
 	target := cfg.UPSName + "@" + cfg.Host
@@ -270,21 +288,17 @@ func upsCommandHandler(w http.ResponseWriter, r *http.Request) {
 	var out []byte
 	var err error
 	if cmd.cmdType == "instcmd" {
-		c := exec.Command("upscmd", "-u", "nimbus", "-p", "nimbus123", target, cmd.name)
+		c := exec.Command("upscmd", "-u", "nimbus", "-p", nutUserPassword("nimbus"), target, cmd.name)
 		out, err = c.CombinedOutput()
 	} else {
-		c := exec.Command("upsrw", "-s", cmd.name+"="+cmd.value, "-u", "nimbus", "-p", "nimbus123", target)
+		c := exec.Command("upsrw", "-s", cmd.name+"="+cmd.value, "-u", "nimbus", "-p", nutUserPassword("nimbus"), target)
 		out, err = c.CombinedOutput()
 	}
 
 	outStr := strings.TrimSpace(string(out))
 	if err != nil {
-		// upscmd zwraca błąd ale komenda mogła zostać wysłana
-		if strings.Contains(outStr, "OK") {
-			jsonOK(w, map[string]any{"status": "ok", "command": req.Command, "response": outStr})
-			return
-		}
-		jsonOK(w, map[string]any{"status": "error", "error": outStr, "command": req.Command})
+		if outStr == "" { outStr = err.Error() }
+		upsWriteStatus(w, http.StatusInternalServerError, map[string]any{"status": "error", "error": outStr, "command": req.Command})
 		return
 	}
 	jsonOK(w, map[string]any{"status": "ok", "command": req.Command, "response": outStr})
@@ -302,7 +316,12 @@ func upsConfigHandler(w http.ResponseWriter, r *http.Request) {
 		if cfg.UPSName == "" { cfg.UPSName = "moj_ups" }
 		if cfg.Host == "" { cfg.Host = "localhost" }
 		if cfg.RatedVA == 0 { cfg.RatedVA = 600 }
-		saveUPSConfig(cfg)
+		if !upsNameRe.MatchString(cfg.UPSName) || !upsHostRe.MatchString(cfg.Host) {
+			jsonErr(w, "nieprawidłowa nazwa UPS lub host", http.StatusBadRequest); return
+		}
+		if err := saveUPSConfig(cfg); err != nil {
+			jsonErr(w, "zapis konfiguracji UPS: "+err.Error(), http.StatusInternalServerError); return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", 405)
@@ -486,9 +505,13 @@ func (s *Server) handleUPSUpsmonConfig(w http.ResponseWriter, r *http.Request) {
 			FinalDelay  string `json:"final_delay"`
 			RbWarnTime  string `json:"rb_warn_time"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		// Pola strukturalne trafiają jako linie upsmon.conf — tylko liczby (blokuje wstrzyknięcie dyrektyw np. SHUTDOWNCMD)
+		for _, v := range []string{req.MinSupplies, req.DeadTime, req.FinalDelay, req.RbWarnTime} {
+			if v != "" && !upsNumRe.MatchString(v) { jsonErr(w, "wartości muszą być liczbami całkowitymi", http.StatusBadRequest); return }
+		}
 		if req.Content != "" {
-			os.WriteFile("/etc/nut/upsmon.conf", []byte(req.Content), 0640)
+			if err := os.WriteFile("/etc/nut/upsmon.conf", []byte(req.Content), 0640); err != nil { jsonErr(w, "zapis upsmon.conf: "+err.Error(), http.StatusInternalServerError); return }
 		} else {
 			// Zaktualizuj konkretne pola
 			data, _ := os.ReadFile("/etc/nut/upsmon.conf")
@@ -514,9 +537,11 @@ func (s *Server) handleUPSUpsmonConfig(w http.ResponseWriter, r *http.Request) {
 					content += "\n" + k + " " + v
 				}
 			}
-			os.WriteFile("/etc/nut/upsmon.conf", []byte(content), 0640)
+			if err := os.WriteFile("/etc/nut/upsmon.conf", []byte(content), 0640); err != nil { jsonErr(w, "zapis upsmon.conf: "+err.Error(), http.StatusInternalServerError); return }
 		}
-		runCmd("systemctl", "restart", "nut-monitor")
+		if out, err := runCmd("systemctl", "restart", "nut-monitor"); err != nil {
+			jsonErr(w, "zapisano, ale restart nut-monitor nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError); return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", 405)
@@ -600,10 +625,10 @@ func loadUPSRules() []UPSRule {
 	return rules
 }
 
-func saveUPSRules(rules []UPSRule) {
-	os.MkdirAll("/var/lib/nimbus", 0755)
+func saveUPSRules(rules []UPSRule) error {
+	if err := os.MkdirAll("/var/lib/nimbus", 0755); err != nil { return err }
 	data, _ := json.MarshalIndent(rules, "", "  ")
-	os.WriteFile(upsRulesFile, data, 0644)
+	return os.WriteFile(upsRulesFile, data, 0644)
 }
 
 // handleUPSRules — GET/POST/DELETE reguł reakcji
@@ -613,7 +638,7 @@ func (s *Server) handleUPSRules(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]any{"rules": loadUPSRules()})
 	case http.MethodPost:
 		var rule UPSRule
-		json.NewDecoder(r.Body).Decode(&rule)
+		if err := json.NewDecoder(r.Body).Decode(&rule); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 		rules := loadUPSRules()
 		if rule.ID == "" {
 			rule.ID = fmt.Sprintf("%d", len(rules)+1)
@@ -625,17 +650,17 @@ func (s *Server) handleUPSRules(w http.ResponseWriter, r *http.Request) {
 			rules = append(rules, rule)
 		}
 		done:
-		saveUPSRules(rules)
+		if err := saveUPSRules(rules); err != nil { jsonErr(w, "zapis reguł: "+err.Error(), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	case http.MethodDelete:
 		var req struct{ ID string `json:"id"` }
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 		rules := loadUPSRules()
 		new2 := rules[:0]
 		for _, r2 := range rules {
 			if r2.ID != req.ID { new2 = append(new2, r2) }
 		}
-		saveUPSRules(new2)
+		if err := saveUPSRules(new2); err != nil { jsonErr(w, "zapis reguł: "+err.Error(), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", 405)
@@ -649,7 +674,7 @@ func (s *Server) handleUPSSimulate(w http.ResponseWriter, r *http.Request) {
 		Type     string `json:"type"`     // "onbattery"|"lowbattery"|"fsd"
 		Duration int    `json:"duration"` // sekundy
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 
 	cfg := loadUPSConfig()
 	target := cfg.UPSName + "@" + cfg.Host
@@ -657,17 +682,22 @@ func (s *Server) handleUPSSimulate(w http.ResponseWriter, r *http.Request) {
 	switch req.Type {
 	case "onbattery":
 		// Wyślij komendę testu przez upscmd
-		out, err := exec.Command("upscmd", "-u", "nimbus", "-p", "nimbus123", target, "test.battery.start.quick").CombinedOutput()
+		out, err := exec.Command("upscmd", "-u", "nimbus", "-p", nutUserPassword("nimbus"), target, "test.battery.start.quick").CombinedOutput()
 		if err != nil {
-			jsonOK(w, map[string]any{"status": "error", "output": string(out)})
+			msg := strings.TrimSpace(string(out))
+			if msg == "" { msg = err.Error() }
+			upsWriteStatus(w, http.StatusInternalServerError, map[string]any{"status": "error", "error": msg, "message": "Nie udało się uruchomić testu baterii: " + msg, "output": string(out)})
 			return
 		}
 		jsonOK(w, map[string]any{"status": "ok", "message": "Test baterii uruchomiony (10s)", "output": strings.TrimSpace(string(out))})
 	case "fsd":
 		// Forced Shutdown — tylko w dry-run
 		jsonOK(w, map[string]any{"status": "dry-run", "message": "FSD nie wykonany — włącz dry-run mode aby testować"})
-	default:
+	case "lowbattery":
+		// Dry-run — nic nie jest wykonywane
 		jsonOK(w, map[string]any{"status": "ok", "message": "Symulacja: " + req.Type})
+	default:
+		jsonErr(w, "nieobsługiwany typ symulacji: "+req.Type, http.StatusBadRequest)
 	}
 }
 
@@ -696,7 +726,7 @@ func (s *Server) handleUPSClientConfig(w http.ResponseWriter, r *http.Request) {
 # Wygenerowano przez Nimbus NAS Panel
 # Skopiuj do /etc/nut/upsmon.conf na kliencie
 
-MONITOR %s@%s 1 monitor nimbus123 secondary
+MONITOR %s@%s 1 monitor %s secondary
 
 MINSUPPLIES 1
 SHUTDOWNCMD "/sbin/shutdown -h +0"
@@ -705,7 +735,7 @@ POLLFREQALERT 5
 HOSTSYNC 15
 DEADTIME 15
 FINALDELAY 5
-`, cfg.UPSName, hostname)
+`, cfg.UPSName, hostname, nutUserPassword("monitor"))
 
 	w.Header().Set("Content-Type", "text/plain")
 	w.Header().Set("Content-Disposition", "attachment; filename=upsmon-client.conf")
@@ -719,24 +749,121 @@ func (s *Server) handleUPSServiceAction(w http.ResponseWriter, r *http.Request) 
 		Service string `json:"service"` // "nut-server"|"nut-driver"|"nut-monitor"|"all"
 		Action  string `json:"action"`  // "restart"|"reload"|"stop"|"start"
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 
 	if req.Action == "" { req.Action = "restart" }
+	switch req.Action {
+	case "restart", "reload", "stop", "start":
+	default:
+		jsonErr(w, "nieprawidłowa akcja", http.StatusBadRequest); return
+	}
 
-	services := []string{req.Service}
-	if req.Service == "all" {
+	var services []string
+	switch req.Service {
+	case "all":
 		services = []string{"nut-driver", "nut-server", "nut-monitor"}
+	case "nut-driver", "nut-server", "nut-monitor":
+		services = []string{req.Service}
+	default:
+		// Wcześniej dowolna nazwa trafiała do systemctl — pozwalaj tylko na usługi NUT
+		jsonErr(w, "nieznana usługa: "+req.Service, http.StatusBadRequest); return
 	}
 
 	var results []string
+	failed := false
 	for _, svc := range services {
 		out, err := runCmd("systemctl", req.Action, svc)
 		if err != nil {
-			results = append(results, svc+": błąd — "+out)
+			failed = true
+			results = append(results, svc+": błąd — "+dockerCommandError(out, err))
 		} else {
 			results = append(results, svc+": "+req.Action+" OK")
 		}
 	}
+	if failed {
+		upsWriteStatus(w, http.StatusInternalServerError, map[string]any{"status": "error", "error": strings.Join(results, " · "), "results": results})
+		return
+	}
 
 	jsonOK(w, map[string]any{"status": "ok", "results": results})
+}
+
+// ── Konta upsd (zamiast stałego hasła "nimbus123") ───────────────────────────
+// Hasło jest losowane przy pierwszym użyciu, trzymane w /etc/nas-panel/nut-<user>.pass (0600)
+// i dopisywane do /etc/nut/upsd.users: "nimbus" — komendy UPS, "monitor" — klienci upsmon.
+
+var nutUsersMu sync.Mutex
+
+func nutUserPassword(user string) string {
+	nutUsersMu.Lock()
+	defer nutUsersMu.Unlock()
+	passFile := "/etc/nas-panel/nut-" + user + ".pass"
+	pass := strings.TrimSpace(readFileStr(passFile))
+	if pass == "" {
+		b := make([]byte, 18)
+		if _, err := rand.Read(b); err != nil {
+			return ""
+		}
+		pass = hex.EncodeToString(b)
+		os.MkdirAll("/etc/nas-panel", 0750)
+		if err := os.WriteFile(passFile, []byte(pass+"\n"), 0600); err != nil {
+			log.Printf("ups: nie można zapisać %s: %v", passFile, err)
+		}
+	}
+	if err := nutEnsureUser(user, pass); err != nil {
+		log.Printf("ups: konto upsd %q: %v", user, err)
+	}
+	return pass
+}
+
+// nutEnsureUser zapisuje sekcję [user] w upsd.users, jeśli jej brak lub hasło jest inne.
+func nutEnsureUser(user, pass string) error {
+	const usersFile = "/etc/nut/upsd.users"
+	if _, err := os.Stat("/etc/nut"); err != nil {
+		return nil // NUT nie jest zainstalowany
+	}
+	var block []string
+	if user == "monitor" {
+		block = []string{"[monitor]", "\tpassword = " + pass, "\tupsmon secondary"}
+	} else {
+		block = []string{"[" + user + "]", "\tpassword = " + pass, "\tinstcmds = ALL", "\tactions = SET"}
+	}
+	data, _ := os.ReadFile(usersFile)
+	var kept []string
+	inSection, current := false, ""
+	for _, l := range strings.Split(string(data), "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+			inSection = strings.EqualFold(strings.Trim(t, "[]"), user)
+		}
+		if inSection {
+			current += t + "\n"
+			continue
+		}
+		kept = append(kept, l)
+	}
+	want := ""
+	for _, b := range block {
+		want += strings.TrimSpace(b) + "\n"
+	}
+	if strings.ReplaceAll(current, " ", "") == strings.ReplaceAll(want, " ", "") {
+		return nil
+	}
+	out := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if out != "" {
+		out += "\n\n"
+	}
+	out += strings.Join(block, "\n") + "\n"
+	tmp := usersFile + ".nimbus-tmp"
+	if err := os.WriteFile(tmp, []byte(out), 0640); err != nil {
+		return err
+	}
+	exec.Command("chown", "root:nut", tmp).Run() // best-effort: grupa nut musi czytać plik
+	if err := os.Rename(tmp, usersFile); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// best-effort: upsd wczytuje użytkowników przy reload; gdy nie działa, wczyta przy starcie
+	runCmd("upsd", "-c", "reload")
+	return nil
 }

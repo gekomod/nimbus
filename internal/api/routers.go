@@ -1376,6 +1376,7 @@ func (s *Server) handleRouterModels(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/routers/dedup — usuwa istniejące duplikaty (ten sam host:port)
 func (s *Server) handleRouterDedup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	rtrDevicesMu.Lock()
 	seen := map[string]bool{}
 	toDelete := []string{}
@@ -1391,7 +1392,10 @@ func (s *Server) handleRouterDedup(w http.ResponseWriter, r *http.Request) {
 		delete(rtrDevices, id)
 	}
 	rtrDevicesMu.Unlock()
-	saveRtrToDisk()
+	if err := saveRtrToDisk(); err != nil {
+		jsonErr(w, "zapis nieudany: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	jsonOK(w, map[string]any{"removed": len(toDelete), "status": "ok"})
 }
 // Body: {"host":"192.168.31.1","driver":"xiaomi"}
@@ -1400,7 +1404,10 @@ func (s *Server) handleRouterProbe(w http.ResponseWriter, r *http.Request) {
 		Host   string `json:"host"`
 		Driver string `json:"driver"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	if req.Host == "" {
 		jsonErr(w, "wymagane pole: host", http.StatusBadRequest)
 		return
@@ -1535,7 +1542,11 @@ func (s *Server) handleRouterItem(w http.ResponseWriter, r *http.Request) {
 
 		case http.MethodPut, http.MethodPatch:
 			var updated RouterDevice
-			json.NewDecoder(r.Body).Decode(&updated)
+			// Błędne JSON nadpisywało urządzenie pustymi polami.
+			if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
+				jsonErr(w, "invalid request", http.StatusBadRequest)
+				return
+			}
 			updated.ID = id
 			if updated.Password == "" {
 				updated.Password = dev.Password

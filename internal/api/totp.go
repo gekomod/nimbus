@@ -45,12 +45,12 @@ func loadTOTPConfig() {
 	if totpCfg.Users == nil { totpCfg.Users = map[string]string{} }
 }
 
-func saveTOTPConfig() {
+func saveTOTPConfig() error {
 	totpCfgMu.RLock()
 	data, _ := json.MarshalIndent(totpCfg, "", "  ")
 	totpCfgMu.RUnlock()
-	os.MkdirAll("/etc/nas-panel", 0755)
-	os.WriteFile(totpConfigPath, data, 0600)
+	if err := os.MkdirAll("/etc/nas-panel", 0755); err != nil { return err }
+	return os.WriteFile(totpConfigPath, data, 0600)
 }
 
 // totpEnabled zwraca czy 2FA jest włączone dla danego użytkownika.
@@ -146,7 +146,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 			Secret string `json:"secret"`
 			Code   string `json:"code"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 		if req.Secret == "" || req.Code == "" {
 			jsonErr(w, "secret i code są wymagane", http.StatusBadRequest); return
 		}
@@ -163,7 +163,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		totpCfg.Users[username] = req.Secret
 		totpCfg.Enabled = true
 		totpCfgMu.Unlock()
-		saveTOTPConfig()
+		if err := saveTOTPConfig(); err != nil { jsonErr(w, "Nie udało się zapisać konfiguracji 2FA: "+err.Error(), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok", "message": "2FA aktywowane"})
 
 	default:
@@ -180,7 +180,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code string `json:"code"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	if !totpVerify(username, req.Code) {
 		jsonErr(w, "Nieprawidłowy kod 2FA", http.StatusForbidden); return
 	}
@@ -189,7 +189,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	delete(totpCfg.Users, username)
 	if len(totpCfg.Users) == 0 { totpCfg.Enabled = false }
 	totpCfgMu.Unlock()
-	saveTOTPConfig()
+	if err := saveTOTPConfig(); err != nil { jsonErr(w, "Nie udało się zapisać konfiguracji 2FA: "+err.Error(), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok", "message": "2FA wyłączone"})
 }
 
@@ -214,7 +214,7 @@ func (s *Server) handleTOTPGlobalToggle(w http.ResponseWriter, r *http.Request) 
 	totpCfgMu.Lock()
 	totpCfg.Enabled = req.Enabled
 	totpCfgMu.Unlock()
-	saveTOTPConfig()
+	if err := saveTOTPConfig(); err != nil { jsonErr(w, "Nie udało się zapisać konfiguracji 2FA: "+err.Error(), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
