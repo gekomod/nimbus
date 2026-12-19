@@ -28,17 +28,32 @@ else
     RED=''; GREEN=''; YELLOW=''; CYAN=''; BOLD=''; DIM=''; NC=''
 fi
 WARNINGS=()
+GAUGE=0            # 1 = trwa niebieski ekran postępu (whiptail --gauge)
+GAUGE_DETAIL=""
 log()   { echo "$*" >>"$LOG" 2>/dev/null || true; }
-info()  { echo -e "${CYAN}  →${NC}  $*"; log "  -> $*"; }
-ok()    { echo -e "${GREEN}  ✓${NC}  $*"; log "  OK $*"; }
-warn()  { echo -e "${YELLOW}  ⚠${NC}  $*"; log "  WARN $*"; WARNINGS+=("$*"); }
-die()   { echo -e "${RED}  ✗${NC}  $*" >&2; log "  FAIL $*"; echo -e "${DIM}  Pełny log: $LOG${NC}" >&2; exit 1; }
+say()   { if [ "$GAUGE" = "1" ]; then GAUGE_DETAIL="$3$2"; gauge_redraw; else echo -e "$1  $2"; fi; }   # say ZNAK_KOLOR TEKST ZNAK_OKNO
+info()  { say "${CYAN}  →${NC}" "$*" ""; log "  -> $*"; }
+ok()    { say "${GREEN}  ✓${NC}" "$*" "✓ "; log "  OK $*"; }
+warn()  { say "${YELLOW}  ⚠${NC}" "$*" "⚠ "; log "  WARN $*"; WARNINGS+=("$*"); }
+die() {
+    log "  FAIL $*"
+    if [ "$GAUGE" = "1" ]; then
+        gauge_stop
+        whiptail --title "Błąd instalacji" --msgbox "$*\n\nOstatnie linie logu:\n$(tail -n 12 "$LOG" | cut -c1-74)\n\nPełny log: $LOG" 24 78 </dev/tty >/dev/tty 2>&1 || true
+    fi
+    echo -e "${RED}  ✗${NC}  $*" >&2
+    echo -e "${DIM}  Pełny log: $LOG${NC}" >&2
+    exit 1
+}
 
 # ── Pasek postępu ──────────────────────────────────────────────────────────────
-# Każdy etap (step) przesuwa główny pasek — tak samo przy instalacji i aktualizacji.
-# Długie polecenia (run) pokazują spinner z czasem, a ich wyjście trafia do $LOG.
+# Każdy etap (step) przesuwa pasek — tak samo przy instalacji i aktualizacji.
+# Z whiptail: niebieski ekran z paskiem i opisem bieżącej czynności; bez niego:
+# pasek tekstowy i spinner. Wyjście apt/make zawsze trafia do $LOG.
 STEP_CUR=0
 STEP_TOTAL=1
+STEP_TITLE=""
+GAUGE_PCT=0
 draw_bar() {   # draw_bar CUR TOTAL [SZEROKOŚĆ]
     local cur=$1 total=$2 width=${3:-40}
     local pct=$(( cur * 100 / total )) fill=$(( cur * width / total ))
@@ -47,31 +62,79 @@ draw_bar() {   # draw_bar CUR TOTAL [SZEROKOŚĆ]
     for ((i=fill; i<width; i++)); do bar+="░"; done
     printf "%s %3d%%" "$bar" "$pct"
 }
+gauge_start() {   # gauge_start "tytuł"
+    GAUGE_FIFO=$(mktemp -u /tmp/nimbus-gauge.XXXXXX)
+    mkfifo -m 600 "$GAUGE_FIFO"
+    whiptail --title "$1" --gauge "Przygotowanie…" 12 78 0 <"$GAUGE_FIFO" >/dev/tty 2>&1 &
+    GAUGE_PID=$!
+    exec 7>"$GAUGE_FIFO"
+    exec 5>&1 6>&2 >>"$LOG" 2>&1      # wszystko, co trafiłoby na ekran, idzie do logu
+    SAVED_COLORS=("$RED" "$GREEN" "$YELLOW" "$CYAN" "$BOLD" "$DIM" "$NC")
+    RED=''; GREEN=''; YELLOW=''; CYAN=''; BOLD=''; DIM=''; NC=''
+    GAUGE=1
+}
+gauge_redraw() {
+    [ "$GAUGE" = "1" ] || return 0
+    # W podpowłoce: gdyby okno whiptail się zamknęło, SIGPIPE zabije tylko ją, nie instalator.
+    ( printf 'XXX\n%d\nKrok %d z %d: %s\n\n%s\nXXX\n' "$GAUGE_PCT" "$STEP_CUR" "$STEP_TOTAL" "$STEP_TITLE" "$GAUGE_DETAIL" >&7 ) 2>/dev/null || true
+}
+gauge_stop() {
+    [ "$GAUGE" = "1" ] || return 0
+    GAUGE=0
+    exec 7>&-
+    wait "$GAUGE_PID" 2>/dev/null || true
+    rm -f "$GAUGE_FIFO"
+    exec 1>&5 2>&6 5>&- 6>&-
+    RED=${SAVED_COLORS[0]}; GREEN=${SAVED_COLORS[1]}; YELLOW=${SAVED_COLORS[2]}; CYAN=${SAVED_COLORS[3]}
+    BOLD=${SAVED_COLORS[4]}; DIM=${SAVED_COLORS[5]}; NC=${SAVED_COLORS[6]}
+}
+trap 'gauge_stop' EXIT
 step() {
     STEP_CUR=$((STEP_CUR + 1))
     if [ "$STEP_CUR" -gt "$STEP_TOTAL" ]; then STEP_TOTAL=$STEP_CUR; fi
+    STEP_TITLE="$*"
+    log ""; log "=== [$STEP_CUR/$STEP_TOTAL] $* ($(date '+%F %T'))"
+    if [ "$GAUGE" = "1" ]; then
+        GAUGE_PCT=$(( (STEP_CUR - 1) * 100 / STEP_TOTAL )); GAUGE_DETAIL=""
+        gauge_redraw
+        return 0
+    fi
     echo ""
     echo -e "${BOLD}${CYAN}$(draw_bar "$STEP_CUR" "$STEP_TOTAL")  [$STEP_CUR/$STEP_TOTAL] $*${NC}"
-    log ""; log "=== [$STEP_CUR/$STEP_TOTAL] $* ($(date '+%F %T'))"
 }
 
-# run "opis" polecenie args… — uruchamia w tle ze spinnerem; przy błędzie pokazuje
+# run "opis" polecenie args… — uruchamia w tle; pokazuje postęp i czas, przy błędzie
 # końcówkę logu. Zwraca kod wyjścia polecenia.
 run() {
     local desc="$1"; shift
     log "\$ $*"
-    if [ ! -t 1 ]; then
+    if [ "$GAUGE" = "0" ] && [ ! -t 1 ]; then
         info "$desc"
         if "$@" >>"$LOG" 2>&1; then return 0; else local rc=$?; tail -n 15 "$LOG" | sed 's/^/      /'; return $rc; fi
     fi
     "$@" >>"$LOG" 2>&1 &
-    local pid=$! start=$SECONDS frames='-\|/' i=0
+    local pid=$! start=$SECONDS frames='-\|/' i=0 el
+    local base=$(( (STEP_CUR - 1) * 100 / STEP_TOTAL )) slice=$(( 100 / STEP_TOTAL ))
     while kill -0 "$pid" 2>/dev/null; do
-        printf "\r  ${CYAN}%s${NC}  %s ${DIM}(%ds)${NC}\033[K" "${frames:$((i % 4)):1}" "$desc" $((SECONDS - start))
-        i=$((i + 1))
-        sleep 0.2
+        el=$((SECONDS - start))
+        if [ "$GAUGE" = "1" ]; then
+            # W obrębie etapu pasek rośnie powoli (asymptotycznie), żeby było widać, że coś się dzieje.
+            GAUGE_PCT=$(( base + slice * el / (el + 30) ))
+            GAUGE_DETAIL="$desc… ${el} s"
+            gauge_redraw
+            sleep 1
+        else
+            printf "\r  ${CYAN}%s${NC}  %s ${DIM}(%ds)${NC}\033[K" "${frames:$((i % 4)):1}" "$desc" "$el"
+            i=$((i + 1))
+            sleep 0.2
+        fi
     done
     local rc=0; wait "$pid" || rc=$?
+    if [ "$GAUGE" = "1" ]; then
+        if [ $rc -eq 0 ]; then GAUGE_DETAIL="✓ $desc ($((SECONDS - start)) s)"; else GAUGE_DETAIL="✗ $desc (kod $rc)"; fi
+        gauge_redraw
+        return $rc
+    fi
     if [ $rc -eq 0 ]; then
         printf "\r  ${GREEN}✓${NC}  %s ${DIM}(%ds)${NC}\033[K\n" "$desc" $((SECONDS - start))
     else
@@ -202,8 +265,9 @@ choose_mode() {
             items=(install "Nowa instalacja — wybór portu i modułów")
         fi
         MODE=$(whiptail --title "Nimbus NAS Panel v$NIMBUS_VERSION" --default-item "$def" \
+            --ok-button "Dalej" --cancel-button "Wyjście" \
             --menu "$status\n\nCo chcesz zrobić?" 16 78 4 "${items[@]}" 3>&1 1>&2 2>&3 </dev/tty) \
-            || { echo "Anulowano."; exit 0; }
+            || { clear; echo "Anulowano."; exit 0; }
         return 0
     fi
     echo -e "  $status\n"
@@ -243,24 +307,30 @@ choose_packages() {
               done
               return 0 ;;
     esac
-    # Domyślnie: przy nowej instalacji zalecany zestaw, przy aktualizacji nic nowego.
+    # Zaznaczone od razu: to, co już jest zainstalowane, a przy nowej instalacji
+    # także zalecany zestaw. Odznaczenie zainstalowanego modułu go nie usuwa.
     declare -A on=()
     for c in "${COMPONENTS[@]}"; do
-        if [ "$MODE" = "install" ] && [ "${C_DEF[$c]}" = on ] && ! is_installed "$c"; then on[$c]=1; fi
+        if is_installed "$c"; then on[$c]=1
+        elif [ "$MODE" = "install" ] && [ "${C_DEF[$c]}" = on ]; then on[$c]=1; fi
     done
     if [ "$INTERACTIVE" = "1" ]; then
-        if [ "$MODE" != "install" ] && ! ask_yes_no "Czy doinstalować dodatkowe moduły (Docker, Samba, VPN…)?" n; then
-            return 0
-        fi
         if [ "$HAS_WHIPTAIL" = "1" ]; then
-            local items=() lbl out
+            local items=() lbl out title hint
             for c in "${COMPONENTS[@]}"; do
-                lbl="${C_LABEL[$c]}"; is_installed "$c" && lbl+="  ✓ zainstalowany"
+                lbl="${C_LABEL[$c]}"; is_installed "$c" && lbl+="  [zainstalowany]"
                 items+=("$c" "$lbl" "$([ -n "${on[$c]:-}" ] && echo ON || echo OFF)")
             done
-            out=$(whiptail --title "Moduły do zainstalowania" --separate-output \
-                --checklist "Spacja — zaznacz/odznacz, Enter — dalej.\nZainstalowane moduły nie są usuwane ani instalowane ponownie." \
-                24 78 15 "${items[@]}" 3>&1 1>&2 2>&3 </dev/tty) || { echo "Anulowano."; exit 0; }
+            if [ "$MODE" = "install" ]; then
+                title="Moduły do zainstalowania"
+                hint="Zaznacz moduły, które chcesz zainstalować."
+            else
+                title="Moduły — co doinstalować"
+                hint="Zainstalowane moduły są już zaznaczone. Zaznacz to, co chcesz doinstalować."
+            fi
+            out=$(whiptail --title "$title" --separate-output --ok-button "Dalej" --cancel-button "Anuluj" \
+                --checklist "$hint\nSpacja — zaznacz/odznacz, Tab — przyciski, Enter — dalej.\nOdznaczenie zainstalowanego modułu go nie usuwa." \
+                25 78 15 "${items[@]}" 3>&1 1>&2 2>&3 </dev/tty) || { clear; echo "Anulowano."; exit 0; }
             on=()
             while IFS= read -r c; do [ -n "$c" ] && on[$c]=1; done <<<"$out"
         else
@@ -340,17 +410,37 @@ for c in "${SELECTED[@]}"; do
     if ! is_installed "$c"; then TO_INSTALL+=("$c"); fi
 done
 
-echo -e "  ${BOLD}Tryb:${NC}    $MODE_LABEL"
-echo -e "  ${BOLD}Port:${NC}    $PORT"
 if [ ${#TO_INSTALL[@]} -gt 0 ]; then
-    echo -e "  ${BOLD}Moduły:${NC}  $(for c in "${TO_INSTALL[@]}"; do printf '%s, ' "${C_LABEL[$c]}"; done | sed 's/, $//')"
+    MODULES_TXT="$(for c in "${TO_INSTALL[@]}"; do printf '%s, ' "${C_LABEL[$c]}"; done | sed 's/, $//')"
 else
-    echo -e "  ${BOLD}Moduły:${NC}  bez nowych modułów"
+    MODULES_TXT="bez nowych modułów"
 fi
-echo -e "  ${BOLD}Log:${NC}     $LOG"
-if [ "$INTERACTIVE" = "1" ]; then
-    echo ""
-    ask_yes_no "Rozpocząć: $MODE_LABEL?" t || { echo "Anulowano."; exit 0; }
+USE_GAUGE=0
+if [ "$INTERACTIVE" = "1" ] && [ "$HAS_WHIPTAIL" = "1" ]; then
+    USE_GAUGE=1
+    case "$MODE" in
+        install) WHAT="zainstaluje Nimbus, skonfiguruje usługi systemd i uruchomi panel." ;;
+        update)  WHAT="zrobi kopię konfiguracji, skompiluje nową wersję i zrestartuje panel." ;;
+        quick)   WHAT="zrobi kopię konfiguracji, podmieni pliki i zrestartuje panel." ;;
+    esac
+    whiptail --title "Nimbus — potwierdzenie" --yes-button "Start" --no-button "Anuluj" --yesno \
+"Tryb:   $MODE_LABEL
+Port:   $PORT
+Nowe moduły: $MODULES_TXT
+
+Instalator $WHAT
+Szczegóły w logu: $LOG
+
+Rozpocząć?" 18 78 </dev/tty >/dev/tty 2>&1 || { clear; echo "Anulowano."; exit 0; }
+else
+    echo -e "  ${BOLD}Tryb:${NC}    $MODE_LABEL"
+    echo -e "  ${BOLD}Port:${NC}    $PORT"
+    echo -e "  ${BOLD}Moduły:${NC}  $MODULES_TXT"
+    echo -e "  ${BOLD}Log:${NC}     $LOG"
+    if [ "$INTERACTIVE" = "1" ]; then
+        echo ""
+        ask_yes_no "Rozpocząć: $MODE_LABEL?" t || { echo "Anulowano."; exit 0; }
+    fi
 fi
 
 # Liczba etapów dla paska postępu
@@ -359,6 +449,7 @@ STEP_TOTAL=8                                                    # źródła, sys
 [ "$SKIP_BUILD" = "0" ] && STEP_TOTAL=$((STEP_TOTAL + 2))       # narzędzia + kompilacja
 [ "$MODE" != "install" ] && STEP_TOTAL=$((STEP_TOTAL + 1))      # kopia konfiguracji
 log "mode=$MODE port=$PORT skip_build=$SKIP_BUILD modules=${TO_INSTALL[*]:-}"
+if [ "$USE_GAUGE" = "1" ]; then gauge_start "Nimbus NAS Panel — $MODE_LABEL"; fi
 
 # ══ Źródła ══════════════════════════════════════════════════════════════════════
 step "Weryfikacja źródeł"
@@ -709,6 +800,25 @@ IP=$(ip -4 route get 1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){prin
 IP="${IP:-localhost}"
 if [ "$PORT" = "80" ]; then URL="http://${IP}"; else URL="http://${IP}:${PORT}"; fi
 
+if [ "$GAUGE" = "1" ]; then
+    GAUGE_PCT=100; STEP_TITLE="Gotowe"; GAUGE_DETAIL="✓ $MODE_LABEL zakończona"
+    gauge_redraw; sleep 1
+    gauge_stop
+    WARN_TXT=""
+    if [ ${#WARNINGS[@]} -gt 0 ]; then
+        WARN_TXT="\n\nOstrzeżenia (${#WARNINGS[@]}):"
+        for w in "${WARNINGS[@]:0:5}"; do WARN_TXT+="\n • ${w:0:70}"; done
+    fi
+    whiptail --title "Nimbus — $MODE_LABEL zakończona" --ok-button "OK" --msgbox \
+"Panel działa:  $URL
+
+Konfiguracja:  $CONFIG_DIR/
+Kopia:         ${BACKUP_DIR:-—}
+Log:           $LOG$WARN_TXT
+
+Pełne podsumowanie pojawi się w terminalu." 20 78 </dev/tty >/dev/tty 2>&1 || true
+    clear
+fi
 echo ""
 echo -e "${GREEN}$(draw_bar "$STEP_TOTAL" "$STEP_TOTAL")  Gotowe!${NC}"
 echo ""
