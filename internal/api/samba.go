@@ -7,6 +7,8 @@ import (
     "net/http"
     "os"
     "os/exec"
+    "path/filepath"
+    "regexp"
     "strings"
     "strconv"
 )
@@ -74,8 +76,11 @@ func (s *Server) handleSambaRestart(w http.ResponseWriter, r *http.Request) {
         return
     }
     
-    runCmd("systemctl", "restart", "smbd")
-    runCmd("systemctl", "restart", "nmbd")
+    if out, err := runCmd("systemctl", "restart", "smbd"); err != nil {
+        jsonErr(w, "restart smbd: "+dockerCommandError(out, err), http.StatusInternalServerError)
+        return
+    }
+    runCmd("systemctl", "restart", "nmbd") // nmbd bywa wyłączony celowo (brak NetBIOS)
     
     jsonOK(w, map[string]string{"status": "ok"})
 }
@@ -98,22 +103,33 @@ func (s *Server) handleSambaSettings(w http.ResponseWriter, r *http.Request) {
             Netbios   string `json:"netbios"`
             GuestOk   *bool  `json:"guest_ok"`
         }
-        json.NewDecoder(r.Body).Decode(&req)
-        
-        if req.Workgroup != "" {
-            sambaSetConfig("workgroup", req.Workgroup)
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+            jsonErr(w, "invalid request", http.StatusBadRequest)
+            return
         }
-        if req.Netbios != "" {
-            sambaSetConfig("netbios name", req.Netbios)
+        name := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
+        if (req.Workgroup != "" && !name.MatchString(req.Workgroup)) || (req.Netbios != "" && !name.MatchString(req.Netbios)) {
+            jsonErr(w, "Nazwa grupy roboczej / NetBIOS: litery, cyfry, _ . - (maks. 15 znaków)", http.StatusBadRequest)
+            return
         }
-        if req.GuestOk != nil {
+        var err error
+        if req.Workgroup != "" && err == nil {
+            err = sambaSetConfig("workgroup", req.Workgroup)
+        }
+        if req.Netbios != "" && err == nil {
+            err = sambaSetConfig("netbios name", req.Netbios)
+        }
+        if req.GuestOk != nil && err == nil {
             val := "never"
             if *req.GuestOk {
                 val = "Bad User"
             }
-            sambaSetConfig("map to guest", val)
+            err = sambaSetConfig("map to guest", val)
         }
-        
+        if err != nil {
+            jsonErr(w, err.Error(), http.StatusInternalServerError)
+            return
+        }
         runCmd("systemctl", "reload", "smbd")
         jsonOK(w, map[string]string{"status": "ok"})
         
@@ -159,7 +175,10 @@ func (s *Server) handleSambaShareItem(w http.ResponseWriter, r *http.Request) {
             GuestOk    bool   `json:"guest_ok"`
             ValidUsers string `json:"valid_users"`
         }
-        json.NewDecoder(r.Body).Decode(&req)
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+            jsonErr(w, "invalid request", http.StatusBadRequest)
+            return
+        }
         
         if req.Path == "" {
             jsonErr(w, "path required", http.StatusBadRequest)
@@ -167,12 +186,19 @@ func (s *Server) handleSambaShareItem(w http.ResponseWriter, r *http.Request) {
         }
         
         // Dodaj/aktualizuj udział
-        addSambaShare(shareName, req.Path, req.Comment, req.Browseable, req.ReadOnly, req.GuestOk, req.ValidUsers)
+        if err := addSambaShare(shareName, req.Path, req.Comment, req.Browseable, req.ReadOnly, req.GuestOk, req.ValidUsers); err != nil {
+            jsonErr(w, err.Error(), http.StatusBadRequest)
+            return
+        }
         
         jsonOK(w, map[string]string{"status": "ok"})
         
     case http.MethodDelete:
-        deleteSambaShare(shareName)
+        if err := deleteSambaShare(shareName); err != nil {
+            if os.IsNotExist(err) { jsonErr(w, "share not found", http.StatusNotFound); return }
+            jsonErr(w, err.Error(), http.StatusBadRequest)
+            return
+        }
         jsonOK(w, map[string]string{"status": "ok"})
         
     default:
@@ -243,12 +269,11 @@ func (s *Server) handleSambaConnections(w http.ResponseWriter, r *http.Request) 
 // Funkcje pomocnicze dla Samby
 
 func sambaConfigBool(key, defaultValue string) bool {
-    out, _ := runCmd("testparm", "-s", "--parameter-name", key, "/dev/null", "2>/dev/null")
-    val := strings.TrimSpace(out)
-    if val == "" {
-        return false
-    }
-    return val != "never" && val != "no" && val != "false"
+    // Wcześniej testparm dostawał "2>/dev/null" jako dosłowny argument (bez powłoki),
+    // więc wynik był zawsze błędny. Czytamy wartość bezpośrednio z [global].
+    val := strings.ToLower(strings.TrimSpace(sambaGetConfig(key)))
+    if val == "" { val = strings.ToLower(defaultValue) }
+    return val != "" && val != "never" && val != "no" && val != "false"
 }
 
 func sambaGetConfig(key string) string {
@@ -281,19 +306,90 @@ func sambaGetConfig(key string) string {
     return ""
 }
 
-func sambaSetConfig(key, value string) {
-    // Użyj sed do zmiany konfiguracji
-    runCmd("bash", "-c", fmt.Sprintf(
-        "sed -i '/^\\[global\\]/,/^\\[/{s/^\\s*%s\\s*=.*/%s = %s/}' /etc/samba/smb.conf",
-        key, key, value))
-    
-    // Jeśli nie znaleziono, dodaj do sekcji [global]
-    out, _ := runCmd("grep", "-l", key, "/etc/samba/smb.conf")
-    if strings.TrimSpace(out) != "/etc/samba/smb.conf" {
-        runCmd("bash", "-c", fmt.Sprintf(
-            "sed -i '/^\\[global\\]/a\\\t%s = %s' /etc/samba/smb.conf",
-            key, value))
+const smbConfPath = "/etc/samba/smb.conf"
+
+var sambaShareName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.$ -]{0,79}$`)
+
+// sambaSafeValue — wartość nie może zawierać znaków nowej linii ani sterujących,
+// inaczej da się dopisać dowolną dyrektywę smb.conf (np. "root preexec").
+func sambaSafeValue(v string) bool {
+    for _, c := range v {
+        if c < 0x20 || c == 0x7f { return false }
     }
+    return true
+}
+
+// writeSmbConf zapisuje konfigurację atomowo i cofa zmianę, gdy testparm ją odrzuci.
+func writeSmbConf(lines []string) error {
+    old, _ := os.ReadFile(smbConfPath)
+    data := strings.Join(lines, "\n")
+    if !strings.HasSuffix(data, "\n") { data += "\n" }
+    tmp := smbConfPath + ".nimbus-tmp"
+    if err := os.WriteFile(tmp, []byte(data), 0644); err != nil { return err }
+    if err := os.Rename(tmp, smbConfPath); err != nil { os.Remove(tmp); return err }
+    if isInstalled("testparm") {
+        if out, err := runCmd("testparm", "-s", smbConfPath); err != nil {
+            if old != nil { os.WriteFile(smbConfPath, old, 0644) }
+            return fmt.Errorf("testparm odrzucił konfigurację: %s", dockerCommandError(out, err))
+        }
+    }
+    return nil
+}
+
+func readSmbConfLines() ([]string, error) {
+    data, err := os.ReadFile(smbConfPath)
+    if err != nil { return nil, err }
+    return strings.Split(strings.TrimRight(string(data), "\n"), "\n"), nil
+}
+
+func smbSectionName(line string) (string, bool) {
+    t := strings.TrimSpace(line)
+    if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") { return strings.TrimSpace(t[1 : len(t)-1]), true }
+    return "", false
+}
+
+func sambaSetConfig(key, value string) error {
+    if !sambaSafeValue(key) || !sambaSafeValue(value) { return fmt.Errorf("niedozwolone znaki w wartości") }
+    lines, err := readSmbConfLines()
+    if err != nil { return err }
+    inGlobal, globalAt, done := false, -1, false
+    for i, line := range lines {
+        if name, ok := smbSectionName(line); ok {
+            inGlobal = strings.EqualFold(name, "global")
+            if inGlobal { globalAt = i }
+            continue
+        }
+        if inGlobal {
+            t := strings.TrimSpace(line)
+            if k, _, ok := strings.Cut(t, "="); ok && strings.EqualFold(strings.TrimSpace(k), key) {
+                lines[i] = "   " + key + " = " + value
+                done = true
+                break
+            }
+        }
+    }
+    if !done {
+        if globalAt < 0 {
+            lines = append([]string{"[global]", "   " + key + " = " + value}, lines...)
+        } else {
+            lines = append(lines[:globalAt+1], append([]string{"   " + key + " = " + value}, lines[globalAt+1:]...)...)
+        }
+    }
+    return writeSmbConf(lines)
+}
+
+// removeSmbSection usuwa sekcję [name] z listy linii; zwraca false, gdy jej nie ma.
+func removeSmbSection(lines []string, name string) ([]string, bool) {
+    out := make([]string, 0, len(lines))
+    skipping, found := false, false
+    for _, line := range lines {
+        if sec, ok := smbSectionName(line); ok {
+            skipping = strings.EqualFold(sec, name)
+            if skipping { found = true; continue }
+        }
+        if !skipping { out = append(out, line) }
+    }
+    return out, found
 }
 
 func getSambaShares() []map[string]any {
@@ -378,46 +474,35 @@ func getSambaShares() []map[string]any {
 }
 
 func addSambaShare(name, path, comment string, browseable, readOnly, guestOk bool, validUsers string) error {
-    // Sprawdź czy ścieżka istnieje
-    if _, err := os.Stat(path); os.IsNotExist(err) {
-        // Utwórz katalog
-        os.MkdirAll(path, 0755)
+    if !sambaShareName.MatchString(name) || strings.EqualFold(name, "global") || strings.EqualFold(name, "printers") {
+        return fmt.Errorf("nieprawidłowa nazwa udziału")
     }
-    
-    // Czytaj istniejącą konfigurację
-    existingConfig, _ := os.ReadFile("/etc/samba/smb.conf")
-    
-    // Przygotuj nową sekcję udziału
-    shareSection := fmt.Sprintf(`
-[%s]
-   path = %s
-   browseable = %s
-   read only = %s
-   guest ok = %s
-   create mask = 0664
-   directory mask = 0775
-`, name, path, 
-   boolToYesNo(browseable), 
-   boolToYesNo(readOnly),
-   boolToYesNo(guestOk))
-    
-    if validUsers != "" {
-        shareSection += fmt.Sprintf("   valid users = %s\n", validUsers)
+    if !filepath.IsAbs(path) || !sambaSafeValue(path) || !sambaSafeValue(comment) || !sambaSafeValue(validUsers) {
+        return fmt.Errorf("niedozwolone znaki w ścieżce, opisie lub liście użytkowników")
     }
-    if comment != "" {
-        shareSection += fmt.Sprintf("   comment = %s\n", comment)
+    path = filepath.Clean(path)
+    if err := os.MkdirAll(path, 0755); err != nil { return err }
+
+    lines, err := readSmbConfLines()
+    if err != nil && !os.IsNotExist(err) { return err }
+    // Aktualizacja zastępuje istniejącą sekcję zamiast dopisywać duplikat.
+    lines, _ = removeSmbSection(lines, name)
+    lines = append(lines,
+        "",
+        "["+name+"]",
+        "   path = "+path,
+        "   browseable = "+boolToYesNo(browseable),
+        "   read only = "+boolToYesNo(readOnly),
+        "   guest ok = "+boolToYesNo(guestOk),
+        "   create mask = 0664",
+        "   directory mask = 0775",
+    )
+    if validUsers != "" { lines = append(lines, "   valid users = "+validUsers) }
+    if comment != "" { lines = append(lines, "   comment = "+comment) }
+    if err := writeSmbConf(lines); err != nil { return err }
+    if out, err := runCmd("systemctl", "reload", "smbd"); err != nil && serviceActive("smbd") {
+        return fmt.Errorf("przeładowanie smbd nie powiodło się: %s", dockerCommandError(out, err))
     }
-    
-    // Dodaj do pliku konfiguracyjnego
-    newConfig := string(existingConfig) + shareSection
-    err := os.WriteFile("/etc/samba/smb.conf", []byte(newConfig), 0644)
-    if err != nil {
-        return err
-    }
-    
-    // Przeładuj Sambę
-    runCmd("systemctl", "reload", "smbd")
-    
     return nil
 }
 
@@ -476,19 +561,28 @@ func boolToYesNo(b bool) string {
     return "no"
 }
 
-func deleteSambaShare(name string) {
-    // Usuń sekcję udziału z smb.conf
-    runCmd("bash", "-c", fmt.Sprintf(
-        "sed -i '/^\\[%s\\]/,/^\\[/{/^\\[%s\\]/d;/^\\[/!d}' /etc/samba/smb.conf",
-        name, name))
+func deleteSambaShare(name string) error {
+    if !sambaShareName.MatchString(name) || strings.EqualFold(name, "global") { return fmt.Errorf("nieprawidłowa nazwa udziału") }
+    lines, err := readSmbConfLines()
+    if err != nil { return err }
+    lines, found := removeSmbSection(lines, name)
+    if !found { return os.ErrNotExist }
+    if err := writeSmbConf(lines); err != nil { return err }
+    runCmd("systemctl", "reload", "smbd")
+    return nil
 }
 
 func (s *Server) handleSambaHomedirs(w http.ResponseWriter, r *http.Request) {
     // GET/POST dla ustawień katalogów domowych
     switch r.Method {
     case http.MethodGet:
-        out, _ := runCmd("testparm", "-s", "--parameter-name", "valid users", "[homes]", "2>/dev/null")
-        jsonOK(w, map[string]any{"homedirs_enabled": strings.TrimSpace(out) != ""})
+        enabled := false
+        if lines, err := readSmbConfLines(); err == nil {
+            for _, l := range lines {
+                if name, ok := smbSectionName(l); ok && strings.EqualFold(name, "homes") { enabled = true; break }
+            }
+        }
+        jsonOK(w, map[string]any{"homedirs_enabled": enabled})
         
     case http.MethodPost:
         var req struct {

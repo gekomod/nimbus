@@ -191,6 +191,7 @@ func (s *Server) handleSetupInstall(w http.ResponseWriter, r *http.Request) {
 
 // handleSetupReset — POST /api/setup/reset (debug — usuwa flagę)
 func (s *Server) handleSetupReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	os.Remove(setupDoneFile)
 	jsonOK(w, map[string]string{"status": "ok"})
 }

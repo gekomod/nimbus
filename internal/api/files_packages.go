@@ -4,15 +4,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// aptPkgRE — nazwa pakietu Debiana (opcjonalnie z :arch lub =wersja); bez "-" na początku.
+var aptPkgRE = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,127}(:[a-z0-9-]+)?(=[A-Za-z0-9.+~:-]+)?$`)
+
+// ownerRE — nazwa użytkownika/grupy lub UID/GID.
+var ownerRE = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}$`)
 
 // ─── File Manager API ──────────────────────────────────────────────────────
 
@@ -225,8 +233,12 @@ func (s *Server) handleFilesChmod(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Owner != "" || req.Group != "" {
+		if (req.Owner != "" && !ownerRE.MatchString(req.Owner)) || (req.Group != "" && !ownerRE.MatchString(req.Group)) {
+			jsonErr(w, "nieprawidłowy właściciel lub grupa", http.StatusBadRequest)
+			return
+		}
 		arg := req.Owner + ":" + req.Group
-		out, err := runCmd("chown", arg, clean)
+		out, err := runCmd("chown", "--", arg, clean)
 		if err != nil {
 			jsonErr(w, out, http.StatusInternalServerError)
 			return
@@ -263,7 +275,8 @@ func (s *Server) handleFilesDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	name := filepath.Base(path)
-	w.Header().Set("Content-Disposition", "attachment; filename="+name)
+	// Poprawne kodowanie nazwy (spacje, ";", znaki spoza ASCII).
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	io.Copy(w, f)
 }
@@ -274,7 +287,17 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	dir := filepath.Clean(r.URL.Query().Get("path"))
+	dir := r.URL.Query().Get("path")
+	// Pusta ścieżka dawała "." — plik lądował w katalogu roboczym demona.
+	if dir == "" || !filepath.IsAbs(dir) {
+		jsonErr(w, "path musi być bezwzględną ścieżką katalogu", http.StatusBadRequest)
+		return
+	}
+	dir = filepath.Clean(dir)
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		jsonErr(w, "katalog docelowy nie istnieje", http.StatusBadRequest)
+		return
+	}
 	if err := r.ParseMultipartForm(512 << 20); err != nil {
 		jsonErr(w, err.Error(), http.StatusBadRequest)
 		return
@@ -286,7 +309,12 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	dst := filepath.Join(dir, filepath.Base(header.Filename))
+	base := filepath.Base(header.Filename)
+	if base == "." || base == ".." || base == string(os.PathSeparator) {
+		jsonErr(w, "nieprawidłowa nazwa pliku", http.StatusBadRequest)
+		return
+	}
+	dst := filepath.Join(dir, base)
 	out, err := os.Create(dst)
 	if err != nil {
 		jsonErr(w, err.Error(), http.StatusInternalServerError)
@@ -523,6 +551,10 @@ func (s *Server) handlePkgInstall(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, "missing name", http.StatusBadRequest)
 		return
 	}
+	if !aptPkgRE.MatchString(req.Name) {
+		jsonErr(w, "nieprawidłowa nazwa pakietu", http.StatusBadRequest)
+		return
+	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -557,6 +589,10 @@ func (s *Server) handlePkgRemove(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&req)
 	if req.Name == "" {
 		jsonErr(w, "missing name", http.StatusBadRequest)
+		return
+	}
+	if !aptPkgRE.MatchString(req.Name) {
+		jsonErr(w, "nieprawidłowa nazwa pakietu", http.StatusBadRequest)
 		return
 	}
 
@@ -594,6 +630,10 @@ func (s *Server) handlePkgMarkManual(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	json.NewDecoder(r.Body).Decode(&req)
+	if !aptPkgRE.MatchString(req.Name) {
+		jsonErr(w, "nieprawidłowa nazwa pakietu", http.StatusBadRequest)
+		return
+	}
 	out, err := runCmd("apt-mark", "manual", req.Name)
 	jsonOK(w, map[string]any{"ok": err == nil, "output": out})
 }

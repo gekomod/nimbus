@@ -402,6 +402,8 @@ async function _syncOnce() {
 }
 
 let _syncTimer = null;
+window._parsePools = _parsePools; // używane też w screens-storage.jsx
+
 window.__startSync = function() {
   _syncOnce();
   _syncTimer = setInterval(_syncOnce, 8000);

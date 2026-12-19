@@ -151,13 +151,23 @@ func parseStateStr(s string) string {
 	return "stopped"
 }
 
+// qemuProcessRunning sprawdza proces QEMU z DOKŁADNĄ nazwą domeny, bez powłoki
+// (wcześniej nazwa VM trafiała do "bash -c").
+func qemuProcessRunning(name string) bool {
+	ps, _ := runCmd("pgrep", "-af", "qemu-system")
+	needle := " guest=" + name + ","
+	for _, l := range strings.Split(ps, "\n") {
+		if strings.Contains(l, needle) { return true }
+	}
+	return false
+}
+
 // vmStateAccurate odpytuje virsh domstate + weryfikuje przez QEMU process
 func vmStateAccurate(name string) string {
 	out, err := runCmd("virsh", "domstate", name)
 	if err != nil {
 		// virsh nie działa w ogóle — sprawdź czy proces żyje
-		ps, _ := runCmd("bash", "-c", "pgrep -af qemu-system | grep -F ' guest="+name+",' | grep -v grep")
-		if strings.TrimSpace(ps) != "" { return "running" }
+		if qemuProcessRunning(name) { return "running" }
 		return "stopped"
 	}
 	state := parseStateStr(out)
@@ -165,8 +175,7 @@ func vmStateAccurate(name string) string {
 	// Jeśli libvirt mówi stopped ale QEMU żyje — libvirt zgubił VM (np. po restarcie instalatora)
 	// Sprawdź przez QEMU process z DOKŁADNĄ nazwą domeny (nie substring)
 	if state == "stopped" {
-		ps, _ := runCmd("bash", "-c", "pgrep -af qemu-system | grep -F ' guest="+name+",' | grep -v grep")
-		if strings.TrimSpace(ps) != "" {
+		if qemuProcessRunning(name) {
 			return "running"
 		}
 	}
@@ -411,10 +420,17 @@ func (s *Server) handleKVMAction(w http.ResponseWriter, r *http.Request) {
 		VM     string `json:"vm"`
 		Action string `json:"action"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 
 	if req.VM == "" || req.Action == "" {
 		jsonErr(w, "vm i action są wymagane", http.StatusBadRequest)
+		return
+	}
+	if !validDockerID(req.VM) {
+		jsonErr(w, "nieprawidłowa nazwa maszyny", http.StatusBadRequest)
 		return
 	}
 

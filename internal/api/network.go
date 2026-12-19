@@ -16,6 +16,7 @@ import (
 )
 
 var ifaceNameRE = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,32}$`)
+var hostsNameRE = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,252})$`)
 
 func validIface(name string) bool {
 	return ifaceNameRE.MatchString(name) && name != "lo"
@@ -219,7 +220,11 @@ func (s *Server) handleIPTablesRuleDelete(w http.ResponseWriter, r *http.Request
 	suffix := pathSuffix(r, "/network/iptables/rules/")
 	parts := strings.SplitN(suffix, "/", 2)
 	if len(parts) < 2 { jsonErr(w, "chain and number required", http.StatusBadRequest); return }
-	runCmd("iptables", "-D", parts[0], parts[1])
+	if r.Method != http.MethodDelete && r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if n, err := strconv.Atoi(parts[1]); err != nil || n < 1 || !regexp.MustCompile(`^[A-Za-z0-9_-]{1,28}$`).MatchString(parts[0]) {
+		jsonErr(w, "nieprawidłowy łańcuch lub numer reguły", http.StatusBadRequest); return
+	}
+	if out, err := runCmd("iptables", "-D", parts[0], parts[1]); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -336,17 +341,35 @@ func (s *Server) handleDHCPConfig(w http.ResponseWriter, r *http.Request) {
 			Gateway    string `json:"gateway"`
 			DNS        string `json:"dns"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 		if req.RangeStart == "" || req.RangeEnd == "" {
 			jsonErr(w, "range_start i range_end są wymagane", http.StatusBadRequest); return
 		}
+		if net.ParseIP(req.RangeStart) == nil || net.ParseIP(req.RangeEnd) == nil || (req.Gateway != "" && net.ParseIP(req.Gateway) == nil) {
+			jsonErr(w, "nieprawidłowy adres IP", http.StatusBadRequest); return
+		}
+		for _, d := range strings.Split(req.DNS, ",") {
+			if d = strings.TrimSpace(d); d != "" && net.ParseIP(d) == nil { jsonErr(w, "nieprawidłowy serwer DNS", http.StatusBadRequest); return }
+		}
+		if req.LeaseTime == "" { req.LeaseTime = "12h" }
+		if !regexp.MustCompile(`^([0-9]+[smhdw]?|infinite)$`).MatchString(req.LeaseTime) { jsonErr(w, "nieprawidłowy czas dzierżawy (np. 12h)", http.StatusBadRequest); return }
 		entry := fmt.Sprintf("dhcp-range=%s,%s,%s\n", req.RangeStart, req.RangeEnd, req.LeaseTime)
 		if req.Gateway != "" { entry += fmt.Sprintf("dhcp-option=3,%s\n", req.Gateway) }
 		if req.DNS != ""     { entry += fmt.Sprintf("dhcp-option=6,%s\n", req.DNS) }
 
-		// Dopisz do dnsmasq.conf lub zastąp blok DHCP
-		runCmd("bash", "-c", fmt.Sprintf(`grep -v '^dhcp-' /etc/dnsmasq.conf > /tmp/dnsmasq.tmp 2>/dev/null; printf '%s' >> /tmp/dnsmasq.tmp; mv /tmp/dnsmasq.tmp /etc/dnsmasq.conf`, entry))
-		runCmd("systemctl", "restart", "dnsmasq")
+		// Zastąp tylko dhcp-range i dhcp-option=3/6. Wcześniej usuwane były WSZYSTKIE
+		// linie dhcp-*, w tym statyczne dzierżawy (dhcp-host), a powłoka dostawała dane wejściowe.
+		conf, _ := os.ReadFile("/etc/dnsmasq.conf")
+		var kept []string
+		for _, l := range strings.Split(strings.TrimRight(string(conf), "\n"), "\n") {
+			t := strings.TrimSpace(l)
+			if strings.HasPrefix(t, "dhcp-range=") || strings.HasPrefix(t, "dhcp-option=3,") || strings.HasPrefix(t, "dhcp-option=6,") { continue }
+			kept = append(kept, l)
+		}
+		data := strings.Join(kept, "\n") + "\n" + entry
+		if err := os.WriteFile("/etc/dnsmasq.conf.nimbus-tmp", []byte(data), 0644); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if err := os.Rename("/etc/dnsmasq.conf.nimbus-tmp", "/etc/dnsmasq.conf"); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if out, err := runCmd("systemctl", "restart", "dnsmasq"); err != nil { jsonErr(w, "zapisano, ale restart dnsmasq nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -408,20 +431,34 @@ func (s *Server) handleDNSHosts(w http.ResponseWriter, r *http.Request) {
 			IP   string `json:"ip"`
 			Name string `json:"name"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 		if req.IP == "" || req.Name == "" {
 			jsonErr(w, "ip i name są wymagane", http.StatusBadRequest); return
+		}
+		if net.ParseIP(req.IP) == nil || !hostsNameRE.MatchString(req.Name) {
+			jsonErr(w, "nieprawidłowy adres IP lub nazwa hosta", http.StatusBadRequest); return
 		}
 		entry := fmt.Sprintf("\n%s\t%s", req.IP, req.Name)
 		f, err := os.OpenFile("/etc/hosts", os.O_APPEND|os.O_WRONLY, 0644)
 		if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
-		f.WriteString(entry)
+		_, werr := f.WriteString(entry)
 		f.Close()
+		if werr != nil { jsonErr(w, werr.Error(), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	case http.MethodDelete:
 		var req struct{ Name string `json:"name"` }
-		json.NewDecoder(r.Body).Decode(&req)
-		runCmd("bash", "-c", fmt.Sprintf(`grep -v '\s%s$' /etc/hosts > /tmp/hosts.tmp && mv /tmp/hosts.tmp /etc/hosts`, req.Name))
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !hostsNameRE.MatchString(req.Name) { jsonErr(w, "nieprawidłowa nazwa hosta", http.StatusBadRequest); return }
+		data, err := os.ReadFile("/etc/hosts")
+		if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		var kept []string
+		removed := false
+		for _, l := range strings.Split(string(data), "\n") {
+			f := strings.Fields(l)
+			if len(f) >= 2 && !strings.HasPrefix(f[0], "#") && f[len(f)-1] == req.Name && f[0] != "127.0.0.1" && f[0] != "::1" { removed = true; continue }
+			kept = append(kept, l)
+		}
+		if !removed { jsonErr(w, "nie znaleziono wpisu", http.StatusNotFound); return }
+		if err := os.WriteFile("/etc/hosts", []byte(strings.Join(kept, "\n")), 0644); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)

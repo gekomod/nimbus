@@ -203,7 +203,7 @@ const PoolsList = ({ onSelect, onOpenMounts }) => {
   React.useEffect(() => {
     const load = () => (window.nimbusStorageFetch||fetch)('/api/storage/pools',{credentials:'include'})
       .then(r=>r.ok?r.json():null)
-      .then(raw=>{ if(raw) storeSet('POOLS', _parsePools(raw)); })
+      .then(raw=>{ if(raw) storeSet('POOLS', window._parsePools(raw)); })
       .catch(()=>{});
     load();
     window.addEventListener('nimbus-storage-changed',load);

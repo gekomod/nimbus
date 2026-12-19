@@ -454,18 +454,17 @@ func (s *Server) handleUPSNutConfig(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var req map[string]string
-		json.NewDecoder(r.Body).Decode(&req)
-		if v, ok := req["ups_conf"]; ok {
-			os.WriteFile("/etc/nut/ups.conf", []byte(v), 0640)
-		}
-		if v, ok := req["upsd_conf"]; ok {
-			os.WriteFile("/etc/nut/upsd.conf", []byte(v), 0640)
-		}
-		if v, ok := req["upsd_users"]; ok {
-			os.WriteFile("/etc/nut/upsd.users", []byte(v), 0640)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		files := map[string]string{"ups_conf": "/etc/nut/ups.conf", "upsd_conf": "/etc/nut/upsd.conf", "upsd_users": "/etc/nut/upsd.users"}
+		for key, path := range files {
+			if v, ok := req[key]; ok {
+				if err := os.WriteFile(path, []byte(v), 0640); err != nil { jsonErr(w, "zapis "+path+": "+err.Error(), http.StatusInternalServerError); return }
+			}
 		}
 		// Przeładuj upsd
-		runCmd("systemctl", "reload", "nut-server")
+		if out, err := runCmd("systemctl", "reload", "nut-server"); err != nil && serviceActive("nut-server") {
+			jsonErr(w, "zapisano, ale przeładowanie nut-server nie powiodło się: "+dockerCommandError(out, err), http.StatusInternalServerError); return
+		}
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", 405)

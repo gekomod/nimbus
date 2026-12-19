@@ -90,9 +90,10 @@ const UserModal = ({ user, onClose, onSave }) => {
   const save = async () => {
     setSaving(true);
     try {
+      let r;
       if (u.id && u.id !== 'new') {
         // Istniejący użytkownik — PUT /api/system/users/{login}
-        await fetch('/api/system/users/' + encodeURIComponent(u.login), {
+        r = await fetch('/api/system/users/' + encodeURIComponent(u.login), {
           method: 'PUT', credentials: 'include',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({
@@ -100,10 +101,10 @@ const UserModal = ({ user, onClose, onSave }) => {
             shell:    u.shell,
             groups:   (u.groups||[]).join(','),
           }),
-        }).catch(()=>{});
+        });
       } else {
         // Nowy użytkownik — POST /api/system/users
-        await fetch('/api/system/users', {
+        r = await fetch('/api/system/users', {
           method: 'POST', credentials: 'include',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({
@@ -112,10 +113,17 @@ const UserModal = ({ user, onClose, onSave }) => {
             shell:    u.shell || '/bin/bash',
             groups:   (u.groups||[]).join(','),
           }),
-        }).catch(()=>{});
+        });
+      }
+      if (!r.ok) {
+        const d = await r.json().catch(()=>({}));
+        throw new Error(d.error || `HTTP ${r.status}`);
       }
       onSave(u);
       onClose();
+    } catch (e) {
+      // Nie dodajemy/nie zmieniamy użytkownika lokalnie, gdy serwer odrzucił zmianę
+      window.toast?.error('Błąd zapisu użytkownika: ' + e.message);
     } finally {
       setSaving(false);
     }
@@ -128,7 +136,10 @@ const UserModal = ({ user, onClose, onSave }) => {
       method:'PUT', credentials:'include',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({password: pw}),
-    }).then(() => alert('Hasło zmienione')).catch(() => alert('Błąd zmiany hasła'));
+    }).then(async r => {
+      if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || `HTTP ${r.status}`); }
+      window.toast?.success('Hasło zmienione');
+    }).catch(e => window.toast?.error('Błąd zmiany hasła: ' + e.message));
   };
 
   return (
@@ -1164,8 +1175,11 @@ const SettingsDocker = () => {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({config: JSON.stringify(configToSave, null, 2)}),
       });
-      if (resp.ok) alert('Zapisano!');
-    } catch(e) { alert('Błąd: ' + e.message); }
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(d.error || `HTTP ${resp.status}`);
+      if (d.restart_required) window.toast?.warn(d.message || 'Zapisano. Zmiany zaczną działać po restarcie Dockera.', { duration: 8000 });
+      else window.toast?.success(d.message || 'Zapisano konfigurację Dockera');
+    } catch(e) { window.toast?.error('Błąd zapisu konfiguracji Dockera: ' + e.message); }
     setApplying(false);
   };
 

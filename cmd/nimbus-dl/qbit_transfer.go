@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -119,6 +120,23 @@ func newPinnedAgentClient(c RsyncAgentConfig) (*http.Client, error) {
 	}}}
 	return &http.Client{Transport:tr,Timeout:30*time.Minute},nil
 }
+// qbitUploadURL — adres, pod który Node Agent odsyła pliki. Wcześniej był zaszyty na
+// sztywno (http://192.168.31.170:80), więc transfery działały tylko na jednym hoście.
+// Kolejność: NIMBUS_UPLOAD_URL, potem lokalny adres IP, z którego widać hosta agenta
+// (port panelu z NIMBUS_PORT, domyślnie 80).
+func qbitUploadURL(agent RsyncAgentConfig) string {
+	if v := strings.TrimSpace(os.Getenv("NIMBUS_UPLOAD_URL")); v != "" { return v }
+	port := strings.TrimSpace(os.Getenv("NIMBUS_PORT")); if port == "" { port = "80" }
+	host := "127.0.0.1"
+	if u, err := url.Parse(agent.URL); err == nil && u.Hostname() != "" {
+		if conn, err := net.Dial("udp", net.JoinHostPort(u.Hostname(), "9")); err == nil {
+			if la, ok := conn.LocalAddr().(*net.UDPAddr); ok { host = la.IP.String() }
+			conn.Close()
+		}
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/api/downloads/qbit-transfers/upload"
+}
+
 func agentRequest(c RsyncAgentConfig, method, path string, body any) ([]byte,int,error) {
 	client,err:=newPinnedAgentClient(c); if err!=nil{return nil,0,err}
 	var rd io.Reader
@@ -327,7 +345,7 @@ func runQbitTransferPass() {
 		uploadToken:=make([]byte,32); if _,e:=rand.Read(uploadToken); e!=nil { setQbitTransfer(id,"retry","",0,e.Error()); continue }
 		tokenValue:=hex.EncodeToString(uploadToken)
 		qbitTransfer.mu.Lock(); rec=qbitTransfer.seen[id]; rec.UploadToken=tokenValue; qbitTransfer.seen[id]=rec; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative,"destination":destination,"upload_url":"http://192.168.31.170:80/api/downloads/qbit-transfers/upload","upload_token":tokenValue})
+		startBody,startCode,startErr:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":relative,"destination":destination,"upload_url":qbitUploadURL(agent),"upload_token":tokenValue})
 		if startErr!=nil { updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Błąd połączenia"}); setQbitTransfer(id,"retry","",0,startErr.Error()); continue }
 		updateQbitHealth(func(h *qbitPipelineHealth){h.AgentStatus="Połączono"})
 		if startCode!=http.StatusAccepted {
@@ -620,7 +638,7 @@ func handleQbitTransfers(w http.ResponseWriter, r *http.Request) {
   tokenBytes:=make([]byte,32); if _,e:=rand.Read(tokenBytes); e!=nil { jsonErr(w,e.Error(),http.StatusInternalServerError); return }
   record.UploadToken=hex.EncodeToString(tokenBytes)
   qbitTransfer.mu.Lock(); qbitTransfer.seen[id]=record; saveQbitTransferStateLocked(); qbitTransfer.mu.Unlock()
-  body,status,err:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":record.Files,"destination":filepath.Base(filepath.Clean(record.MoviePath)),"upload_url":"http://192.168.31.170:80/api/downloads/qbit-transfers/upload","upload_token":record.UploadToken})
+  body,status,err:=agentRequest(agent,http.MethodPost,"/api/v1/transfers",map[string]any{"id":id,"files":record.Files,"destination":filepath.Base(filepath.Clean(record.MoviePath)),"upload_url":qbitUploadURL(agent),"upload_token":record.UploadToken})
   if err!=nil {
    setQbitTransfer(id,"retry",record.StagingPath,0,err.Error())
    jsonErr(w,"Nie udało się połączyć z Node Agent: "+err.Error(),http.StatusBadGateway); return

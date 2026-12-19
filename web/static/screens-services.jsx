@@ -1052,71 +1052,106 @@ const ContCard = ({c, onAction, moreFor, setMoreFor}) => (
 const DockerImages = () => {
   const [confirmEl, confirmFn] = useConfirm();
   const [images, setImages] = React.useState([]);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState('');
   const [pullImg, setPullImg] = React.useState('');
   const [pulling, setPulling] = React.useState(false);
+  const [busy, setBusy] = React.useState({});
+  const [cleaning, setCleaning] = React.useState(false);
 
-  // Pobierz obrazy z API
-  React.useEffect(() => {
-    fetch('/services/docker/images', {credentials:'include'})
-      .then(r => r.ok ? r.json() : null)
-      .then(data => {
-        if (!data) return;
-        const list = data.images||data||[];
-        setImages(list.map(im => ({
-          repo:    im.repository||im.RepoTags?.[0]?.split(':')[0]||im.repo||'—',
-          tag:     im.tag||im.RepoTags?.[0]?.split(':')[1]||'latest',
-          id:      (im.id||im.ID||'').slice(7,15)||'—',
-          size:    im.size||im.Size||'—',
-          created: im.created||im.Created||'—',
-          used:    im.used !== false,
-        })));
-      })
-      .catch(() => setImages([]));
+  const loadImages = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const r = await fetch('/services/docker/images', {credentials:'include'});
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      setImages((data.images || []).map(im => ({
+        key:        im.id + '|' + im.ref,
+        repo:       im.repo && im.repo !== '<none>' ? im.repo : '<none>',
+        tag:        im.tag && im.tag !== '<none>' ? im.tag : '<none>',
+        ref:        im.ref || im.id,
+        id:         im.short_id || (im.id || '').replace(/^sha256:/, '').slice(0, 12) || '—',
+        size:       im.size || '—',
+        created:    im.created || '—',
+        used:       !!im.used,
+        containers: im.containers || 0,
+      })));
+      setLoadError('');
+    } catch (e) {
+      setLoadError(e.message);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const doPull = () => {
-    if (!pullImg) return;
+  React.useEffect(() => { loadImages(); }, [loadImages]);
+
+  const doPull = async () => {
+    const name = pullImg.trim();
+    if (!name || pulling) return;
     setPulling(true);
-    fetch('/services/docker/images/pull', {
-      method:'POST', credentials:'include',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({image: pullImg}),
-    }).finally(() => {
-      setPulling(false);
+    try {
+      const r = await fetch('/services/docker/images/pull', {
+        method:'POST', credentials:'include',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({image: name}),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success('Pobrano obraz: ' + name);
       setPullImg('');
-      // Odśwież listę po chwili
-      setTimeout(() => {
-        fetch('/services/docker/images', {credentials:'include'})
-          .then(r=>r.ok?r.json():null).then(data=>{
-            if (!data) return;
-            const list = data.images||data||[];
-            setImages(list.map(im=>({
-              repo: im.repository||'—', tag: im.tag||'latest',
-              id: (im.id||'').slice(7,15)||'—', size: im.size||'—', created: im.created||'—', used: true,
-            })));
-          }).catch(()=>{});
-      }, 3000);
-    });
+    } catch (e) {
+      window.toast?.error('Błąd pobierania obrazu: ' + e.message);
+    } finally {
+      setPulling(false);
+      loadImages();
+    }
   };
 
-  const removeImage = async (id, tag) => {
-    if (!await confirmFn(`Usunąć obraz?`, `${tag || id} zostanie trwale usunięty.`, true)) return;
-    setImages(imgs=>imgs.filter(im=>im.id!==id));
+  const callRemove = async (ref, force) => {
+    const r = await fetch('/services/docker/images/remove', {
+      method:'DELETE', credentials:'include',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({image: ref, force}),
+    });
+    const d = await r.json().catch(() => ({}));
+    return {ok: r.ok, status: r.status, error: d.error || `HTTP ${r.status}`};
+  };
+
+  const removeImage = async (im) => {
+    const label = im.repo !== '<none>' ? `${im.repo}:${im.tag}` : im.id;
+    const warn = im.used ? ` Obraz jest używany przez ${im.containers} kontener(y) — najpierw je usuń.` : '';
+    if (!await confirmFn('Usunąć obraz?', `${label} zostanie trwale usunięty.${warn}`, true)) return;
+    setBusy(b => ({...b, [im.key]: true}));
     try {
-      const r = await fetch('/services/docker/images/remove', {
-        method:'DELETE', credentials:'include',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({Image: id, Force: false}),
-      });
-      if (!r.ok) {
-        const d = await r.json().catch(()=>({}));
-        window.toast?.error('Błąd usuwania obrazu: ' + (d.error || r.status));
-        loadImages();
-      } else {
-        window.toast?.success('Obraz usunięty: ' + (tag || id));
+      let res = await callRemove(im.ref, false);
+      if (!res.ok && res.status === 409 && !im.used) {
+        // np. obraz ma kilka tagów albo zależne obrazy — zapytaj o wymuszenie
+        if (await confirmFn('Wymusić usunięcie?', `Docker odmówił: ${res.error}`, true)) res = await callRemove(im.ref, true);
+        else return;
       }
-    } catch(e) {
+      if (!res.ok) window.toast?.error('Błąd usuwania obrazu: ' + res.error);
+      else window.toast?.success('Obraz usunięty: ' + label);
+    } catch (e) {
       window.toast?.error('Błąd: ' + e.message);
+    } finally {
+      setBusy(b => { const n = {...b}; delete n[im.key]; return n; });
+      loadImages();
+    }
+  };
+
+  const pruneImages = async () => {
+    if (!await confirmFn('Usunąć nieużywane obrazy?', 'Zostaną usunięte obrazy bez tagu (<none>), do których nie odwołuje się żaden kontener.', true)) return;
+    setCleaning(true);
+    try {
+      const r = await fetch('/services/docker/images/cleanup', {method:'POST', credentials:'include'});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success('Wyczyszczono nieużywane obrazy');
+    } catch (e) {
+      window.toast?.error('Błąd czyszczenia: ' + e.message);
+    } finally {
+      setCleaning(false);
       loadImages();
     }
   };
@@ -1130,27 +1165,34 @@ const DockerImages = () => {
         <div><div className="card-title">Obrazy Docker</div><div className="card-sub">{images.length} obrazów</div></div>
         <div className="card-actions">
           <input style={{...inpSt,width:240}} value={pullImg} onChange={e=>setPullImg(e.target.value)}
-            placeholder="nginx:alpine" onKeyDown={e=>e.key==='Enter'&&doPull()}/>
-          <button className="btn sm primary" onClick={doPull} disabled={pulling}>
+            placeholder="nginx:alpine" onKeyDown={e=>e.key==='Enter'&&doPull()} disabled={pulling}/>
+          <button className="btn sm primary" onClick={doPull} disabled={pulling||!pullImg.trim()}>
             {pulling ? <><span className="dot pulse" style={{display:'inline-block',marginRight:6}}/>Pobieranie…</> : <><Icon name="download" size={11}/> Pull</>}
           </button>
+          <button className="btn sm ghost" onClick={pruneImages} disabled={cleaning} title="docker image prune">
+            <Icon name="trash" size={11}/> {cleaning ? 'Czyszczenie…' : 'Wyczyść nieużywane'}
+          </button>
+          <button className="btn sm ghost icon-only" onClick={loadImages} disabled={loading} aria-label="Odśwież"><Icon name="refresh" size={12}/></button>
         </div>
       </div>
+      {loadError && <div style={{padding:'10px 16px',color:'var(--bad, #e5534b)'}}>Nie udało się odczytać obrazów: {loadError}</div>}
       {images.length === 0
-        ? <div style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>Ładowanie obrazów…</div>
+        ? <div style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>{loading ? 'Ładowanie obrazów…' : loadError ? '' : 'Brak obrazów.'}</div>
         : <table className="table">
             <thead><tr><th>Repozytorium</th><th>Tag</th><th>Image ID</th><th>Rozmiar</th><th>Utworzony</th><th>Użyty</th><th></th></tr></thead>
             <tbody>
-              {images.map((im,i)=>(
-                <tr key={i}>
+              {images.map(im=>(
+                <tr key={im.key}>
                   <td className="mono" style={{fontWeight:500}}>{im.repo}</td>
                   <td><span className="chip">{im.tag}</span></td>
                   <td className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{im.id}</td>
                   <td className="mono">{im.size}</td>
                   <td className="dim">{im.created}</td>
-                  <td>{im.used?<span className="badge ok">tak</span>:<span className="badge dim">nie</span>}</td>
+                  <td>{im.used?<span className="badge ok" title={`${im.containers} kontener(y)`}>tak ({im.containers})</span>:<span className="badge dim">nie</span>}</td>
                   <td>
-                    <button className="icon-btn" onClick={()=>removeImage(im.id, im.repo+':'+(im.tag||'latest'))}><Icon name="trash" size={13}/></button>
+                    <button className="icon-btn" disabled={!!busy[im.key]} aria-label={`Usuń obraz ${im.repo}:${im.tag}`}
+                      title={im.used ? 'Obraz jest używany przez kontener' : 'Usuń obraz'}
+                      onClick={()=>removeImage(im)}><Icon name="trash" size={13}/></button>
                   </td>
                 </tr>
               ))}
@@ -1161,53 +1203,123 @@ const DockerImages = () => {
   );
 };
 
+// ── Docker: prosty dialog tworzenia sieci / wolumenu ─────────────────────────
+const DockerCreateDialog = ({ title, sub, drivers, endpoint, onClose, onCreated }) => {
+  const [name, setName]     = React.useState('');
+  const [driver, setDriver] = React.useState(drivers[0]);
+  const [busy, setBusy]     = React.useState(false);
+  const [err, setErr]       = React.useState('');
+  const submit = async () => {
+    if (!name.trim()) { setErr('Podaj nazwę'); return; }
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name.trim())) { setErr('Dozwolone znaki: litery, cyfry, _ . - (na początku litera lub cyfra)'); return; }
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(endpoint, {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({name: name.trim(), driver})});
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      onCreated(name.trim());
+    } catch (e) { setErr(e.message); }
+    finally { setBusy(false); }
+  };
+  const fieldStyle = { width:'100%', padding:'6px 10px', background:'var(--bg-2)', border:'1px solid var(--line)',
+    borderRadius:6, color:'var(--fg)', fontFamily:'var(--font-mono)', fontSize:'var(--fs-xs)', outline:'none' };
+  return (
+    <Modal title={title} sub={sub} onClose={onClose} width={420}
+      footer={<div className="row gap-sm" style={{justifyContent:'flex-end'}}>
+        <button className="btn sm" onClick={onClose} disabled={busy}>Anuluj</button>
+        <button className="btn sm primary" onClick={submit} disabled={busy || !name.trim()}>{busy ? 'Tworzenie…' : 'Utwórz'}</button>
+      </div>}>
+      <div className="col" style={{gap:12}}>
+        {err && <div style={{color:'var(--err)',fontSize:'var(--fs-xs)'}}>{err}</div>}
+        <div>
+          <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4,display:'block'}}>Nazwa *</label>
+          <input style={fieldStyle} value={name} autoFocus onChange={e=>setName(e.target.value)}
+            onKeyDown={e=>{ if (e.key==='Enter') submit(); }}/>
+        </div>
+        <div>
+          <label style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4,display:'block'}}>Driver</label>
+          <select style={fieldStyle} value={driver} onChange={e=>setDriver(e.target.value)}>
+            {drivers.map(d=><option key={d} value={d}>{d}</option>)}
+          </select>
+        </div>
+      </div>
+    </Modal>
+  );
+};
+
 // ── Docker: tab Sieci ─────────────────────────────────────────────────────────
 const DockerNetworks = () => {
-  const [nets, setNets] = React.useState([]);
+  const [confirmEl, confirmFn] = useConfirm();
+  const [nets, setNets] = React.useState(null); // null = ładowanie
+  const [loadErr, setLoadErr] = React.useState('');
+  const [showCreate, setShowCreate] = React.useState(false);
 
-  React.useEffect(() => {
+  const load = React.useCallback(() => {
+    setLoadErr('');
     fetch('/services/docker/networks', {credentials:'include'})
-      .then(r => r.ok ? r.json() : null)
+      .then(async r => { const d = await r.json().catch(()=>null); if (!r.ok || !d) throw new Error(d?.error || `HTTP ${r.status}`); return d; })
       .then(data => {
-        if (!data) return;
-        const list = data.networks||data||[];
+        const list = data.networks||[];
         setNets(list.map(n=>({
-          name:       n.name||n.Name||'—',
-          driver:     n.driver||n.Driver||'bridge',
-          scope:      n.scope||n.Scope||'local',
-          subnet:     n.subnet||n.IPAM?.Config?.[0]?.Subnet||'—',
-          containers: typeof n.containers==='number'?n.containers:Object.keys(n.containers||n.Containers||{}).length,
+          name:   n.name||n.Name||'—',
+          driver: n.driver||n.Driver||'bridge',
+          scope:  n.scope||n.Scope||'local',
         })));
       })
-      .catch(() => setNets([]));
+      .catch(e => { setNets([]); setLoadErr(e.message); });
   }, []);
+  React.useEffect(() => { load(); }, [load]);
 
-  const removeNet = (name) => {
-    fetch('/services/docker/networks/'+encodeURIComponent(name), {method:'DELETE',credentials:'include'}).catch(()=>{});
-    setNets(ns=>ns.filter(n=>n.name!==name));
+  const removeNet = async (name) => {
+    if (['bridge','host','none'].includes(name)) { window.toast?.error('Wbudowanej sieci „'+name+'” nie można usunąć'); return; }
+    try {
+      const r = await fetch('/services/docker/networks/'+encodeURIComponent(name), {method:'DELETE',credentials:'include'});
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setNets(ns=>ns.filter(n=>n.name!==name));
+      window.toast?.success('Sieć usunięta: '+name);
+    } catch (e) {
+      window.toast?.error('Błąd usuwania sieci: '+e.message);
+    }
+  };
+
+  const askRemove = async (name) => {
+    if (!await confirmFn(`Usunąć sieć "${name}"?`, 'Kontenery podłączone do tej sieci muszą zostać najpierw odłączone.', true)) return;
+    await removeNet(name);
   };
 
   return (
     <div className="card">
+      {confirmEl}
+      {showCreate && <DockerCreateDialog title="Utwórz sieć" sub="docker network create"
+        drivers={['bridge','overlay','macvlan','ipvlan']} endpoint="/services/docker/networks"
+        onClose={()=>setShowCreate(false)}
+        onCreated={n=>{ setShowCreate(false); window.toast?.success('Sieć utworzona: '+n); load(); }}/>}
       <div className="card-head">
-        <div><div className="card-title">Sieci Docker</div><div className="card-sub">{nets.length} sieci</div></div>
-        <div className="card-actions"><button className="btn sm primary"><Icon name="plus" size={12}/> Utwórz sieć</button></div>
+        <div><div className="card-title">Sieci Docker</div><div className="card-sub">{nets ? `${nets.length} sieci` : '…'}</div></div>
+        <div className="card-actions">
+          <button className="btn sm" onClick={load}><Icon name="refresh" size={12}/></button>
+          <button className="btn sm primary" onClick={()=>setShowCreate(true)}><Icon name="plus" size={12}/> Utwórz sieć</button>
+        </div>
       </div>
-      {nets.length === 0
+      {nets === null
         ? <div style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>Ładowanie sieci…</div>
+        : loadErr
+        ? <div style={{padding:32,textAlign:'center',color:'var(--err)'}}>Błąd pobierania sieci: {loadErr}</div>
+        : nets.length === 0
+        ? <div style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>Brak sieci</div>
         : <table className="table">
-            <thead><tr><th>Nazwa</th><th>Driver</th><th>Zakres</th><th>Podsieć</th><th>Kontenery</th><th></th></tr></thead>
+            <thead><tr><th>Nazwa</th><th>Driver</th><th>Zakres</th><th></th></tr></thead>
             <tbody>
-              {nets.map((n,i)=>(
-                <tr key={i}>
+              {nets.map(n=>(
+                <tr key={n.name}>
                   <td style={{fontWeight:500}}>{n.name}</td>
                   <td><span className="chip">{n.driver}</span></td>
                   <td className="mono dim">{n.scope}</td>
-                  <td className="mono">{n.subnet}</td>
-                  <td className="mono">{n.containers>0?<span style={{color:'var(--accent)'}}>{n.containers}</span>:<span className="dim">0</span>}</td>
                   <td>
                     {!['bridge','host','none'].includes(n.name) &&
-                      <button className="icon-btn" onClick={()=>removeNet(n.name)}><Icon name="trash" size={13}/></button>}
+                      <button className="icon-btn" title="Usuń sieć" onClick={()=>askRemove(n.name)}><Icon name="trash" size={13}/></button>}
                   </td>
                 </tr>
               ))}
@@ -1221,90 +1333,105 @@ const DockerNetworks = () => {
 // ── Docker: tab Wolumeny ──────────────────────────────────────────────────────
 const DockerVolumes = () => {
   const [confirmEl, confirmFn] = useConfirm();
-  const [vols, setVols] = React.useState([]);
+  const [vols, setVols] = React.useState(null); // null = ładowanie
+  const [loadErr, setLoadErr] = React.useState('');
+  const [showCreate, setShowCreate] = React.useState(false);
+  const [pruning, setPruning] = React.useState(false);
 
-  React.useEffect(() => {
+  const load = React.useCallback(() => {
+    setLoadErr('');
     fetch('/services/docker/volumes', {credentials:'include'})
-      .then(r => r.ok ? r.json() : null)
+      .then(async r => { const d = await r.json().catch(()=>null); if (!r.ok || !d) throw new Error(d?.error || `HTTP ${r.status}`); return d; })
       .then(data => {
-        if (!data) return;
-        const list = data.volumes||data||[];
+        const list = data.volumes||[];
         setVols(list.map(v=>({
           name:       v.name||v.Name||'—',
           driver:     v.driver||v.Driver||'local',
           mountpoint: v.mountpoint||v.Mountpoint||'—',
-          size:       v.size||v.Size||'—',
-          containers: v.containers||[],
         })));
       })
-      .catch(() => setVols([]));
+      .catch(e => { setVols([]); setLoadErr(e.message); });
   }, []);
+  React.useEffect(() => { load(); }, [load]);
 
-  const orphaned = vols.filter(v=>v.containers.length===0);
+  const pruneUnused = async () => {
+    if (!await confirmFn('Usunąć nieużywane wolumeny?',
+      'Zostaną trwale usunięte wszystkie wolumeny, których nie używa żaden kontener (docker volume prune). Dane w nich zostaną utracone.', true)) return;
+    setPruning(true);
+    try {
+      const r = await fetch('/services/docker/volumes/prune', {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:'{}'});
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      window.toast?.success('Nieużywane wolumeny usunięte');
+    } catch (e) {
+      window.toast?.error('Błąd czyszczenia wolumenów: '+e.message);
+    } finally {
+      setPruning(false);
+      load();
+    }
+  };
 
-  const pruneOrphaned = async () => {
-    fetch('/services/docker/volumes/prune', {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
-    setVols(vs=>vs.filter(v=>v.containers.length>0));
+  const removeVol = async (v) => {
+    if(!await confirmFn(`Usunąć wolumin "${v.name}"?`, `Tej operacji nie można cofnąć.`, true)) return;
+    const doDelete = async (force=false) => {
+      const url = '/services/docker/volumes/'+encodeURIComponent(v.name)+(force?'?force=true':'');
+      const rr = await fetch(url,{method:'DELETE',credentials:'include'}).catch(()=>null);
+      if(!rr || !rr.ok) {
+        const d = await rr?.json().catch(()=>({}));
+        const errMsg = d?.error||'Błąd usuwania woluminu';
+        if(!force && rr?.status===409) {
+          const ok = await confirmFn(
+            'Wolumin używany przez kontener',
+            errMsg+' Czy wymusić usunięcie? Zatrzymane kontenery używające tego woluminu zostaną usunięte. Jeśli korzysta z niego działający kontener, operacja zostanie odrzucona.',
+            true
+          );
+          if(ok) await doDelete(true);
+        } else {
+          window.toast?.error(errMsg);
+        }
+      } else {
+        setVols(vs=>(vs||[]).filter(x=>x.name!==v.name));
+        window.toast?.success('Wolumin usunięty: '+v.name);
+      }
+    };
+    await doDelete(false);
   };
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
       {confirmEl}
-      {orphaned.length>0 && (
-        <div style={{display:'flex',alignItems:'center',gap:10,padding:'10px 14px',
-          background:'oklch(0.78 0.15 75 / 0.08)',border:'1px solid oklch(0.78 0.15 75 / 0.25)',
-          borderRadius:8,fontSize:'var(--fs-sm)'}}>
-          <Icon name="thermometer" size={14} style={{color:'var(--warn)',flexShrink:0}}/>
-          <span>{orphaned.length} wolumen{orphaned.length>1?'y':''} bez kontenerów (osierocone)</span>
-          <button className="btn sm danger" style={{marginLeft:'auto'}} onClick={pruneOrphaned}>
-            <Icon name="trash" size={11}/> Usuń osierocone
-          </button>
-        </div>
-      )}
+      {showCreate && <DockerCreateDialog title="Utwórz wolumen" sub="docker volume create"
+        drivers={['local']} endpoint="/services/docker/volumes"
+        onClose={()=>setShowCreate(false)}
+        onCreated={n=>{ setShowCreate(false); window.toast?.success('Wolumen utworzony: '+n); load(); }}/>}
       <div className="card">
         <div className="card-head">
-          <div><div className="card-title">Wolumeny Docker</div><div className="card-sub">{vols.length} wolumenów</div></div>
-          <div className="card-actions"><button className="btn sm primary"><Icon name="plus" size={12}/> Utwórz wolumen</button></div>
+          <div><div className="card-title">Wolumeny Docker</div><div className="card-sub">{vols ? `${vols.length} wolumenów` : '…'}</div></div>
+          <div className="card-actions">
+            <button className="btn sm" onClick={load}><Icon name="refresh" size={12}/></button>
+            <button className="btn sm danger" onClick={pruneUnused} disabled={pruning || !vols || vols.length===0}
+              title="docker volume prune — usuwa wolumeny nieużywane przez żaden kontener">
+              <Icon name="trash" size={11}/> {pruning ? 'Czyszczenie…' : 'Usuń nieużywane'}
+            </button>
+            <button className="btn sm primary" onClick={()=>setShowCreate(true)}><Icon name="plus" size={12}/> Utwórz wolumen</button>
+          </div>
         </div>
-        {vols.length === 0
+        {vols === null
           ? <div style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>Ładowanie wolumenów…</div>
+          : loadErr
+          ? <div style={{padding:32,textAlign:'center',color:'var(--err)'}}>Błąd pobierania wolumenów: {loadErr}</div>
+          : vols.length === 0
+          ? <div style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>Brak wolumenów</div>
           : <table className="table">
-              <thead><tr><th>Nazwa</th><th>Driver</th><th>Punkt montowania</th><th>Rozmiar</th><th>Kontenery</th><th></th></tr></thead>
+              <thead><tr><th>Nazwa</th><th>Driver</th><th>Punkt montowania</th><th></th></tr></thead>
               <tbody>
-                {vols.map((v,i)=>(
-                  <tr key={i} style={{opacity:v.containers.length===0?0.7:1}}>
-                    <td style={{fontWeight:500}}>{v.name} {v.containers.length===0&&<span className="badge warn" style={{marginLeft:4}}>osierocony</span>}</td>
+                {vols.map(v=>(
+                  <tr key={v.name}>
+                    <td style={{fontWeight:500}}>{v.name}</td>
                     <td><span className="chip">{v.driver}</span></td>
                     <td className="mono dim" style={{fontSize:'var(--fs-xs)',maxWidth:280,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{v.mountpoint}</td>
-                    <td className="mono">{v.size}</td>
-                    <td className="mono dim">{(v.containers||[]).join(', ')||'—'}</td>
                     <td>
-                      <button className="icon-btn" onClick={async()=>{
-                        if(!await confirmFn(`Usunąć wolumin "${v.name}"?`, `Tej operacji nie można cofnąć.`, true)) return;
-                        const doDelete = async (force=false) => {
-                          const url = '/services/docker/volumes/'+encodeURIComponent(v.name)+(force?'?force=true':'');
-                          const rr = await fetch(url,{method:'DELETE',credentials:'include'}).catch(()=>null);
-                          if(!rr || !rr.ok) {
-                            const d = await rr?.json().catch(()=>({}));
-                            const errMsg = d?.error||'Błąd usuwania woluminu';
-                            if(!force && rr?.status===409) {
-                              // Pokaż opcję wymuszonego usunięcia
-                              const ok = await confirmFn(
-                                'Wolumin używany przez kontener',
-                                errMsg+' Czy wymusić usunięcie? Zatrzymane kontenery zostaną usunięte.',
-                                true
-                              );
-                              if(ok) await doDelete(true);
-                            } else {
-                              window.toast?.error(errMsg);
-                            }
-                          } else {
-                            setVols(vs=>vs.filter((_,j)=>j!==i));
-                            window.toast?.success('Wolumin usunięty: '+v.name);
-                          }
-                        };
-                        await doDelete(false);
-                      }}><Icon name="trash" size={13}/></button>
+                      <button className="icon-btn" title="Usuń wolumin" onClick={()=>removeVol(v)}><Icon name="trash" size={13}/></button>
                     </td>
                   </tr>
                 ))}
@@ -1516,15 +1643,16 @@ const TemplateInstallDialog = ({ tpl, onClose, onInstalled }) => {
 const DockerTemplates = ({ onInstalled }) => {
   const [templates, setTemplates] = React.useState([]);
   const [loading, setLoading]     = React.useState(true);
+  const [loadErr, setLoadErr]     = React.useState('');
   const [q, setQ]                 = React.useState('');
   const [category, setCategory]   = React.useState('all');
   const [installTpl, setInstallTpl] = React.useState(null);
 
   React.useEffect(() => {
     fetch('/services/docker/templates', { credentials: 'include' })
-      .then(r => r.ok ? r.json() : null)
+      .then(async r => { const d = await r.json().catch(() => null); if (!r.ok || !d) throw new Error(d?.error || `HTTP ${r.status}`); return d; })
       .then(data => setTemplates(Array.isArray(data?.templates) ? data.templates : []))
-      .catch(() => setTemplates([]))
+      .catch(e => { setTemplates([]); setLoadErr(e.message); })
       .finally(() => setLoading(false));
   }, []);
 
@@ -1538,8 +1666,8 @@ const DockerTemplates = ({ onInstalled }) => {
   });
 
   const handleInstalled = (stack) => {
+    // Komunikat o sukcesie pokazuje już TemplateInstallDialog
     onInstalled && onInstalled(stack);
-    window.toast?.success(`Zainstalowano: ${stack.name}`);
   };
 
   return (
@@ -1578,6 +1706,10 @@ const DockerTemplates = ({ onInstalled }) => {
       {loading ? (
         <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--fg-dim)' }}>
           Ładowanie szablonów…
+        </div>
+      ) : loadErr ? (
+        <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--err)' }}>
+          Nie udało się pobrać szablonów: {loadErr}
         </div>
       ) : shown.length === 0 ? (
         <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--fg-dim)' }}>
@@ -1691,11 +1823,16 @@ const DockerCompose = () => {
   const toggleStack = async (name) => {
     const s = stacks.find(s=>s.name===name);
     const action = s?.status==='running' ? 'down' : 'up';
-    fetch(`/services/docker/compose/${encodeURIComponent(name)}`, {
-      method:'POST', credentials:'include',
-      headers:{'Content-Type':'application/json'}, body:JSON.stringify({action}),
-    }).catch(()=>{});
-    setStacks(ss=>ss.map(s=>s.name===name?{...s,status:action==='up'?'running':'stopped'}:s));
+    try {
+      const r = await fetch(`/services/docker/compose/${encodeURIComponent(name)}`, {
+        method:'POST', credentials:'include',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({action}),
+      });
+      if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || `HTTP ${r.status}`); }
+      setStacks(ss=>ss.map(s=>s.name===name?{...s,status:action==='up'?'running':'stopped'}:s));
+    } catch (e) {
+      window.toast?.error(`Błąd ${action === 'up' ? 'uruchamiania' : 'zatrzymywania'} stosu: ${e.message}`);
+    }
   };
 
   return (
@@ -1745,7 +1882,7 @@ const DockerCompose = () => {
                               const d = await r.json().catch(()=>({}));
                               window.toast?.error('Błąd: '+(d.error||r.status));
                             } else {
-                              setStacks(ss=>ss.filter((_,j)=>j!==i));
+                              setStacks(ss=>ss.filter(x=>x.name!==s.name));
                               window.toast?.success('Stos usunięty: '+s.name);
                             }
                           } catch(e) {
@@ -1951,6 +2088,7 @@ const CronDialog = ({ current, onClose, onInstalled }) => {
 };
 
 const DynamicDNS = () => {
+  const [confirmEl, confirmFn] = useConfirm();
   const [entries,   setEntries]   = React.useState([]);
   const [cron,      setCron]      = React.useState(null);
   const [publicIP,  setPublicIP]  = React.useState('');
@@ -1972,16 +2110,7 @@ const DynamicDNS = () => {
     if (r3.ip) setPublicIP(r3.ip);
     setLoading(false);
   };
-  React.useEffect(() => {
-    load();
-    const statusTimer = setInterval(async () => {
-      try {
-        const response = await fetch('/api/proxy/status', {credentials:'include'});
-        if (response.ok) setNasWeb(await response.json());
-      } catch (_) {}
-    }, 5000);
-    return () => clearInterval(statusTimer);
-  }, []);
+  React.useEffect(() => { load(); }, []);
 
   const forceUpdate = async (entry) => {
     setUpdating(u=>({...u,[entry.id]:true}));
@@ -2011,15 +2140,26 @@ const DynamicDNS = () => {
 
   const toggleEntry = async (entry) => {
     const upd = {...entry, enabled: !entry.enabled};
-    await fetch(`/network/dynamic-dns/${entry.id}`,{method:'PUT',credentials:'include',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify(upd)});
-    setEntries(es=>es.map(e=>e.id===entry.id?upd:e));
+    setEntries(es=>es.map(e=>e.id===entry.id?upd:e)); // optymistycznie
+    try {
+      const r = await fetch(`/network/dynamic-dns/${entry.id}`,{method:'PUT',credentials:'include',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(upd)});
+      if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || `HTTP ${r.status}`); }
+    } catch (e) {
+      setEntries(es=>es.map(x=>x.id===entry.id?entry:x)); // przywróć poprzedni stan
+      window.toast?.error('Nie udało się zmienić stanu wpisu: '+e.message);
+    }
   };
 
   const deleteEntry = async (id) => {
     if (!await confirmFn('Usunąć wpis?', 'Tej operacji nie można cofnąć.', true)) return;
-    await fetch(`/network/dynamic-dns/${id}`,{method:'DELETE',credentials:'include'});
-    setEntries(es=>es.filter(e=>e.id!==id));
+    try {
+      const r = await fetch(`/network/dynamic-dns/${id}`,{method:'DELETE',credentials:'include'});
+      if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || `HTTP ${r.status}`); }
+      setEntries(es=>es.filter(e=>e.id!==id));
+    } catch (e) {
+      window.toast?.error('Błąd usuwania wpisu: '+e.message);
+    }
   };
 
   const provColor = id => DDNS_PROVIDERS.find(p=>p.id===id)?.color||'var(--fg-dim)';
@@ -2028,6 +2168,7 @@ const DynamicDNS = () => {
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
       {(showAdd||editEntry) && <AddDDNSDialog editEntry={editEntry}
         onClose={()=>{setShowAdd(false);setEditEntry(null);}}
         onAdd={d=>{if(editEntry)setEntries(es=>es.map(e=>e.id===d.id?d:e));else setEntries(es=>[...es,d]);}}/>}
@@ -2281,7 +2422,29 @@ const EditIfaceModal = ({ iface, onClose }) => {
 };
 
 // ─── Shared InstallBanner component ────────────────────────────────────────────
-const InstallBanner = ({ name, icon='download', desc, packages=[], installEndpoint, onInstalled, docsUrl, docsLabel }) => {
+// Domyślna instalacja: POST installEndpoint, sukces tylko gdy HTTP 2xx i odpowiedź nie zawiera ok:false.
+const postInstall = async (endpoint, body) => {
+  const r = await fetch(endpoint, {method:'POST', credentials:'include',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
+  const t = await r.text().catch(()=> '');
+  let d = null; try { d = JSON.parse(t); } catch {}
+  if (!r.ok || d?.ok === false) throw new Error(d?.error || d?.message || t.trim().slice(0,300) || `HTTP ${r.status}`);
+  return d;
+};
+// Instalacja pakietów przez /api/packages/install (strumień tekstu z [OK]/[ERROR] na końcu).
+const aptInstallPackages = async (packages) => {
+  for (const name of packages) {
+    const r = await fetch('/api/packages/install', {method:'POST', credentials:'include',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
+    const t = await r.text().catch(()=> '');
+    if (!r.ok || !t.includes('[OK]')) {
+      let d = null; try { d = JSON.parse(t); } catch {}
+      throw new Error(`${name}: ` + (d?.error || t.trim().split('\n').slice(-3).join(' ') || `HTTP ${r.status}`));
+    }
+  }
+};
+
+const InstallBanner = ({ name, icon='download', desc, packages=[], installEndpoint, installFn, onInstalled, docsUrl, docsLabel }) => {
   const [installing, setInstalling] = React.useState(false);
   const [log, setLog] = React.useState([]);
   const [err, setErr] = React.useState('');
@@ -2290,21 +2453,14 @@ const InstallBanner = ({ name, icon='download', desc, packages=[], installEndpoi
     setInstalling(true); setErr('');
     setLog([`apt install ${packages.join(' ')}…`]);
     try {
-      const r = await fetch(installEndpoint, {
-        method:'POST', credentials:'include',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({packages}),
-      });
-      if (r.ok) {
-        setLog(l=>[...l, '✓ Instalacja zakończona pomyślnie']);
-        setTimeout(()=>onInstalled&&onInstalled(), 800);
-      } else {
-        const t = await r.text().catch(()=>'');
-        setErr('Błąd instalacji: ' + (t||r.status));
-        setLog(l=>[...l, '✗ '+err]);
-      }
+      if (installFn) await installFn();
+      else await postInstall(installEndpoint, {packages});
+      setLog(l=>[...l, '✓ Instalacja zakończona pomyślnie']);
+      setTimeout(()=>onInstalled&&onInstalled(), 800);
     } catch(e) {
-      setErr('Błąd: ' + e.message);
+      const msg = 'Błąd instalacji: ' + e.message;
+      setErr(msg);
+      setLog(l=>[...l, '✗ '+msg]);
     } finally { setInstalling(false); }
   };
 
@@ -2355,7 +2511,7 @@ const FirewallInstallCheck = () => {
   return <InstallBanner name="UFW Firewall" icon="shield"
     desc="UFW (Uncomplicated Firewall) to prosty interfejs do zarządzania regułami iptables. Pozwala łatwo kontrolować połączenia przychodzące i wychodzące."
     packages={['ufw']}
-    installEndpoint="/api/network/install-ufw"
+    installFn={()=>postInstall('/api/security/install', {id:'ufw'})}
     onInstalled={()=>setInstalled(true)}
     docsUrl="https://help.ubuntu.com/community/UFW"
     docsLabel="Ubuntu UFW"/>;
@@ -2373,7 +2529,7 @@ const ReverseProxyInstallCheck = () => {
   return <InstallBanner name="Nginx Reverse Proxy" icon="globe"
     desc="Nginx jako reverse proxy pozwala przekierowywać żądania HTTP/HTTPS do lokalnych usług. Obsługuje SSL/TLS, load balancing i cache."
     packages={['nginx', 'certbot', 'python3-certbot-nginx']}
-    installEndpoint="/api/network/install-nginx"
+    installFn={()=>aptInstallPackages(['nginx', 'certbot', 'python3-certbot-nginx'])}
     onInstalled={()=>setInstalled(true)}
     docsUrl="https://nginx.org/en/docs/"
     docsLabel="nginx.org"/>;
@@ -2441,7 +2597,7 @@ const NetworkWireGuard = () => {
       name="WireGuard VPN" icon="shield"
       desc="WireGuard to nowoczesny, wydajny tunel VPN. Po instalacji możesz zarządzać peerami i połączeniami."
       packages={['wireguard', 'wireguard-tools']}
-      installEndpoint="/api/vpn/install"
+      installEndpoint="/api/vpn/install-wireguard"
       onInstalled={()=>setWgInstalled(true)}
       docsUrl="https://www.wireguard.com/install/"
       docsLabel="wireguard.com"
@@ -3023,6 +3179,7 @@ const FileServices = () => {
 
 // ── SSH keys helper ──────────────────────────────────────────────────────────
 const SshKeyList = () => {
+  const [confirmEl, confirmFn] = useConfirm();
   const [keys, setKeys] = React.useState([]);
   
   React.useEffect(() => {
@@ -3042,23 +3199,35 @@ const SshKeyList = () => {
     </div>
   );
   
+  const deleteKey = async (k) => {
+    if (!await confirmFn('Usunąć klucz SSH?', `${k.user || ''} ${k.type || ''} ${k.fingerprint || ''}`.trim(), true)) return;
+    try {
+      const r = await fetch('/services/ssh/keys/delete', {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({user: k.user, key: k.raw}), // pełna linia authorized_keys
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setKeys(prev => prev.filter(x => x.raw !== k.raw));
+      window.toast?.success('Klucz usunięty');
+    } catch (e) {
+      window.toast?.error('Błąd usuwania klucza: ' + e.message);
+    }
+  };
+
   return (
     <div>
+      {confirmEl}
       {keys.map((k, i) => (
-        <div key={i} className="row" style={{padding:'10px 12px',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6,gap:12,marginBottom:6}}>
+        <div key={k.raw || i} className="row" style={{padding:'10px 12px',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6,gap:12,marginBottom:6}}>
           <Icon name="key" size={16}/>
           <div style={{flex:1}}>
             <div style={{fontWeight:500}}>{k.user || '—'} <span className="chip">{k.type || 'ssh'}</span></div>
             <div className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{k.fingerprint || '—'}</div>
           </div>
-          <button className="icon-btn" onClick={() => {
-            fetch('/services/ssh/keys/delete', {
-              method: 'DELETE',
-              credentials: 'include',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({user: k.user, key_prefix: (k.raw || k.fingerprint || '').substring(0, 20)}),
-            }).then(() => setKeys(prev => prev.filter((_, j) => j !== i)));
-          }}><Icon name="trash"/></button>
+          <button className="icon-btn" title="Usuń klucz" disabled={!k.raw} onClick={() => deleteKey(k)}><Icon name="trash"/></button>
         </div>
       ))}
     </div>
@@ -3667,6 +3836,7 @@ const refreshLibrary = async (server, libraryId) => {
 };
 
 // ── Export ────────────────────────────────────────────────────────────────────
+window.useConfirm = useConfirm;
 window.DockerLegacyTabs = { images: DockerImages, networks: DockerNetworks, volumes: DockerVolumes, templates: DockerTemplates };
 window.DockerNewContainer = NewContainerDialog;
 window.Network      = Network;
@@ -3675,6 +3845,7 @@ window.Media        = Media;
 
 // ── NetworkFirewall — prawdziwe API UFW ───────────────────────────────────────
 const NetworkFirewall = () => {
+  const [confirmEl, confirmFn] = useConfirm();
   const [rules,     setRules]     = React.useState([]);
   const [f2bJails,  setF2bJails]  = React.useState([]);
   const [ufwActive, setUfwActive] = React.useState(null);
@@ -3708,30 +3879,55 @@ const NetworkFirewall = () => {
   };
 
   React.useEffect(() => { load(); }, []);
-  React.useEffect(() => { const id=setInterval(()=>fetch('/api/proxy/status',{credentials:'include'}).then(r=>r.ok?r.json():null).then(d=>{if(d)setNasWeb(d)}).catch(()=>{}),3000); return ()=>clearInterval(id); }, []);
+
+  const checkResp = async (r) => {
+    if (r.ok) return;
+    const t = await r.text().catch(()=> '');
+    let d = null; try { d = JSON.parse(t); } catch {}
+    throw new Error(d?.error || t.trim().slice(0,300) || `HTTP ${r.status}`);
+  };
 
   const toggleUfw = async () => {
     const action = ufwActive ? 'disable' : 'enable';
-    await fetch('/network/firewall/status/'+action, {method:'POST',credentials:'include'});
-    setUfwActive(a=>!a);
+    if (action === 'enable') {
+      if (!await confirmFn('Włączyć UFW?',
+        'Upewnij się, że istnieje reguła zezwalająca na SSH (np. 22/tcp ALLOW) oraz na port panelu Nimbus. W przeciwnym razie możesz utracić zdalny dostęp do serwera.', false)) return;
+    } else {
+      if (!await confirmFn('Wyłączyć UFW?', 'Serwer przestanie filtrować ruch przychodzący.', true)) return;
+    }
+    try {
+      await checkResp(await fetch('/network/firewall/status/'+action, {method:'POST',credentials:'include'}));
+      window.toast?.success(action === 'enable' ? 'UFW włączony' : 'UFW wyłączony');
+    } catch (e) {
+      window.toast?.error('Nie udało się zmienić stanu UFW: '+e.message);
+    }
+    load();
   };
 
-  const deleteRule = async (num) => {
-    await fetch('/network/firewall/rules/'+num, {method:'DELETE',credentials:'include'});
-    setRules(rs=>rs.filter(r=>r.num!==num));
+  const deleteRule = async (rule) => {
+    if (!await confirmFn(`Usunąć regułę #${rule.num}?`, `${rule.action.toUpperCase()} ${rule.port} ${rule.dir} ${rule.from}`, true)) return;
+    try {
+      await checkResp(await fetch('/network/firewall/rules/'+rule.num, {method:'DELETE',credentials:'include'}));
+      window.toast?.success('Reguła usunięta');
+    } catch (e) {
+      window.toast?.error('Błąd usuwania reguły: '+e.message);
+    }
+    load(); // numery reguł UFW przesuwają się po każdym usunięciu
   };
 
   const addRule = async () => {
     setSaving(true);
     try {
-      await fetch('/network/firewall/rules', {
+      await checkResp(await fetch('/network/firewall/rules', {
         method:'POST', credentials:'include',
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify(newRule),
-      });
+      }));
       setShowAdd(false);
       setNewRule({action:'allow',port:'',proto:'tcp',from:'any',comment:''});
       load();
+    } catch (e) {
+      window.toast?.error('Błąd dodawania reguły: '+e.message);
     } finally { setSaving(false); }
   };
 
@@ -3748,6 +3944,7 @@ const NetworkFirewall = () => {
 
   if (ufwActive === false && rules.length === 0) return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
       <div className="card" style={{padding:40,textAlign:'center'}}>
         <Icon name="shield" size={48} style={{opacity:.2,display:'block',margin:'0 auto 20px'}}/>
         <div style={{fontWeight:700,fontSize:'var(--fs-lg)',marginBottom:10}}>UFW Firewall jest wyłączony</div>
@@ -3763,6 +3960,7 @@ const NetworkFirewall = () => {
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
       <div className="grid grid-4">
         <div className="kpi">
           <div className="kpi-label">STATUS UFW</div>
@@ -3850,7 +4048,7 @@ const NetworkFirewall = () => {
                     <td className="mono">{r.port}</td>
                     <td className="mono dim">{r.dir}</td>
                     <td className="mono dim">{r.from}</td>
-                    <td><button className="icon-btn" onClick={()=>deleteRule(r.num)}><Icon name="trash" size={13}/></button></td>
+                    <td><button className="icon-btn" title="Usuń regułę" onClick={()=>deleteRule(r)}><Icon name="trash" size={13}/></button></td>
                   </tr>
                 ))}
               </tbody>
@@ -3969,6 +4167,7 @@ const ProxyRouteForm = ({ form, setF, editItem, applying, onCancel, onSave }) =>
 
 // ── NetworkProxy — zarządzanie trasami reverse proxy (nas-web) ───────────────
 const NetworkProxy = () => {
+  const [confirmEl, confirmFn] = useConfirm();
   const [routes,   setRoutes]   = React.useState([]);
   const [nasWeb,   setNasWeb]   = React.useState(null); // null=checking
   const [loading,  setLoading]  = React.useState(true);
@@ -4006,14 +4205,11 @@ const NetworkProxy = () => {
     else       { setOk(msg);  setTimeout(()=>setOk(''),  3000); }
   };
 
-  const apply = async () => {
-    setApplying(true);
-    try {
-      const r = await fetch('/api/proxy/apply', {method:'POST', credentials:'include'});
-      if (!r.ok) throw new Error(await r.text());
-      flash('✓ Konfiguracja nas-web zaktualizowana i przeładowana');
-    } catch(e) { flash('Błąd apply: ' + e.message, true); }
-    finally { setApplying(false); }
+  // Uwaga: trasy są stosowane przez backend od razu przy zapisie (brak osobnego „apply”).
+  const respError = async (r) => {
+    const t = await r.text().catch(()=> '');
+    let d = null; try { d = JSON.parse(t); } catch {}
+    return new Error(d?.error || t.trim().slice(0,300) || `HTTP ${r.status}`);
   };
 
   const saveRoute = async () => {
@@ -4039,24 +4235,34 @@ const NetworkProxy = () => {
 
   const deleteRoute = async (id) => {
     if (!await confirmFn('Usunąć trasę?', 'Tej operacji nie można cofnąć.', true)) return;
-    await fetch(`/api/proxy/routes/${id}`, {method:'DELETE', credentials:'include'});
-    flash('Trasa usunięta'); load();
+    try {
+      const r = await fetch(`/api/proxy/routes/${id}`, {method:'DELETE', credentials:'include'});
+      if (!r.ok) throw await respError(r);
+      flash('Trasa usunięta');
+    } catch (e) { flash('Błąd usuwania trasy: ' + e.message, true); }
+    load();
   };
 
   const toggleActive = async (route) => {
-    await fetch(`/api/proxy/routes/${route.id}`, {
-      method:'PUT', credentials:'include',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...route, active: !route.active}),
-    });
+    try {
+      const r = await fetch(`/api/proxy/routes/${route.id}`, {
+        method:'PUT', credentials:'include',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({...route, active: !route.active}),
+      });
+      if (!r.ok) throw await respError(r);
+    } catch (e) { flash('Błąd zmiany stanu trasy: ' + e.message, true); }
     load();
   };
 
   const loadPreview = async () => {
-    const r = await fetch('/api/proxy/preview', {credentials:'include'});
-    const d = await r.json();
-    setPreview(d.config || '');
-    setShowPrev(true);
+    try {
+      const r = await fetch('/api/proxy/preview', {credentials:'include'});
+      if (!r.ok) throw await respError(r);
+      const d = await r.json();
+      setPreview(d.config || '');
+      setShowPrev(true);
+    } catch (e) { flash('Błąd podglądu: ' + e.message, true); }
   };
 
   const mono = {fontFamily:'var(--font-mono)', fontSize:'var(--fs-xs)'};
@@ -4073,6 +4279,7 @@ const NetworkProxy = () => {
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
 
       {/* ── Status nas-web ── */}
       <div className="card">

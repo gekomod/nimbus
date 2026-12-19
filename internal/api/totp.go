@@ -195,8 +195,22 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTOTPGlobalToggle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	var req struct{ Enabled bool `json:"enabled"` }
-	json.NewDecoder(r.Body).Decode(&req)
+	var req struct {
+		Enabled bool   `json:"enabled"`
+		Code    string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	if !req.Enabled {
+		// Wyłączenie 2FA dla wszystkich wymaga kodu 2FA bieżącego użytkownika.
+		user := s.currentUser(r)
+		totpCfgMu.RLock()
+		_, hasOwn := totpCfg.Users[user]
+		anyUsers := len(totpCfg.Users) > 0
+		totpCfgMu.RUnlock()
+		if anyUsers && (!hasOwn || !totpVerify(user, req.Code)) {
+			jsonErr(w, "Nieprawidłowy kod 2FA", http.StatusForbidden); return
+		}
+	}
 	totpCfgMu.Lock()
 	totpCfg.Enabled = req.Enabled
 	totpCfgMu.Unlock()
@@ -221,6 +235,18 @@ var (
 type totpPendingEntry struct {
 	username string
 	expires  time.Time
+	fails    int
+}
+
+// totpPendingFail liczy błędne kody; po 5 próbach token jest unieważniany.
+func totpPendingFail(token string) {
+	totpPendingMu.Lock()
+	defer totpPendingMu.Unlock()
+	e, ok := totpPending[token]
+	if !ok { return }
+	e.fails++
+	if e.fails >= 5 { delete(totpPending, token); return }
+	totpPending[token] = e
 }
 
 // totpCreatePendingSession tworzy tymczasowy token ważny 5 minut.

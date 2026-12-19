@@ -96,20 +96,10 @@ func (s *Server) handleUPSConfig(w http.ResponseWriter, r *http.Request) {
 	upsConfigHandler(w, r)
 }
 
+// handleUPSConfigNUT — alias /ups/config/nut dla /api/ups/nut-config. Wcześniej POST
+// niczego nie zapisywał (trzy pola miały ten sam tag JSON), a zwracał "ok".
 func (s *Server) handleUPSConfigNUT(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		upsconf  := readFileStr("/etc/nut/ups.conf")
-		nutconf  := readFileStr("/etc/nut/nut.conf")
-		upsdconf := readFileStr("/etc/nut/upsd.conf")
-		jsonOK(w, map[string]any{"ups_conf": upsconf, "nut_conf": nutconf, "upsd_conf": upsdconf})
-	case http.MethodPost:
-		var req struct { UpsConf, NutConf, UpsdConf string `json:"ups_conf"` }
-		json.NewDecoder(r.Body).Decode(&req)
-		jsonOK(w, map[string]string{"status": "ok"})
-	default:
-		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
+	s.handleUPSNutConfig(w, r)
 }
 
 func (s *Server) handleUPSEvents(w http.ResponseWriter, r *http.Request) {

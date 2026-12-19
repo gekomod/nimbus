@@ -364,15 +364,25 @@ const NetworkDetail = () => {
                     style={{background:'var(--bg)',border:'1px solid var(--line-strong)',borderRadius:5,
                       padding:'5px 8px',color:'var(--fg)',fontSize:'var(--fs-xs)',width:'100%',outline:'none'}}/>
                 </div>
-                <button className="btn sm primary" onClick={()=>{
+                <button className="btn sm primary" disabled={saving} onClick={async()=>{
                   setSaving(true);
-                  fetch('/api/network/firewall/rules', {
-                    method:'POST', credentials:'include',
-                    headers:{'Content-Type':'application/json'},
-                    body: JSON.stringify(newRule),
-                  }).then(()=>{ loadRules(); setAddRuleOpen(false); setSaving(false);
+                  try {
+                    const r = await fetch('/api/network/firewall/rules', {
+                      method:'POST', credentials:'include',
+                      headers:{'Content-Type':'application/json'},
+                      body: JSON.stringify(newRule),
+                    });
+                    const d = await r.json().catch(()=>({}));
+                    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+                    setAddRuleOpen(false);
                     setNewRule({chain:'INPUT',action:'ACCEPT',proto:'tcp',src:'',dport:'',comment:''});
-                  }).catch(()=>setSaving(false));
+                    window.toast?.success('Reguła dodana');
+                  } catch (e) {
+                    window.toast?.error('Błąd dodawania reguły: '+e.message);
+                  } finally {
+                    setSaving(false);
+                    loadRules();
+                  }
                 }}><Icon name="check" size={11}/> Dodaj</button>
               </div>
             )}
@@ -394,15 +404,13 @@ const NetworkDetail = () => {
                     <td className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{r.hits.toLocaleString()}</td>
                     <td>
                       <div className="row gap-sm">
-                        <div className={"toggle "+(r.enabled?'on':'')} onClick={()=>setRules(rs=>rs.map(x=>x.id===r.id?{...x,enabled:!x.enabled}:x))}/>
-                        <button className="icon-btn" onClick={async()=>{
-                          await fetch('/api/network/firewall/delete', {
-                            method:'POST', credentials:'include',
-                            headers:{'Content-Type':'application/json'},
-                            body: JSON.stringify({chain:r.chain, rule_no:idx+1}),
-                          });
-                          loadRules();
-                        }}><Icon name="trash" size={12}/></button>
+                        {/* Backend nie obsługuje włączania/wyłączania ani bezpiecznego usuwania pojedynczych
+                            reguł iptables z tego widoku — kontrolki wyłączone zamiast udawać sukces. */}
+                        <div className={"toggle "+(r.enabled?'on':'')} style={{opacity:.4,cursor:'not-allowed'}}
+                          title="Wyłączanie pojedynczych reguł iptables nie jest obsługiwane"/>
+                        <button className="icon-btn" disabled style={{opacity:.4,cursor:'not-allowed'}}
+                          title="Usuwanie reguł iptables z tego widoku nie jest obsługiwane — użyj zakładki Zapora (UFW) lub terminala">
+                          <Icon name="trash" size={12}/></button>
                       </div>
                     </td>
                   </tr>

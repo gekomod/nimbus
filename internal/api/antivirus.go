@@ -81,9 +81,9 @@ func (s *Server) handleAVThreatItem(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case action == "quarantine":
 		if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-		jsonOK(w, map[string]string{"status": "ok", "id": id, "action": "quarantined"})
+		jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	case r.Method == http.MethodDelete:
-		jsonOK(w, map[string]string{"status": "ok", "id": id})
+		jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default:
 		jsonOK(w, map[string]any{"id": id})
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -138,26 +139,30 @@ func parseWGConf(iface string) WGInterface {
 		}
 	}
 	if privKey != "" {
-		pub, err := runCmd("bash", "-c", "printf '%s' '"+privKey+"' | wg pubkey")
+		pub, err := wgPubKey(privKey)
 		if err == nil { wgi.PublicKey = strings.TrimSpace(pub) }
 	}
 	return wgi
 }
 
+// wgPubKey liczy klucz publiczny przez stdin — bez wstawiania klucza do polecenia powłoki.
+func wgPubKey(priv string) (string, error) {
+	return runCmdInput(strings.TrimSpace(priv)+"\n", "wg", "pubkey")
+}
+
 func listWGInterfaces() []string {
-	out, _ := runCmd("bash", "-c", "ls /etc/wireguard/*.conf 2>/dev/null")
+	files, _ := filepath.Glob("/etc/wireguard/*.conf")
 	var ifaces []string
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if line == "" { continue }
-		base := line[strings.LastIndex(line, "/")+1:]
-		ifaces = append(ifaces, strings.TrimSuffix(base, ".conf"))
+	for _, line := range files {
+		ifaces = append(ifaces, strings.TrimSuffix(filepath.Base(line), ".conf"))
 	}
 	if len(ifaces) == 0 { ifaces = []string{"wg0"} }
 	return ifaces
 }
 
 func wgUptime(iface string) string {
-	out, err := runCmd("bash", "-c", "systemctl show wg-quick@"+iface+" --property=ActiveEnterTimestamp --value 2>/dev/null")
+	if !validIface(iface) { return "—" }
+	out, err := runCmd("systemctl", "show", "wg-quick@"+iface, "--property=ActiveEnterTimestamp", "--value")
 	if err != nil { return "—" }
 	ts := strings.TrimSpace(out)
 	if ts == "n/a" || ts == "" { return "—" }
@@ -577,7 +582,7 @@ func (s *Server) handleVPNWGGenKeys(w http.ResponseWriter, r *http.Request) {
 	priv, err := runCmd("wg", "genkey")
 	if err != nil { jsonErr(w, "wg not installed: "+err.Error(), 500); return }
 	priv = strings.TrimSpace(priv)
-	pub, _ := runCmd("bash", "-c", "printf '%s' '"+priv+"' | wg pubkey")
+	pub, _ := wgPubKey(priv)
 	psk, _ := runCmd("wg", "genpsk")
 	jsonOK(w, map[string]string{"private_key": priv, "public_key": strings.TrimSpace(pub), "preshared_key": strings.TrimSpace(psk)})
 }
@@ -597,8 +602,16 @@ func (s *Server) handleVPNPeerCreate(w http.ResponseWriter, r *http.Request) {
 		DNS        string  `json:"dns"`
 		PersistKA  int     `json:"keepalive"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	if req.Iface == "" { req.Iface = "wg0" }
+	// Nazwa interfejsu trafia do ścieżki /etc/wireguard/<iface>.conf, a nazwa i endpoint
+	// do pliku konfiguracyjnego — nowa linia pozwalała dopisać dowolne dyrektywy.
+	if !validIface(req.Iface) { jsonErr(w, "nieprawidłowa nazwa interfejsu", http.StatusBadRequest); return }
+	for _, v := range []string{req.Name, req.Endpoint, req.DNS, req.AllowedIPs, req.Device, req.Location, req.Country} {
+		if strings.ContainsAny(v, "\r\n") { jsonErr(w, "pola nie mogą zawierać znaków nowej linii", http.StatusBadRequest); return }
+	}
+	if req.IP != "" && net.ParseIP(req.IP) == nil { jsonErr(w, "nieprawidłowy adres IP peera", http.StatusBadRequest); return }
 	if req.AllowedIPs == "" { req.AllowedIPs = "0.0.0.0/0" }
 	if req.PersistKA == 0 { req.PersistKA = 25 }
 
@@ -608,7 +621,7 @@ func (s *Server) handleVPNPeerCreate(w http.ResponseWriter, r *http.Request) {
 	priv, err := runCmd("wg", "genkey")
 	if err != nil { jsonErr(w, "wg not installed", 500); return }
 	priv = strings.TrimSpace(priv)
-	pub, _ := runCmd("bash", "-c", "printf '%s' '"+priv+"' | wg pubkey")
+	pub, _ := wgPubKey(priv)
 	pub = strings.TrimSpace(pub)
 	psk, _ := runCmd("wg", "genpsk")
 	psk = strings.TrimSpace(psk)
@@ -667,7 +680,15 @@ func (s *Server) handleVPNPeerDelete(w http.ResponseWriter, r *http.Request) {
 	pub := pathSuffix(r, "/api/vpn/peers/")
 	iface := r.URL.Query().Get("iface")
 	if iface == "" { iface = "wg0" }
-	runCmd("wg", "set", iface, "peer", pub, "remove")
+	if !validIface(iface) { jsonErr(w, "nieprawidłowa nazwa interfejsu", http.StatusBadRequest); return }
+	// Peer może być wskazany kluczem publicznym albo ID z metadanych.
+	if !isBase64Key(pub) {
+		for _, m := range loadVPNMeta() { if m.ID == pub { pub = m.PublicKey; break } }
+	}
+	if !isBase64Key(pub) { jsonErr(w, "nieprawidłowy klucz peera", http.StatusBadRequest); return }
+	if out, err := runCmd("wg", "set", iface, "peer", pub, "remove"); err != nil && serviceActive("wg-quick@"+iface) {
+		jsonErr(w, "nie udało się usunąć peera z aktywnego interfejsu: "+dockerCommandError(out, err), http.StatusInternalServerError); return
+	}
 	removeFromConf(iface, pub)
 	meta := loadVPNMeta()
 	newMeta := meta[:0]
@@ -755,8 +776,11 @@ func (s *Server) handleVPNPeerQR(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVPNOpenVPN(w http.ResponseWriter, r *http.Request) {
 	active := serviceActive("openvpn") || serviceActive("openvpn@server") || serviceActive("openvpn-server@server")
-	cfgs, _ := runCmd("bash", "-c", "ls /etc/openvpn/*.conf /etc/openvpn/server/*.conf 2>/dev/null")
-	jsonOK(w, map[string]any{"active": active, "configs": strings.Split(strings.TrimSpace(cfgs), "\n")})
+	a, _ := filepath.Glob("/etc/openvpn/*.conf")
+	b, _ := filepath.Glob("/etc/openvpn/server/*.conf")
+	cfgs := append(a, b...)
+	if cfgs == nil { cfgs = []string{} }
+	jsonOK(w, map[string]any{"active": active, "configs": cfgs})
 }
 
 func (s *Server) handleVPNOpenVPNItem(w http.ResponseWriter, r *http.Request) {
@@ -768,6 +792,7 @@ func (s *Server) handleVPNOpenVPNItem(w http.ResponseWriter, r *http.Request) {
 	legacySvc := "openvpn@" + id
 	switch action {
 	case "start", "stop", "restart":
+		if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 		out, err := runCmd("systemctl", action, svc); if err != nil { out,err=runCmd("systemctl",action,legacySvc) }; if err != nil { jsonErr(w,out,500);return }
 	case "status":  jsonOK(w, map[string]any{"active": serviceActive(svc)||serviceActive(legacySvc)}); return
 	default:
@@ -789,7 +814,9 @@ func (s *Server) handleVPNIPSecAction(w http.ResponseWriter, r *http.Request) {
 	var out string
 	var err error
 	switch action {
-	case "start", "stop", "restart", "reload": out,err=runCmd("ipsec", action)
+	case "start", "stop", "restart", "reload":
+		if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+		out,err=runCmd("ipsec", action)
 	case "status":
 		out, _ := runCmd("ipsec", "status")
 		jsonOK(w, map[string]string{"output": out}); return
@@ -903,7 +930,7 @@ func autoConfigureWireGuard() (string, error) {
 		return "", fmt.Errorf("wg genkey: %w", err)
 	}
 	priv = strings.TrimSpace(priv)
-	pub, err := runCmd("bash", "-c", "printf '%s' '"+priv+"' | wg pubkey")
+	pub, err := wgPubKey(priv)
 	if err != nil {
 		return "", fmt.Errorf("wg pubkey: %w", err)
 	}
@@ -993,6 +1020,7 @@ func (s *Server) handleVPNInstallOpenVPN(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleVPNInstallIPSec(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	pkgs := []string{"strongswan", "strongswan-pki", "libcharon-extra-plugins"}
 	out, err := vpnAptInstall(pkgs)
 	if err != nil {

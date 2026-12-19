@@ -9,11 +9,11 @@ const CP_ITEMS = [
   { id: 'nav-disks',        type: 'nav',    icon: 'disk',      label: 'Dyski i pule',         sub: 'ZFS · RAID · dyski fizyczne',     screen: 'disks' },
   { id: 'nav-files',        type: 'nav',    icon: 'folder',    label: 'Menedżer plików',      sub: 'Przeglądarka · upload',           screen: 'files' },
   { id: 'nav-backup',       type: 'nav',    icon: 'download',  label: 'Kopie zapasowe',       sub: 'rsync · Borg · Restic',           screen: 'backup' },
-  { id: 'nav-docker',       type: 'nav',    icon: 'docker',    label: 'Kontenery Docker',     sub: '12 kontenerów · 34 obrazy',       screen: 'docker' },
-  { id: 'nav-network',      type: 'nav',    icon: 'network',   label: 'Sieć',                 sub: '2× 10GbE · WireGuard · firewall', screen: 'network' },
+  { id: 'nav-docker',       type: 'nav',    icon: 'docker',    label: 'Kontenery Docker',     sub: 'Kontenery · obrazy · Compose',    screen: 'docker' },
+  { id: 'nav-network',      type: 'nav',    icon: 'network',   label: 'Sieć',                 sub: 'Interfejsy · WireGuard · firewall', screen: 'network' },
   { id: 'nav-shares',       type: 'nav',    icon: 'share',     label: 'Usługi plików',        sub: 'SMB · NFS · FTP · SSH',           screen: 'shares' },
   { id: 'nav-users',        type: 'nav',    icon: 'users',     label: 'Użytkownicy',          sub: 'Konta · grupy · 2FA',             screen: 'users' },
-  { id: 'nav-updates',      type: 'nav',    icon: 'download',  label: 'Aktualizacje',         sub: '12 pakietów dostępnych',          screen: 'updates' },
+  { id: 'nav-updates',      type: 'nav',    icon: 'download',  label: 'Aktualizacje',         sub: 'apt · pakiety do aktualizacji',     screen: 'updates' },
   { id: 'nav-logs',         type: 'nav',    icon: 'log',       label: 'Logi systemowe',       sub: 'journal · syslog · live',         screen: 'logs' },
   { id: 'nav-processes',    type: 'nav',    icon: 'process',   label: 'Procesy',              sub: 'Lista procesów systemowych',       screen: 'processes' },
   { id: 'nav-terminal',     type: 'nav',    icon: 'terminal',  label: 'Terminal',             sub: 'Sesja powłoki przez przeglądarkę',screen: 'terminal' },
@@ -31,20 +31,10 @@ const CP_ITEMS = [
   { id: 'nav-notif',        type: 'nav',    icon: 'bell',      label: 'Powiadomienia',        sub: 'e-mail · Telegram · webhook',     screen: 'notif' },
   { id: 'nav-zfs',          type: 'nav',    icon: 'disk',      label: 'Dedup / Przestrzeń',   sub: 'ZFS deduplikacja · kompresja',    screen: 'zfs_dedup' },
   { id: 'nav-network-det',  type: 'nav',    icon: 'globe',     label: 'Sieć szczegółowo',     sub: 'Per-interfejs · firewall nftables',screen:'network_detail'},
-  // Szybkie akcje
-  { id: 'act-scrub',        type: 'action', icon: 'refresh',   label: 'Uruchom scrub ZFS',    sub: 'zpool scrub tank',                cmd: 'zpool scrub tank' },
-  { id: 'act-snapshot',     type: 'action', icon: 'download',  label: 'Utwórz snapshot',      sub: 'zfs snapshot tank/media@manual',  cmd: 'zfs snapshot' },
-  { id: 'act-updates',      type: 'action', icon: 'shield',    label: 'Sprawdź aktualizacje', sub: 'apt update && apt list --upgradable', cmd: 'apt update' },
-  { id: 'act-restart-smb',  type: 'action', icon: 'restart',   label: 'Restart Samba',        sub: 'systemctl restart smbd',          cmd: 'systemctl restart smbd' },
-  { id: 'act-smart',        type: 'action', icon: 'hdd',       label: 'Sprawdź SMART',        sub: 'smartctl -a /dev/sda',            cmd: 'smartctl -a' },
-  { id: 'act-docker-prune', type: 'action', icon: 'trash',     label: 'Docker prune',         sub: 'docker system prune -f',          cmd: 'docker system prune' },
-  { id: 'act-report',       type: 'action', icon: 'bell',      label: 'Wyślij raport e-mail', sub: 'nimbus-report --send',            cmd: 'nimbus-report' },
-  // Kontenery (szybki dostęp)
-  ...window.CONTAINERS.slice(0, 6).map(c => ({
-    id: `cnt-${c.id}`, type: 'container', icon: 'docker',
-    label: c.name, sub: `${c.image.split('/').pop()} · ${c.state} · ${c.ports}`,
-    screen: 'docker',
-  })),
+  // Szybkie akcje — tylko te, które mają prawdziwy endpoint lub prowadzą do właściwego ekranu
+  { id: 'act-updates',      type: 'action', icon: 'shield',    label: 'Sprawdź aktualizacje', sub: 'Przejdź do ekranu aktualizacji',  screen: 'updates' },
+  { id: 'act-smart',        type: 'action', icon: 'hdd',       label: 'Sprawdź SMART',        sub: 'Raport S.M.A.R.T. dysków',        screen: 'smart' },
+  { id: 'act-restart-smb',  type: 'action', icon: 'restart',   label: 'Restart Samba',        sub: 'systemctl restart smbd nmbd',     endpoint: '/services/samba/restart', done: 'Samba zrestartowana' },
 ];
 
 const TYPE_LABELS = { nav: 'Nawigacja', action: 'Akcje', container: 'Kontenery' };
@@ -60,6 +50,17 @@ const CommandPalette = ({ onNav, onClose }) => {
   const inputRef = useRCP(null);
   const listRef = useRCP(null);
 
+  // Kontenery czytane przy otwarciu palety (nie raz przy ładowaniu modułu — lista się zmienia)
+  const items = useMCP(() => [
+    ...CP_ITEMS,
+    ...(Array.isArray(window.CONTAINERS) ? window.CONTAINERS : []).slice(0, 6).map(c => ({
+      id: `cnt-${c.id}`, type: 'container', icon: 'docker',
+      label: c.name || String(c.id || '—'),
+      sub: [String(c.image || '').split('/').pop(), c.state, c.ports].filter(Boolean).join(' · '),
+      screen: 'docker',
+    })),
+  ], []);
+
   useECP(() => {
     setTimeout(() => inputRef.current?.focus(), 50);
   }, []);
@@ -67,13 +68,13 @@ const CommandPalette = ({ onNav, onClose }) => {
   // Filtruj + grupuj
   const filtered = useMCP(() => {
     const q = query.toLowerCase().trim();
-    if (!q) return CP_ITEMS.slice(0, 18); // domyślnie pierwsze 18
-    return CP_ITEMS.filter(item =>
+    if (!q) return items.slice(0, 18); // domyślnie pierwsze 18
+    return items.filter(item =>
       item.label.toLowerCase().includes(q) ||
       item.sub.toLowerCase().includes(q) ||
       item.type.toLowerCase().includes(q)
     ).slice(0, 20);
-  }, [query]);
+  }, [query, items]);
 
   // Grupowanie
   const groups = useMCP(() => {
@@ -90,7 +91,14 @@ const CommandPalette = ({ onNav, onClose }) => {
 
   const select = (item) => {
     if (item.screen) onNav(item.screen);
-    else if (item.cmd) alert(`Uruchamianie: ${item.cmd}`);
+    else if (item.endpoint) {
+      fetch(item.endpoint, {method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body:'{}'})
+        .then(async r => {
+          if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || `HTTP ${r.status}`); }
+          window.toast?.success(item.done || 'Gotowe');
+        })
+        .catch(e => window.toast?.error(`${item.label}: ${e.message}`));
+    }
     onClose();
   };
 

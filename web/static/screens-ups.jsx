@@ -479,11 +479,17 @@ const UPSScreen = () => {
   };
 
   const saveNutConfig = async (cfg) => {
-    await fetch("/api/ups/nut-config",{method:"POST",credentials:"include",
-      headers:{"Content-Type":"application/json"},body:JSON.stringify(cfg)});
-    setTimeout(()=>{ loadNutConfig(); serviceAction("nut-driver","restart"); },500);
-    setCmdMsg("✅ Konfiguracja NUT zapisana · restart drivera…");
-    setTimeout(()=>setCmdMsg(""),4000);
+    try {
+      const r = await fetch("/api/ups/nut-config",{method:"POST",credentials:"include",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify(cfg)});
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setTimeout(()=>{ loadNutConfig(); serviceAction("nut-driver","restart"); },500);
+      setCmdMsg("✅ Konfiguracja NUT zapisana · restart drivera…");
+    } catch (e) {
+      setCmdMsg("❌ Nie zapisano konfiguracji NUT: " + e.message);
+    }
+    setTimeout(()=>setCmdMsg(""),6000);
   };
 
   React.useEffect(()=>{

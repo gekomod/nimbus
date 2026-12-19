@@ -202,6 +202,10 @@ func (m *Manager) Login(username, password string) (string, UserInfo, error) {
 		UID:      resolveUID(username),
 		Groups:   resolveGroups(username),
 	}
+	// Panel działa jako root — poprawne hasło PAM nie wystarcza (np. konta FTP/Samba).
+	if !m.isAdmin(username, info.Groups) {
+		return "", UserInfo{}, ErrNotAdmin
+	}
 
 	token, err := genToken()
 	if err != nil {
@@ -248,6 +252,9 @@ func (m *Manager) LoginDirect(username string) (string, UserInfo, error) {
 		Username: username,
 		UID:      resolveUID(username),
 		Groups:   resolveGroups(username),
+	}
+	if !m.isAdmin(username, info.Groups) {
+		return "", UserInfo{}, ErrNotAdmin
 	}
 	token, err := genToken()
 	if err != nil { return "", UserInfo{}, err }
@@ -304,6 +311,30 @@ func resolveUID(username string) int {
 }
 
 // resolveGroups odpowiada `groups <username>`, parsuje "user : g1 g2 g3"
+// ErrNotAdmin — poprawne dane logowania, ale konto nie ma prawa do panelu.
+var ErrNotAdmin = errors.New("not an administrator")
+
+// adminGroups — grupy uprawnione do logowania. Domyślnie sudo, wheel, admin, nimbus;
+// można nadpisać zmienną NIMBUS_ADMIN_GROUPS (lista rozdzielona przecinkami).
+func adminGroups() map[string]bool {
+	list := os.Getenv("NIMBUS_ADMIN_GROUPS")
+	if strings.TrimSpace(list) == "" { list = "sudo,wheel,admin,nimbus" }
+	groups := map[string]bool{}
+	for _, g := range strings.Split(list, ",") {
+		if g = strings.TrimSpace(g); g != "" { groups[g] = true }
+	}
+	return groups
+}
+
+func (m *Manager) isAdmin(username string, groups []string) bool {
+	if username == "root" || (m.fallbackUser != "" && username == m.fallbackUser) { return true }
+	allowed := adminGroups()
+	for _, g := range groups {
+		if allowed[g] { return true }
+	}
+	return false
+}
+
 func resolveGroups(username string) []string {
 	out, err := exec.Command("groups", username).Output()
 	if err != nil {

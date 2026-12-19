@@ -7,6 +7,7 @@ import (
     "net/http"
     "os"
     "os/exec"
+    "path/filepath"
     "strings"
     "strconv"
 )
@@ -116,8 +117,17 @@ func (s *Server) handleFTPConfig(w http.ResponseWriter, r *http.Request) {
             PassiveMin  string `json:"passive_min"`
             PassiveMax  string `json:"passive_max"`
         }
-        json.NewDecoder(r.Body).Decode(&req)
-        
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+            jsonErr(w, "invalid request", http.StatusBadRequest)
+            return
+        }
+        for _, v := range []string{req.PassiveMin, req.PassiveMax} {
+            if v == "" { continue }
+            if n, err := strconv.Atoi(v); err != nil || n < 1024 || n > 65535 {
+                jsonErr(w, "porty pasywne muszą być liczbami z zakresu 1024–65535", http.StatusBadRequest)
+                return
+            }
+        }
         if req.PassiveMin != "" {
             ftpConfigSet("pasv_min_port", req.PassiveMin)
         }
@@ -141,7 +151,10 @@ func (s *Server) handleFTPConfig(w http.ResponseWriter, r *http.Request) {
             }
         }
         
-        runCmd("systemctl", "restart", "vsftpd")
+        if out, err := runCmd("systemctl", "restart", "vsftpd"); err != nil {
+            jsonErr(w, "restart vsftpd nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
         jsonOK(w, map[string]string{"status": "ok"})
         
     default:
@@ -258,10 +271,27 @@ func (s *Server) handleFTPCreateUser(w http.ResponseWriter, r *http.Request) {
         Download bool   `json:"download"`
         Del      bool   `json:"del"`
     }
-    json.NewDecoder(r.Body).Decode(&req)
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        jsonErr(w, "invalid request", http.StatusBadRequest)
+        return
+    }
     
     if req.Name == "" || req.Password == "" {
         jsonErr(w, "username and password required", http.StatusBadRequest)
+        return
+    }
+    if !validUsername(req.Name) {
+        jsonErr(w, "nieprawidłowa nazwa użytkownika", http.StatusBadRequest)
+        return
+    }
+    if strings.ContainsAny(req.Password, "\r\n:") {
+        jsonErr(w, "hasło nie może zawierać znaków nowej linii ani dwukropka", http.StatusBadRequest)
+        return
+    }
+    if req.Root == "" { req.Root = "/mnt/tank" }
+    req.Root = filepath.Clean(req.Root)
+    if !filepath.IsAbs(req.Root) {
+        jsonErr(w, "katalog musi być ścieżką bezwzględną", http.StatusBadRequest)
         return
     }
     
@@ -271,12 +301,15 @@ func (s *Server) handleFTPCreateUser(w http.ResponseWriter, r *http.Request) {
         // Użytkownik istnieje - dodaj tylko do FTP
     } else {
         // Utwórz użytkownika systemowego
-        homeDir := req.Root
-        if homeDir == "" {
-            homeDir = "/mnt/tank"
+        if out, err := runCmd("useradd", "-m", "-d", req.Root, "-s", "/bin/false", "--", req.Name); err != nil {
+            jsonErr(w, "useradd: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
         }
-        runCmd("useradd", "-m", "-d", homeDir, "-s", "/bin/false", req.Name)
-        runCmd("bash", "-c", fmt.Sprintf("echo '%s:%s' | chpasswd", req.Name, req.Password))
+        // Hasło przez stdin — wcześniej "echo 'user:hasło' | chpasswd" w bash pozwalało wstrzyknąć polecenia.
+        if out, err := runCmdInput(req.Name+":"+req.Password+"\n", "chpasswd"); err != nil {
+            jsonErr(w, "chpasswd: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
     }
     
     // Dodaj do listy użytkowników vsftpd
@@ -461,9 +494,20 @@ func readFTPConfig(service string) ftpConfig {
     return config
 }
 
-func ftpConfigSet(key, value string) {
-    runCmd("bash", "-c", fmt.Sprintf(
-        "sed -i 's/^%s=.*/%s=%s/' /etc/vsftpd.conf", key, key, value))
+// ftpConfigSet ustawia klucz w vsftpd.conf (zastępuje lub dopisuje — wcześniej sed
+// pomijał brakujące klucze, a wartości trafiały do powłoki).
+func ftpConfigSet(key, value string) error {
+    const path = "/etc/vsftpd.conf"
+    if strings.ContainsAny(key+value, "\r\n") { return fmt.Errorf("niedozwolone znaki") }
+    data, err := os.ReadFile(path)
+    if err != nil { return err }
+    lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+    found := false
+    for i, l := range lines {
+        if strings.HasPrefix(strings.TrimSpace(l), key+"=") { lines[i] = key + "=" + value; found = true }
+    }
+    if !found { lines = append(lines, key+"="+value) }
+    return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644)
 }
 
 func setupBasicFTP(service string) {

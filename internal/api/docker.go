@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"net"
 	"net/http"
+	"regexp"
 	"net/url"
 	"nimbus/internal/sys"
 	"strings"
@@ -25,19 +27,19 @@ func (s *Server) handleDockerStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockerStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	runCmd("systemctl", "start", "docker")
+	if out, err := runCmd("systemctl", "start", "docker"); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleDockerStop(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	runCmd("systemctl", "stop", "docker")
+	if out, err := runCmd("systemctl", "stop", "docker"); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleDockerRestart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	runCmd("systemctl", "restart", "docker")
+	if out, err := runCmd("systemctl", "restart", "docker"); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -49,7 +51,8 @@ func (s *Server) handleDockerInstall(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockerCleanup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	out, _ := runCmd("docker", "system", "prune", "-f")
+	out, err := runCmd("docker", "system", "prune", "-f")
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "output": out})
 }
 
@@ -59,9 +62,12 @@ func (s *Server) handleDockerConfig(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]string{"config": readFileStr("/etc/docker/daemon.json")})
 	case http.MethodPost:
 		var req struct{ Config string `json:"config"` }
-		json.NewDecoder(r.Body).Decode(&req)
-		writeFile("/etc/docker/daemon.json", req.Config)
-		jsonOK(w, map[string]string{"status": "ok"})
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		// Nieprawidłowy JSON w daemon.json uniemożliwia start dockerd po restarcie.
+		if strings.TrimSpace(req.Config) != "" && !json.Valid([]byte(req.Config)) { jsonErr(w, "daemon.json: nieprawidłowy JSON", http.StatusBadRequest); return }
+		if err := os.MkdirAll("/etc/docker", 0755); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if err := writeFile("/etc/docker/daemon.json", req.Config); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		jsonOK(w, map[string]any{"status": "ok", "restart_required": true, "message": "Zapisano. Zmiany zaczną działać po restarcie Dockera."})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -153,31 +159,90 @@ func (s *Server) handleDockerContainerAction(w http.ResponseWriter, r *http.Requ
 	jsonOK(w, map[string]string{"status":"ok", "output":out})
 }
 
+// dockerImageRef: ID (krótkie/pełne, z prefiksem sha256:), nazwa repozytorium,
+// repo:tag lub repo@digest. Nie może zaczynać się od "-" (wstrzyknięcie opcji).
+var dockerImageRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-/:@]{0,254}$`)
+
+type dockerImage struct {
+	ID         string `json:"id"`
+	ShortID    string `json:"short_id"`
+	Repo       string `json:"repo"`
+	Tag        string `json:"tag"`
+	Ref        string `json:"ref"`
+	Size       string `json:"size"`
+	Created    string `json:"created"`
+	Used       bool   `json:"used"`
+	Containers int    `json:"containers"`
+}
+
+// dockerImageUsage zwraca liczbę kontenerów (również zatrzymanych) na pełne ID obrazu.
+func dockerImageUsage() map[string]int {
+	used := map[string]int{}
+	ids, err := runCmd("docker", "ps", "-a", "-q", "--no-trunc")
+	if err != nil || strings.TrimSpace(ids) == "" { return used }
+	args := append([]string{"inspect", "--format", "{{.Image}}"}, strings.Fields(ids)...)
+	out, _ := runCmd("docker", args...)
+	for _, l := range strings.Split(out, "\n") { if l = strings.TrimSpace(l); strings.HasPrefix(l, "sha256:") { used[l]++ } }
+	return used
+}
+
 func (s *Server) handleDockerImages(w http.ResponseWriter, r *http.Request) {
-	out, _ := runCmd("docker", "images", "--format", `{"id":"{{.ID}}","repo":"{{.Repository}}","tag":"{{.Tag}}","size":"{{.Size}}","created":"{{.CreatedSince}}"}`)
-	var imgs []json.RawMessage
-	for _, l := range strings.Split(out, "\n") { if l = strings.TrimSpace(l); l != "" { imgs = append(imgs, json.RawMessage(l)) } }
+	if r.Method != http.MethodGet { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	out, err := runCmd("docker", "images", "--no-trunc", "--format", "{{json .}}")
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusServiceUnavailable); return }
+	usage := dockerImageUsage()
+	imgs := []dockerImage{}
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l == "" { continue }
+		var raw struct{ ID, Repository, Tag, Size, CreatedSince string }
+		if json.Unmarshal([]byte(l), &raw) != nil { continue }
+		short := strings.TrimPrefix(raw.ID, "sha256:")
+		if len(short) > 12 { short = short[:12] }
+		im := dockerImage{ID: raw.ID, ShortID: short, Repo: raw.Repository, Tag: raw.Tag, Size: raw.Size, Created: raw.CreatedSince}
+		// Obraz z tagiem usuwamy po repo:tag (usuwa tylko ten tag, gdy obraz ma ich kilka);
+		// obraz bez tagu (<none>) wyłącznie po ID.
+		if raw.Repository != "" && raw.Repository != "<none>" && raw.Tag != "" && raw.Tag != "<none>" {
+			im.Ref = raw.Repository + ":" + raw.Tag
+		} else { im.Ref = raw.ID }
+		im.Containers = usage[raw.ID]
+		im.Used = im.Containers > 0
+		imgs = append(imgs, im)
+	}
 	jsonOK(w, map[string]any{"images": imgs})
 }
 
 func (s *Server) handleDockerImagePull(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct{ Image string `json:"image"` }
-	json.NewDecoder(r.Body).Decode(&req)
-	if req.Image == "" { jsonErr(w, "image required", http.StatusBadRequest); return }
-	go runCmd("docker", "pull", req.Image)
-	jsonOK(w, map[string]string{"status": "ok", "message": "Pulling " + req.Image})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	req.Image = strings.TrimSpace(req.Image)
+	if !dockerImageRef.MatchString(req.Image) { jsonErr(w, "nieprawidłowa nazwa obrazu", http.StatusBadRequest); return }
+	out, err := runCmd("docker", "pull", req.Image)
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusBadGateway); return }
+	jsonOK(w, map[string]string{"status": "ok", "output": out})
 }
 
 func (s *Server) handleDockerImageRemove(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	var req struct { Image string; Force bool }
-	json.NewDecoder(r.Body).Decode(&req)
+	if r.Method != http.MethodDelete && r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	var req struct {
+		Image string `json:"image"`
+		Force bool   `json:"force"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	req.Image = strings.TrimSpace(req.Image)
+	if !dockerImageRef.MatchString(req.Image) { jsonErr(w, "nieprawidłowy identyfikator obrazu", http.StatusBadRequest); return }
 	args := []string{"rmi"}
 	if req.Force { args = append(args, "-f") }
 	args = append(args, req.Image)
-	if _, err := runCmd("docker", args...); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
-	jsonOK(w, map[string]string{"status": "ok"})
+	out, err := runCmd("docker", args...)
+	if err != nil {
+		msg := dockerCommandError(out, err)
+		code := http.StatusInternalServerError
+		if strings.Contains(msg, "conflict") || strings.Contains(msg, "being used") || strings.Contains(msg, "must be forced") { code = http.StatusConflict }
+		if strings.Contains(msg, "No such image") { code = http.StatusNotFound }
+		jsonErr(w, msg, code); return
+	}
+	jsonOK(w, map[string]string{"status": "ok", "output": out})
 }
 
 func (s *Server) handleDockerImageSearch(w http.ResponseWriter, r *http.Request) {
@@ -190,19 +255,22 @@ func (s *Server) handleDockerImageSearch(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDockerImageInspect(w http.ResponseWriter, r *http.Request) {
 	id := pathSuffix(r, "/services/docker/images/inspect/")
+	if !dockerImageRef.MatchString(id) { jsonErr(w, "nieprawidłowy identyfikator obrazu", http.StatusBadRequest); return }
 	out, _ := runCmd("docker", "image", "inspect", id)
 	jsonOK(w, json.RawMessage(safeJSON(out)))
 }
 
 func (s *Server) handleDockerImageHistory(w http.ResponseWriter, r *http.Request) {
 	id := pathSuffix(r, "/services/docker/images/history/")
+	if !dockerImageRef.MatchString(id) { jsonErr(w, "nieprawidłowy identyfikator obrazu", http.StatusBadRequest); return }
 	out, _ := runCmd("docker", "history", "--no-trunc", id)
 	jsonOK(w, map[string]string{"raw": out})
 }
 
 func (s *Server) handleDockerImageCleanup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	out, _ := runCmd("docker", "image", "prune", "-f")
+	out, err := runCmd("docker", "image", "prune", "-f")
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "output": out})
 }
 
@@ -215,12 +283,14 @@ func (s *Server) handleDockerNetworks(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]any{"networks": nets})
 	case http.MethodPost:
 		var req struct { Name, Driver, Subnet string }
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		if !validDockerID(req.Name) || (req.Driver != "" && !validDockerID(req.Driver)) { jsonErr(w, "nieprawidłowa nazwa sieci lub sterownika", http.StatusBadRequest); return }
+		if req.Subnet != "" { if _, _, err := net.ParseCIDR(req.Subnet); err != nil { jsonErr(w, "nieprawidłowa podsieć (CIDR)", http.StatusBadRequest); return } }
 		args := []string{"network", "create"}
 		if req.Driver != "" { args = append(args, "--driver", req.Driver) }
 		if req.Subnet != "" { args = append(args, "--subnet", req.Subnet) }
 		args = append(args, req.Name)
-		if _, err := runCmd("docker", args...); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if out, err := runCmd("docker", args...); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -229,7 +299,8 @@ func (s *Server) handleDockerNetworks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockerNetworkPrune(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	out, _ := runCmd("docker", "network", "prune", "-f")
+	out, err := runCmd("docker", "network", "prune", "-f")
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "output": out})
 }
 
@@ -237,35 +308,64 @@ func (s *Server) handleDockerNetworkItem(w http.ResponseWriter, r *http.Request)
 	suffix := pathSuffix(r, "/services/docker/networks/")
 	parts  := strings.SplitN(suffix, "/", 2)
 	id     := parts[0]; action := ""; if len(parts) > 1 { action = parts[1] }
+	if !validDockerID(id) { jsonErr(w, "invalid network id", http.StatusBadRequest); return }
 	switch {
 	case action == "inspect":
-		out, _ := runCmd("docker", "network", "inspect", id)
+		out, err := runCmd("docker", "network", "inspect", id)
+		if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 		jsonOK(w, json.RawMessage(safeJSON(out)))
 	case action == "disconnect-all":
-		runCmd("bash", "-c", "docker network inspect "+id+" -f '{{range .Containers}}{{.Name}} {{end}}' | xargs -r -n1 docker network disconnect "+id)
+		// Bez powłoki: wcześniej id trafiało do "bash -c" (wstrzyknięcie poleceń, także przez GET).
+		if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+		names, err := runCmd("docker", "network", "inspect", "-f", "{{range .Containers}}{{.Name}} {{end}}", id)
+		if err != nil { jsonErr(w, dockerCommandError(names, err), http.StatusInternalServerError); return }
+		var failed []string
+		for _, n := range strings.Fields(names) {
+			if out, err := runCmd("docker", "network", "disconnect", id, n); err != nil { failed = append(failed, n+": "+dockerCommandError(out, err)) }
+		}
+		if len(failed) > 0 { jsonErr(w, strings.Join(failed, "; "), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
-	case r.Method == http.MethodDelete:
-		runCmd("docker", "network", "rm", id)
+	case action == "" && r.Method == http.MethodDelete:
+		if out, err := runCmd("docker", "network", "rm", id); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
-		jsonOK(w, map[string]string{"status": "ok"})
+		jsonErr(w, "unknown network action", http.StatusNotFound)
 	}
+}
+
+// dockerVolumeUsage zwraca liczbę kontenerów (również zatrzymanych) korzystających z wolumenu.
+func dockerVolumeUsage() map[string]int {
+	used := map[string]int{}
+	out, err := runCmd("docker", "ps", "-a", "--no-trunc", "--format", "{{.Mounts}}")
+	if err != nil { return used }
+	for _, l := range strings.Split(out, "\n") {
+		for _, m := range strings.Split(l, ",") { if m = strings.TrimSpace(m); m != "" { used[m]++ } }
+	}
+	return used
 }
 
 func (s *Server) handleDockerVolumes(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		out, _ := runCmd("docker", "volume", "ls", "--format", `{"name":"{{.Name}}","driver":"{{.Driver}}","mountpoint":"{{.Mountpoint}}"}`)
-		var vols []json.RawMessage
-		for _, l := range strings.Split(out, "\n") { if l = strings.TrimSpace(l); l != "" { vols = append(vols, json.RawMessage(l)) } }
+		out, err := runCmd("docker", "volume", "ls", "--format", "{{json .}}")
+		if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusServiceUnavailable); return }
+		usage := dockerVolumeUsage()
+		vols := []map[string]any{}
+		for _, l := range strings.Split(out, "\n") {
+			if l = strings.TrimSpace(l); l == "" { continue }
+			var v struct{ Name, Driver, Mountpoint string }
+			if json.Unmarshal([]byte(l), &v) != nil { continue }
+			vols = append(vols, map[string]any{"name": v.Name, "driver": v.Driver, "mountpoint": v.Mountpoint, "containers": usage[v.Name]})
+		}
 		jsonOK(w, map[string]any{"volumes": vols})
 	case http.MethodPost:
 		var req struct { Name, Driver string }
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		if (req.Name != "" && !validDockerID(req.Name)) || (req.Driver != "" && !validDockerID(req.Driver)) { jsonErr(w, "nieprawidłowa nazwa wolumenu lub sterownika", http.StatusBadRequest); return }
 		args := []string{"volume", "create"}
 		if req.Driver != "" { args = append(args, "--driver", req.Driver) }
 		if req.Name != "" { args = append(args, req.Name) }
-		if _, err := runCmd("docker", args...); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if out, err := runCmd("docker", args...); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -278,57 +378,63 @@ func (s *Server) handleDockerVolumeStats(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDockerVolumePrune(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	out, _ := runCmd("docker", "volume", "prune", "-f")
+	out, err := runCmd("docker", "volume", "prune", "-f")
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "output": out})
+}
+
+func dockerVolumeMountpoint(name string) (string, error) {
+	mp, err := runCmd("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name)
+	mp = strings.TrimSpace(mp)
+	if err != nil { return "", errors.New(dockerCommandError(mp, err)) }
+	if !filepath.IsAbs(mp) { return "", errors.New("nieprawidłowy punkt montowania wolumenu") }
+	return mp, nil
 }
 
 func (s *Server) handleDockerVolumeItem(w http.ResponseWriter, r *http.Request) {
 	suffix := pathSuffix(r, "/services/docker/volumes/")
 	parts  := strings.SplitN(suffix, "/", 2)
 	name   := parts[0]; action := ""; if len(parts) > 1 { action = parts[1] }
+	if !validDockerID(name) { jsonErr(w, "nieprawidłowa nazwa wolumenu", http.StatusBadRequest); return }
 	switch {
 	case action == "inspect":
-		out, _ := runCmd("docker", "volume", "inspect", name)
+		out, err := runCmd("docker", "volume", "inspect", name)
+		if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusNotFound); return }
 		jsonOK(w, json.RawMessage(safeJSON(out)))
 	case action == "browse":
-		mp, _ := runCmd("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name)
-		out, _ := runCmd("ls", "-la", strings.TrimSpace(mp))
+		mp, err := dockerVolumeMountpoint(name)
+		if err != nil { jsonErr(w, err.Error(), http.StatusNotFound); return }
+		out, _ := runCmd("ls", "-la", "--", mp)
 		jsonOK(w, map[string]any{"mountpoint": mp, "files": out})
 	case action == "mounts":
 		jsonOK(w, map[string]any{"mounts": []any{}})
-	case action == "copy":
-		jsonOK(w, map[string]string{"status": "ok"})
 	case action == "mkdir":
+		if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 		var req struct{ Path string `json:"path"` }
-		json.NewDecoder(r.Body).Decode(&req)
-		mp, _ := runCmd("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name)
-		runCmd("mkdir", "-p", strings.TrimSpace(mp)+"/"+req.Path)
-		jsonOK(w, map[string]string{"status": "ok"})
-	case action == "delete":
-		out2, err2 := runCmd("docker", "volume", "rm", name)
-		if err2 != nil {
-			jsonErr(w, "Nie można usunąć: "+strings.TrimSpace(out2), http.StatusConflict)
-			return
-		}
-		jsonOK(w, map[string]string{"status": "ok"})
-	case r.Method == http.MethodDelete:
-		// Sprawdź czy force=true
-		force := r.URL.Query().Get("force") == "true"
-		var out string
-		var err error
-		if force {
-			// Znajdź kontenery używające tego woluminu i usuń je najpierw
-			contOut, _ := runCmd("docker", "ps", "-a", "--filter", "volume="+name, "--format", "{{.ID}}")
-			for _, cid := range strings.Fields(contOut) {
-				runCmd("docker", "rm", "-f", cid)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" { jsonErr(w, "path required", http.StatusBadRequest); return }
+		mp, err := dockerVolumeMountpoint(name)
+		if err != nil { jsonErr(w, err.Error(), http.StatusNotFound); return }
+		// Katalog musi pozostać wewnątrz wolumenu (bez "../").
+		target := filepath.Join(mp, filepath.Clean("/"+req.Path))
+		if target != mp && !strings.HasPrefix(target, mp+string(os.PathSeparator)) { jsonErr(w, "ścieżka poza wolumenem", http.StatusBadRequest); return }
+		if err := os.MkdirAll(target, 0755); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		jsonOK(w, map[string]string{"status": "ok", "path": target})
+	case action == "delete" || (action == "" && r.Method == http.MethodDelete):
+		if r.Method != http.MethodPost && r.Method != http.MethodDelete { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
+		if r.URL.Query().Get("force") == "true" {
+			// Usuń wyłącznie ZATRZYMANE kontenery korzystające z wolumenu; działających nie ruszamy.
+			running, _ := runCmd("docker", "ps", "--filter", "volume="+name, "--format", "{{.Names}}")
+			if strings.TrimSpace(running) != "" {
+				jsonErr(w, "Wolumen jest używany przez działające kontenery: "+strings.Join(strings.Fields(running), ", ")+". Zatrzymaj je najpierw.", http.StatusConflict); return
 			}
-			out, err = runCmd("docker", "volume", "rm", name)
-		} else {
-			out, err = runCmd("docker", "volume", "rm", name)
+			stopped, _ := runCmd("docker", "ps", "-a", "--filter", "volume="+name, "--format", "{{.ID}}")
+			for _, cid := range strings.Fields(stopped) {
+				if out, err := runCmd("docker", "rm", cid); err != nil { jsonErr(w, "Nie można usunąć kontenera "+cid+": "+dockerCommandError(out, err), http.StatusConflict); return }
+			}
 		}
+		out, err := runCmd("docker", "volume", "rm", name)
 		if err != nil {
-			// Wyciągnij ID kontenerów z błędu i pokaż czytelnie
-			msg := strings.TrimSpace(out)
+			msg := dockerCommandError(out, err)
 			if strings.Contains(msg, "volume is in use") {
 				jsonErr(w, "Wolumin jest używany przez zatrzymany kontener. Użyj przycisku 'Wymuś usunięcie'.", http.StatusConflict)
 			} else {
@@ -338,7 +444,8 @@ func (s *Server) handleDockerVolumeItem(w http.ResponseWriter, r *http.Request) 
 		}
 		jsonOK(w, map[string]string{"status": "ok", "name": name})
 	default:
-		jsonOK(w, map[string]string{"status": "ok"})
+		// m.in. "copy" — nie zaimplementowane; wcześniej zwracało fałszywe "ok".
+		jsonErr(w, "operacja nieobsługiwana: "+action, http.StatusNotImplemented)
 	}
 }
 
@@ -431,7 +538,7 @@ func (s *Server) handleDockerComposeDeploy(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleDockerComposeAdd(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	jsonOK(w, map[string]string{"status": "ok"})
+	jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 
 func (s *Server) handleDockerComposeItem(w http.ResponseWriter, r *http.Request) {
@@ -456,8 +563,9 @@ func (s *Server) handleDockerComposeItem(w http.ResponseWriter, r *http.Request)
 	if filename != "" && filename[0] != '/' {
 		filename = "/" + filename
 	}
-	// Bezpieczeństwo — tylko pliki compose
-	if !strings.HasSuffix(filename, ".yml") && !strings.HasSuffix(filename, ".yaml") {
+	// Bezpieczeństwo — tylko pliki compose (nie dowolny *.yaml, np. /etc/netplan/*.yaml)
+	filename = filepath.Clean(filename)
+	if !isComposeFilePath(filename) {
 		jsonErr(w, "nieprawidłowa ścieżka compose: "+filename, http.StatusBadRequest)
 		return
 	}
@@ -466,20 +574,31 @@ func (s *Server) handleDockerComposeItem(w http.ResponseWriter, r *http.Request)
 		jsonOK(w, map[string]string{"filename": filename, "content": readFileStr(filename)})
 	case http.MethodPut:
 		var req struct{ Content string `json:"content"` }
-		json.NewDecoder(r.Body).Decode(&req)
-		writeFile(filename, req.Content)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		if _, err := os.Stat(filename); err != nil { jsonErr(w, "plik compose nie istnieje: "+filename, http.StatusNotFound); return }
+		if err := writeFile(filename, req.Content); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	case http.MethodDelete:
 		// 1. docker compose down — zatrzymaj i usuń kontenery
 		out, err := runCmd("docker", "compose", "-f", filename, "down", "--remove-orphans", "-v")
 		if err != nil {
 			// Spróbuj bez -v
-			out, _ = runCmd("docker", "compose", "-f", filename, "down", "--remove-orphans")
+			out, err = runCmd("docker", "compose", "-f", filename, "down", "--remove-orphans")
 		}
-		// 2. Usuń katalog stosu
-		dir := filepath.Dir(filename)
-		os.RemoveAll(dir)
-		jsonOK(w, map[string]any{"status": "ok", "output": out, "removed_dir": dir})
+		// Gdy plik istnieje, a "down" się nie udał — nie kasuj katalogu (kontenery dalej działają).
+		if _, statErr := os.Stat(filename); err != nil && statErr == nil {
+			jsonErr(w, "docker compose down nie powiódł się: "+dockerCommandError(out, err), http.StatusInternalServerError); return
+		}
+		// 2. Usuń katalog stosu — wyłącznie /opt/stacks/<nazwa>. Pliki compose wykryte
+		// w /root, /home, /srv itp. zostają na miejscu (wcześniej RemoveAll mógł
+		// skasować cały katalog domowy, a dla "/x.yml" nawet "/").
+		dir := filepath.Clean(filepath.Dir(filename))
+		removed := ""
+		if filepath.Dir(dir) == "/opt/stacks" && filepath.Base(dir) != "." && filepath.Base(dir) != ".." {
+			if rmErr := os.RemoveAll(dir); rmErr != nil { jsonErr(w, "nie udało się usunąć katalogu "+dir+": "+rmErr.Error(), http.StatusInternalServerError); return }
+			removed = dir
+		}
+		jsonOK(w, map[string]any{"status": "ok", "output": out, "removed_dir": removed})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -487,6 +606,19 @@ func (s *Server) handleDockerComposeItem(w http.ResponseWriter, r *http.Request)
 
 // handleDockerComposeFile — pobiera zawartość pliku compose po ścieżce
 // GET /api/docker/compose-file?path=/opt/stacks/jellyfin/docker-compose.yml
+// isComposeFilePath — bezwzględna ścieżka do pliku *.yml/*.yaml, którego nazwa zawiera
+// "compose", poza katalogami systemowymi.
+func isComposeFilePath(p string) bool {
+	if !filepath.IsAbs(p) { return false }
+	ext := strings.ToLower(filepath.Ext(p))
+	if ext != ".yml" && ext != ".yaml" { return false }
+	if !strings.Contains(strings.ToLower(filepath.Base(p)), "compose") { return false }
+	for _, sysDir := range []string{"/etc/", "/proc/", "/sys/", "/boot/", "/dev/", "/usr/", "/bin/", "/sbin/", "/lib"} {
+		if strings.HasPrefix(p, sysDir) { return false }
+	}
+	return true
+}
+
 func (s *Server) handleDockerComposeFile(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	if path == "" {
@@ -494,7 +626,8 @@ func (s *Server) handleDockerComposeFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// Walidacja — tylko pliki compose
-	if !strings.HasSuffix(path, ".yml") && !strings.HasSuffix(path, ".yaml") {
+	path = filepath.Clean(path)
+	if !isComposeFilePath(path) {
 		jsonErr(w, "niedozwolony typ pliku", http.StatusForbidden)
 		return
 	}
@@ -504,7 +637,7 @@ func (s *Server) handleDockerComposeFile(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDockerComposeStream(w http.ResponseWriter, r *http.Request) {
-	jsonOK(w, map[string]string{"status": "ok"})
+	jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 
 // ── Docker stats background poller ───────────────────────────────────────────
@@ -568,7 +701,7 @@ func (s *Server) handleDockerStatsContainer(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleDockerAutoUpdate(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:  jsonOK(w, map[string]any{"enabled": false})
-	case http.MethodPost: jsonOK(w, map[string]string{"status": "ok"})
+	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -584,20 +717,29 @@ func (s *Server) handleDockerRegistryList(w http.ResponseWriter, r *http.Request
 func (s *Server) handleDockerRegistryLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct { Registry, Username, Password string }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	if req.Username == "" || strings.HasPrefix(req.Username, "-") || strings.ContainsAny(req.Username, " \t\r\n") { jsonErr(w, "nieprawidłowa nazwa użytkownika", http.StatusBadRequest); return }
+	if req.Registry != "" && !dockerImageRef.MatchString(req.Registry) { jsonErr(w, "nieprawidłowy adres rejestru", http.StatusBadRequest); return }
 	args := []string{"login", "-u", req.Username, "--password-stdin"}
 	if req.Registry != "" { args = append(args, req.Registry) }
-	out, err := runCmd("bash", "-c", "echo '"+req.Password+"' | docker "+strings.Join(args, " "))
-	if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+	// Hasło przez stdin — bez powłoki (wcześniej "echo '<hasło>' | docker ..." pozwalało wstrzyknąć polecenia
+	// i ujawniało hasło w liście procesów).
+	out, err := runCmdInput(req.Password, "docker", args...)
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "output": out})
 }
 
 func (s *Server) handleDockerBackup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	var req struct { Container, Path string }
-	json.NewDecoder(r.Body).Decode(&req)
-	dest := req.Path; if dest == "" { dest = "/tmp/" + req.Container + "-backup.tar" }
-	go runCmd("docker", "export", "-o", dest, req.Container)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	if !validDockerID(req.Container) { jsonErr(w, "nieprawidłowy kontener", http.StatusBadRequest); return }
+	dest := req.Path; if dest == "" { dest = "/var/backups/nimbus/" + req.Container + "-backup.tar" }
+	dest = filepath.Clean(dest)
+	if !filepath.IsAbs(dest) || !strings.HasSuffix(dest, ".tar") { jsonErr(w, "ścieżka musi być bezwzględna i kończyć się na .tar", http.StatusBadRequest); return }
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+	out, err := runCmd("docker", "export", "-o", dest, req.Container)
+	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 	jsonOK(w, map[string]any{"status": "ok", "path": dest})
 }
 
@@ -607,11 +749,11 @@ func (s *Server) handleDockerBackupList(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleDockerBackupRestore(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	jsonOK(w, map[string]string{"status": "ok"})
+	jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 
 func (s *Server) handleDockerBackupSchedule(w http.ResponseWriter, r *http.Request) {
-	jsonOK(w, map[string]string{"status": "ok"})
+	jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 
 func (s *Server) handleDockerBackupSchedules(w http.ResponseWriter, r *http.Request) {
@@ -619,7 +761,7 @@ func (s *Server) handleDockerBackupSchedules(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleDockerBackupScheduleItem(w http.ResponseWriter, r *http.Request) {
-	jsonOK(w, map[string]string{"status": "ok"})
+	jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 
 func (s *Server) handleDockerBuilds(w http.ResponseWriter, r *http.Request) {
@@ -628,12 +770,12 @@ func (s *Server) handleDockerBuilds(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockerBuild(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	jsonOK(w, map[string]string{"status": "ok", "id": "1"})
+jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 
 func (s *Server) handleDockerBuildGitHub(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	jsonOK(w, map[string]string{"status": "ok"})
+	jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 
 func (s *Server) handleDockerBuildItem(w http.ResponseWriter, r *http.Request) {
@@ -643,7 +785,7 @@ func (s *Server) handleDockerBuildItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleServicesConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:  jsonOK(w, map[string]any{})
-	case http.MethodPut:  jsonOK(w, map[string]string{"status": "ok"})
+	case http.MethodPut:  jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }

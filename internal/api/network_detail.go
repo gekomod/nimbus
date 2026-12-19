@@ -6,8 +6,10 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -201,7 +203,10 @@ func (s *Server) handleFirewallRulesDirect(w http.ResponseWriter, r *http.Reques
 			Dport   string `json:"dport"`
 			Comment string `json:"comment"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 
 		// Validacja
 		allowed := map[string]bool{"INPUT":true,"OUTPUT":true,"FORWARD":true}
@@ -211,8 +216,12 @@ func (s *Server) handleFirewallRulesDirect(w http.ResponseWriter, r *http.Reques
 			return
 		}
 
-		cmd := buildIptablesCmd(req.Chain, req.Action, req.Proto, req.Src, req.Dport, req.Comment)
-		out, err := runCmd("bash", "-c", cmd)
+		args, verr := buildIptablesArgs(req.Chain, req.Action, req.Proto, req.Src, req.Dport, req.Comment)
+		if verr != nil {
+			jsonErr(w, verr.Error(), http.StatusBadRequest)
+			return
+		}
+		out, err := runCmd("iptables", args...)
 		if err != nil {
 			jsonErr(w, "iptables error: "+out, http.StatusInternalServerError)
 			return
@@ -311,14 +320,32 @@ func getFirewallRules() []FirewallRule {
 	return rules
 }
 
-func buildIptablesCmd(chain, action, proto, src, dport, comment string) string {
-	cmd := fmt.Sprintf("iptables -A %s", chain)
-	if proto != "" && proto != "any" { cmd += fmt.Sprintf(" -p %s", proto) }
-	if src != "" && src != "0.0.0.0/0" { cmd += fmt.Sprintf(" -s %s", src) }
-	if dport != "" && dport != "any" { cmd += fmt.Sprintf(" --dport %s", dport) }
-	if comment != "" { cmd += fmt.Sprintf(` -m comment --comment "%s"`, comment) }
-	cmd += fmt.Sprintf(" -j %s", action)
-	return cmd
+var iptablesPortRE = regexp.MustCompile(`^[0-9]{1,5}(:[0-9]{1,5})?$`)
+
+// buildIptablesArgs buduje argumenty iptables bez powłoki (wcześniej komentarz w "..."
+// pozwalał wykonać $(...) jako root) i waliduje każde pole.
+func buildIptablesArgs(chain, action, proto, src, dport, comment string) ([]string, error) {
+	args := []string{"-A", chain}
+	if proto != "" && proto != "any" {
+		switch proto { case "tcp", "udp", "icmp", "icmpv6", "all": default: return nil, fmt.Errorf("nieprawidłowy protokół") }
+		args = append(args, "-p", proto)
+	}
+	if src != "" && src != "0.0.0.0/0" {
+		if net.ParseIP(src) == nil {
+			if _, _, err := net.ParseCIDR(src); err != nil { return nil, fmt.Errorf("nieprawidłowy adres źródłowy") }
+		}
+		args = append(args, "-s", src)
+	}
+	if dport != "" && dport != "any" {
+		if proto != "tcp" && proto != "udp" { return nil, fmt.Errorf("port docelowy wymaga protokołu tcp lub udp") }
+		if !iptablesPortRE.MatchString(dport) { return nil, fmt.Errorf("nieprawidłowy port") }
+		args = append(args, "--dport", dport)
+	}
+	if comment != "" {
+		if len(comment) > 200 || strings.ContainsAny(comment, "\r\n") { return nil, fmt.Errorf("nieprawidłowy komentarz") }
+		args = append(args, "-m", "comment", "--comment", comment)
+	}
+	return append(args, "-j", action), nil
 }
 
 func counterRate(now, prev uint64, seconds float64) float64 {

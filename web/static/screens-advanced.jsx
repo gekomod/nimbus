@@ -8,7 +8,10 @@ const storeGet = window.storeGet;
 
 const _apiFetch = async (path, opts = {}) => {
   const r = await fetch(path, { credentials: 'include', ...opts });
-  if (!r.ok) throw new Error(`${opts.method || 'GET'} ${path} → ${r.status}`);
+  if (!r.ok) {
+    const d = await r.json().catch(() => null);
+    throw new Error(d?.error || `${opts.method || 'GET'} ${path} → ${r.status}`);
+  }
   return r.json();
 };
 
@@ -446,8 +449,9 @@ const SmartDetails = () => {
 // ─────────────────────────────────────────────
 // HARMONOGRAM ZADAŃ (CRON)
 // Endpoint: GET/POST /system/cron-jobs
-//           GET/PUT/DELETE /system/cron-jobs/:id  (stub — handleCronJobAction)
-// Format GET: { jobs: [{id, line, enabled}] }
+//           /system/cron-jobs/:id — DELETE usuwa, PUT {line} zastępuje,
+//           POST {action:"toggle"|"run"}
+// Format GET: { jobs: [{id, line, enabled}] } — id = numer linii crontab (przesuwa się po zmianach!)
 // Linia crontab: "0 2 * * * /usr/bin/rsync ..."
 // ─────────────────────────────────────────────
 
@@ -531,13 +535,13 @@ const CronEditor = ({ job, onClose, onSave }) => {
   ];
 
   const handleSave = async () => {
-    if (!form.schedule || !form.cmd) { alert('Wypełnij harmonogram i polecenie.'); return; }
+    if (!form.schedule || !form.cmd) { window.toast?.error('Wypełnij harmonogram i polecenie.'); return; }
     setSaving(true);
     try {
       await onSave(form, job);
       onClose();
     } catch (e) {
-      alert(`Błąd zapisu: ${e.message}`);
+      window.toast?.error(`Błąd zapisu: ${e.message}`);
     } finally {
       setSaving(false);
     }
@@ -585,6 +589,7 @@ const CronEditor = ({ job, onClose, onSave }) => {
           <input type="checkbox" checked={form.enabled} onChange={e=>set('enabled',e.target.checked)} style={{accentColor:'var(--accent)',width:15,height:15}}/>
           Zadanie aktywne
         </label>
+        <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>Nazwa nie jest zapisywana w crontab — widok wylicza ją z polecenia.</div>
       </div>
     </Modal>
   );
@@ -597,6 +602,8 @@ const CronJobs = () => {
   const [showAdd, setShowAdd]   = React.useState(false);
   const [editJob, setEditJob]   = React.useState(null);
   const [runningId, setRunningId] = React.useState(null);
+  const [busy, setBusy]         = React.useState(false);
+  const [confirmEl, confirmFn]  = window.useConfirm();
 
   const fetchJobs = React.useCallback(async () => {
 	  try {
@@ -605,17 +612,17 @@ const CronJobs = () => {
 		// Backend zwraca { jobs: [{id, line, enabled}] }
 		let raw = Array.isArray(data) ? data : (data.jobs || []);
 		
-		// Dodaj zadania z /etc/cron.d/nimbus-ddns jeśli nie są już w liście
+		// Dodaj zadania z /etc/cron.d/nimbus-ddns jeśli nie są już w liście.
+		// Nie są w crontabie roota — oznaczamy je jako tylko do odczytu (bez liczbowego id).
 		try {
 		  const ddnsRes = await fetch('/api/system/cron-ddns', { credentials: 'include' });
 		  if (ddnsRes.ok) {
 		    const ddnsData = await ddnsRes.json();
 		    if (ddnsData.jobs && Array.isArray(ddnsData.jobs)) {
-		      // Dodaj tylko te, których nie ma w głównej liście (po nazwie lub linii)
 		      for (const ddnsJob of ddnsData.jobs) {
 		        const exists = raw.some(j => j.line === ddnsJob.line || j.name === ddnsJob.name);
 		        if (!exists) {
-		          raw.push(ddnsJob);
+		          raw.push({ ...ddnsJob, id: 'ddns-' + (ddnsJob.id ?? ddnsJob.name ?? raw.length), source: ddnsJob.source || '/etc/cron.d/nimbus-ddns' });
 		        }
 		      }
 		    }
@@ -634,40 +641,70 @@ const CronJobs = () => {
 
   usePoll(fetchJobs, 20_000, []);
 
+  const editable = (j) => typeof j.id === 'number';
+
   // Dodaj lub edytuj — backend przyjmuje { line: "0 2 * * * /cmd" }
   const saveJob = async (form, orig) => {
-    const line = `${form.schedule} ${form.cmd}`;
-    await api.post('/system/cron-jobs', { line });
-    await fetchJobs();
-  };
-
-  const deleteJob = async (id) => {
+    const line = `${form.schedule.trim()} ${form.cmd.trim()}`;
     try {
-      await api.del(`/system/cron-jobs/${id}`);
-      setJobs(js => js.filter(j => j.id !== id));
-    } catch (e) {
-      // Backend stub zwraca ok dla wszystkich metod — odśwież listę
+      if (orig && editable(orig)) {
+        await api.put(`/system/cron-jobs/${orig.id}`, { line });
+        // PUT zachowuje numer linii — zmień stan aktywności, jeśli użytkownik go przełączył
+        if (form.enabled !== orig.enabled) await api.post(`/system/cron-jobs/${orig.id}`, { action: 'toggle' });
+      } else {
+        await api.post('/system/cron-jobs', { line });
+        if (!form.enabled) {
+          // Nowe zadanie trafia na koniec crontaba — znajdź je i wyłącz
+          const d = await api.get('/system/cron-jobs');
+          const added = (d.jobs || []).filter(x => x.line === line && x.enabled).pop();
+          if (added) await api.post(`/system/cron-jobs/${added.id}`, { action: 'toggle' });
+        }
+      }
+      window.toast?.success('Zadanie zapisane');
+    } finally {
       await fetchJobs();
     }
   };
 
-  const toggleJob = async (id) => {
-    // Backend nie obsługuje toggle — zmiana lokalna + komentarz w crontab
-    setJobs(js => js.map(j => j.id===id ? {...j, enabled:!j.enabled} : j));
+  const deleteJob = async (job) => {
+    if (!editable(job)) return;
+    if (!await confirmFn('Usunąć zadanie cron?', job._line, true)) return;
+    setBusy(true);
+    try {
+      await api.del(`/system/cron-jobs/${job.id}`);
+      window.toast?.success('Zadanie usunięte');
+    } catch (e) {
+      window.toast?.error('Błąd usuwania zadania: ' + e.message);
+    } finally {
+      setBusy(false);
+      await fetchJobs(); // id = numery linii, przesuwają się
+    }
   };
 
-  const runNow = async (id) => {
-    const job = jobs.find(j => j.id === id);
-    if (!job) return;
-    setRunningId(id);
+  const toggleJob = async (job) => {
+    if (!editable(job)) return;
+    setBusy(true);
     try {
-      // Uruchom komendę przez endpoint exec lub bezpośrednio
-      await api.post(`/system/cron-jobs/${id}`, { action: 'run' });
-    } catch (_) {}
-    setTimeout(() => {
+      await api.post(`/system/cron-jobs/${job.id}`, { action: 'toggle' });
+    } catch (e) {
+      window.toast?.error('Nie udało się przełączyć zadania: ' + e.message);
+    } finally {
+      setBusy(false);
+      await fetchJobs();
+    }
+  };
+
+  const runNow = async (job) => {
+    if (!editable(job)) return;
+    setRunningId(job.id);
+    try {
+      await api.post(`/system/cron-jobs/${job.id}`, { action: 'run' });
+      window.toast?.success('Uruchomiono: ' + job.name);
+    } catch (e) {
+      window.toast?.error('Nie udało się uruchomić zadania: ' + e.message);
+    } finally {
       setRunningId(null);
-      setJobs(js => js.map(j => j.id===id ? {...j, lastRun:'teraz', lastStatus:'ok'} : j));
-    }, 2000);
+    }
   };
 
   const ok       = jobs.filter(j => j.enabled && j.lastStatus === 'ok').length;
@@ -688,6 +725,7 @@ const CronJobs = () => {
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
       {(showAdd || editJob) && (
         <CronEditor
           job={editJob}
@@ -722,7 +760,10 @@ const CronJobs = () => {
             <tbody>
               {jobs.map(j => (
                 <tr key={j.id} style={{opacity: j.enabled ? 1 : 0.5}}>
-                  <td><div className={"toggle "+(j.enabled?'on':'')} onClick={()=>toggleJob(j.id)}/></td>
+                  <td><div className={"toggle "+(j.enabled?'on':'')}
+                    style={editable(j) && !busy ? undefined : {opacity:.5,cursor:'not-allowed'}}
+                    title={editable(j) ? undefined : 'Zadanie spoza crontaba roota (DDNS) — tylko do odczytu'}
+                    onClick={()=>{ if (editable(j) && !busy) toggleJob(j); }}/></td>
                   <td style={{fontWeight:500,fontSize:'var(--fs-sm)'}}>{j.name}</td>
                   <td>
                     <div className="mono" style={{fontSize:'var(--fs-xs)'}}>{j.schedule}</div>
@@ -740,9 +781,9 @@ const CronJobs = () => {
                     <div className="row gap-sm">
                       {runningId===j.id
                         ? <span className="badge warn"><span className="dot pulse"/>Trwa…</span>
-                        : <button className="btn sm" onClick={()=>runNow(j.id)} disabled={!j.enabled}><Icon name="play" size={11}/></button>}
-                      <button className="icon-btn" onClick={()=>{ setEditJob(j); setShowAdd(false); }}><Icon name="edit" size={13}/></button>
-                      <button className="icon-btn" onClick={()=>deleteJob(j.id)}><Icon name="trash" size={13}/></button>
+                        : <button className="btn sm" title="Uruchom teraz" onClick={()=>runNow(j)} disabled={!j.enabled || !editable(j)}><Icon name="play" size={11}/></button>}
+                      <button className="icon-btn" title={editable(j) ? 'Edytuj' : 'Tylko do odczytu'} disabled={!editable(j)} onClick={()=>{ setEditJob(j); setShowAdd(false); }}><Icon name="edit" size={13}/></button>
+                      <button className="icon-btn" title={editable(j) ? 'Usuń' : 'Tylko do odczytu'} disabled={!editable(j) || busy} onClick={()=>deleteJob(j)}><Icon name="trash" size={13}/></button>
                     </div>
                   </td>
                 </tr>
@@ -1235,9 +1276,15 @@ const Notifications = () => {
               <div><div className="card-title">Reguły alertów</div><div className="card-sub">Automatyczne powiadomienia po zdarzeniu · sprawdzane co 30s</div></div>
               <div className="card-actions">
                 <button className="btn sm" onClick={async()=>{
-                  const r = await fetch('/api/notifications/default-rules',{method:'POST',credentials:'include'});
-                  const d = await r.json();
-                  if(d.added>0) { loadRules(); } 
+                  try {
+                    const r = await fetch('/api/notifications/default-rules',{method:'POST',credentials:'include'});
+                    const d = await r.json().catch(()=>({}));
+                    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+                    if (d.added>0) { window.toast?.success(`Dodano domyślne reguły: ${d.added}`); fetchAll(); }
+                    else window.toast?.info?.('Domyślne reguły już istnieją');
+                  } catch (e) {
+                    window.toast?.error('Błąd dodawania domyślnych reguł: ' + e.message);
+                  }
                 }}>
                   <Icon name="plus" size={11}/> Domyślne reguły
                 </button>

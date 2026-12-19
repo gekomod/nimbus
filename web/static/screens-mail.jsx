@@ -141,12 +141,15 @@ const MailServer = () => {
   const serviceAction = async (service, action) => {
     setBusy(service+'.'+action);
     try {
-      await fetch('/api/mail/service', {
+      const r = await fetch('/api/mail/service', {
         method:'POST', credentials:'include',
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ service, action }),
       });
+      if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || `HTTP ${r.status}`); }
       await load();
+    } catch (e) {
+      window.toast?.error(`${service} ${action}: ${e.message}`);
     } finally { setBusy(''); }
   };
 
@@ -434,7 +437,7 @@ const MailServer = () => {
 
       {/* ── KONFIGURACJA ── */}
       {tab==='config' && (
-        <MailConfigEditor onReload={load}/>
+        <MailConfigEditor onReload={load} serviceAction={serviceAction}/>
       )}
     </div>
   );
@@ -463,7 +466,7 @@ const POSTFIX_FIELDS = [
   { key:'message_size_limit', label:'Max rozmiar wiadomości', hint:'W bajtach. 0 = brak limitu', example:'52428800' },
 ];
 
-const MailConfigEditor = ({ onReload }) => {
+const MailConfigEditor = ({ onReload, serviceAction }) => {
   const [pfCfg,    setPfCfg]    = React.useState({});
   const [loading,  setLoading]  = React.useState(true);
   const [saving,   setSaving]   = React.useState('');

@@ -159,7 +159,7 @@ const WgConfigurator = ({ onCreated }) => {
     mtu:         1420,
     endpoint:    "",
     nat_iface:   "eth0",
-    autostart:   true,
+    autostart:   false,
   });
 
   const set = k => e => setForm(f => ({ ...f, [k]: typeof e === "string" ? e : e.target.value }));
@@ -186,9 +186,9 @@ const WgConfigurator = ({ onCreated }) => {
       if (d.status === "ok") {
         // Uruchom interfejs
         await vpnApi(`/api/vpn/wireguard/${form.interface}/start`, { method: "POST", credentials: "include" });
-        // Włącz autostart
+        // Backend nie ma endpointu do włączania autostartu interfejsu — informujemy uczciwie
         if (form.autostart) {
-          await vpnApi("/api/system/services/wg-quick@" + form.interface + "/enable", { method: "POST", credentials: "include" }).catch(() => {});
+          window.toast?.warn(`Autostart nie został włączony automatycznie. Wykonaj na serwerze: systemctl enable wg-quick@${form.interface}`, { duration: 10000 });
         }
         setResult(d);
         setStep(4);
@@ -340,7 +340,7 @@ PostDown = iptables -D FORWARD -i %i -j ACCEPT
               onChange={e => setForm(f => ({ ...f, autostart: e.target.checked }))}
               style={{ width: 15, height: 15, cursor: "pointer" }}/>
             <label htmlFor="wg-autostart" style={{ fontSize: 12, cursor: "pointer" }}>
-              Uruchom automatycznie przy starcie systemu (systemctl enable wg-quick@{form.interface})
+              Przypomnij o autostarcie (panel nie włącza go sam — wymaga ręcznego: systemctl enable wg-quick@{form.interface})
             </label>
           </div>
           <div style={{ padding: "10px 14px", borderRadius: 8, background: "color-mix(in oklch,var(--accent) 6%,transparent)",

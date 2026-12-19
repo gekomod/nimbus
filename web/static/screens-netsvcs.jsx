@@ -2,6 +2,15 @@
 
 const Icon = window.Icon;
 const Network = window.Network;
+const useConfirm = window.useConfirm; // z screens-services.jsx
+
+// Rzuca Error z komunikatem backendu ({error}) gdy odpowiedź nie jest 2xx
+const ensureOk = async (r) => {
+  if (r.ok) return r;
+  const t = await r.text().catch(() => '');
+  let d = null; try { d = JSON.parse(t); } catch {}
+  throw new Error(d?.error || d?.message || t.trim().slice(0, 300) || `HTTP ${r.status}`);
+};
 
 const inputSt = {
   background:'var(--bg-2)', border:'1px solid var(--line-strong)', borderRadius:5,
@@ -11,6 +20,7 @@ const inputSt = {
 
 // ---- SSH ----
 const SshService = () => {
+  const [confirmEl, confirmFn] = useConfirm();
   const [running, setRunning] = React.useState(false);
   const [port, setPort] = React.useState('22');
   const [passAuth, setPassAuth] = React.useState(false);
@@ -73,63 +83,100 @@ const SshService = () => {
   }, []);
 
   const toggleService = async (enable) => {
-    await fetch('/services/ssh/toggle', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({enable}),
-    });
-    setRunning(enable);
+    if (!enable && !await confirmFn('Zatrzymać SSH?', 'Jeśli łączysz się z serwerem przez SSH, utracisz dostęp zdalny.', true)) return;
+    try {
+      await ensureOk(await fetch('/services/ssh/toggle', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({enable}),
+      }));
+      setRunning(enable);
+    } catch (e) {
+      window.toast?.error('Nie udało się zmienić stanu SSH: ' + e.message);
+    }
   };
 
+  // Zwraca true przy sukcesie; przy błędzie pokazuje komunikat backendu
   const saveConfig = async (field, value) => {
-    await fetch('/services/ssh/config', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({[field]: value}),
-    });
+    try {
+      await ensureOk(await fetch('/services/ssh/config', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({[field]: value}),
+      }));
+      return true;
+    } catch (e) {
+      window.toast?.error('Błąd zapisu konfiguracji SSH: ' + e.message);
+      return false;
+    }
+  };
+  // Przełącznik: zmiana optymistyczna, cofnięta przy błędzie
+  const toggleCfg = async (field, cur, setter) => {
+    setter(!cur);
+    if (!await saveConfig(field, !cur)) setter(cur);
   };
 
-  const addKey = async () => {
-    if (!newKey.trim()) return;
-    await fetch('/services/ssh/keys', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({user: 'root', key: newKey.trim()}),
-    });
-    setNewKey('');
-    setShowAddKey(false);
+  const reloadKeys = async () => {
     const r = await fetch('/services/ssh/keys', {credentials:'include'});
     if (r.ok) setKeys((await r.json()).keys || []);
   };
 
+  const addKey = async () => {
+    if (!newKey.trim()) return;
+    try {
+      await ensureOk(await fetch('/services/ssh/keys', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({user: 'root', key: newKey.trim()}),
+      }));
+      setNewKey('');
+      setShowAddKey(false);
+      window.toast?.success('Klucz dodany');
+    } catch (e) {
+      window.toast?.error('Błąd dodawania klucza: ' + e.message);
+    }
+    reloadKeys();
+  };
+
   const deleteKey = async (key) => {
-    await fetch('/services/ssh/keys/delete', {
-      method: 'DELETE',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({user: key.user, key_prefix: key.raw.substring(0, 20)}),
-    });
-    setKeys(prev => prev.filter(k => k.raw !== key.raw));
+    if (!await confirmFn('Usunąć klucz SSH?', `${key.user || ''} ${key.type || ''} ${key.fingerprint || ''}`.trim(), true)) return;
+    try {
+      await ensureOk(await fetch('/services/ssh/keys/delete', {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({user: key.user, key: key.raw}), // pełna linia authorized_keys
+      }));
+      setKeys(prev => prev.filter(k => k.raw !== key.raw));
+      window.toast?.success('Klucz usunięty');
+    } catch (e) {
+      window.toast?.error('Błąd usuwania klucza: ' + e.message);
+    }
   };
 
   const killSession = async (pid) => {
-    if (!confirm('Zakończyć tę sesję SSH?')) return;
-    await fetch('/api/storage/exec-command', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({command: `kill ${pid}`}),
-    });
-    setSessions(prev => prev.filter(s => s.pid !== pid));
+    if (!await confirmFn('Zakończyć tę sesję SSH?', `PID ${pid}`, true)) return;
+    try {
+      await ensureOk(await fetch('/api/storage/exec-command', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({command: `kill ${pid}`}),
+      }));
+      setSessions(prev => prev.filter(s => s.pid !== pid));
+    } catch (e) {
+      window.toast?.error('Nie udało się zakończyć sesji: ' + e.message);
+    }
   };
 
   if (loading) return <div className="card"><div style={{padding:40,textAlign:'center'}}>Ładowanie...</div></div>;
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
       <div className="grid grid-4">
         <div className="kpi">
           <div className="kpi-label">STATUS</div>
@@ -165,7 +212,8 @@ const SshService = () => {
           <div className="card-body col" style={{gap:12}}>
             <div>
               <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Port</div>
-              <input style={{...inputSt,width:120}} value={port} onChange={e=>{setPort(e.target.value);saveConfig('port', e.target.value);}}/>
+              <input style={{...inputSt,width:120}} value={port} onChange={e=>setPort(e.target.value)} onBlur={e=>saveConfig('port', e.target.value.trim())}
+                onKeyDown={e=>{ if (e.key==='Enter') e.currentTarget.blur(); }}/>
             </div>
             <hr className="div"/>
             <div className="row" style={{justifyContent:'space-between'}}>
@@ -173,28 +221,28 @@ const SshService = () => {
                 <div style={{fontWeight:500}}>Uwierzytelnianie hasłem</div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>PasswordAuthentication</div>
               </div>
-              <div className={"toggle "+(passAuth?'on':'')} onClick={()=>{setPassAuth(v=>!v);saveConfig('password_auth', !passAuth);}}/>
+              <div className={"toggle "+(passAuth?'on':'')} onClick={()=>toggleCfg('password_auth', passAuth, setPassAuth)}/>
             </div>
             <div className="row" style={{justifyContent:'space-between'}}>
               <div>
                 <div style={{fontWeight:500}}>Login jako root</div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>PermitRootLogin</div>
               </div>
-              <div className={"toggle "+(rootLogin?'on':'')} onClick={()=>{setRootLogin(v=>!v);saveConfig('root_login', !rootLogin);}}/>
+              <div className={"toggle "+(rootLogin?'on':'')} onClick={()=>toggleCfg('root_login', rootLogin, setRootLogin)}/>
             </div>
             <div className="row" style={{justifyContent:'space-between'}}>
               <div>
                 <div style={{fontWeight:500}}>Podsystem SFTP</div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>Subsystem sftp</div>
               </div>
-              <div className={"toggle "+(sftp?'on':'')} onClick={()=>{setSftp(v=>!v);saveConfig('sftp_enabled', !sftp);}}/>
+              <div className={"toggle "+(sftp?'on':'')} onClick={()=>toggleCfg('sftp_enabled', sftp, setSftp)}/>
             </div>
             <div className="row" style={{justifyContent:'space-between'}}>
               <div>
                 <div style={{fontWeight:500}}>Przekierowanie X11</div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>X11Forwarding</div>
               </div>
-              <div className={"toggle "+(x11?'on':'')} onClick={()=>{setX11(v=>!v);saveConfig('x11_forwarding', !x11);}}/>
+              <div className={"toggle "+(x11?'on':'')} onClick={()=>toggleCfg('x11_forwarding', x11, setX11)}/>
             </div>
           </div>
         </div>
@@ -220,7 +268,7 @@ const SshService = () => {
                 </div>
               )}
               {keys.map((k,i) => (
-                <div key={i} className="row" style={{padding:'10px 12px',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6,gap:10}}>
+                <div key={k.raw || i} className="row" style={{padding:'10px 12px',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6,gap:10}}>
                   <Icon name="key" size={15} style={{color:'var(--accent)',flexShrink:0}}/>
                   <div style={{flex:1,minWidth:0}}>
                     <div style={{fontWeight:500}}>{k.user} <span className="chip" style={{marginLeft:4}}>{k.type}</span></div>
@@ -259,7 +307,12 @@ const SshService = () => {
 };
 
 // ---- Samba ----
+// 'wszyscy' to tylko etykieta UI — do smb.conf trafia pusty valid_users (= wszyscy uwierzytelnieni)
+const sambaValidUsers = (access) =>
+  (access || '').split(',').map(x => x.trim()).filter(x => x && x !== 'wszyscy').join(', ');
+
 const SambaService = () => {
+  const [confirmEl, confirmFn] = useConfirm();
   const [running, setRunning] = React.useState(false);
   const [workgroup, setWorkgroup] = React.useState('WORKGROUP');
   const [netbios, setNetbios] = React.useState('NIMBUS');
@@ -363,38 +416,60 @@ const SambaService = () => {
   ).slice(0, 10);
 
   const toggleSamba = async () => {
-    await fetch('/services/samba/toggle', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({enable: !running}),
-    });
-    setRunning(!running);
+    try {
+      await ensureOk(await fetch('/services/samba/toggle', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({enable: !running}),
+      }));
+      setRunning(!running);
+    } catch (e) {
+      window.toast?.error('Nie udało się zmienić stanu Samby: ' + e.message);
+    }
   };
 
-  const saveSettings = async () => {
-    await fetch('/services/samba/settings', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({workgroup, netbios, guest_ok: guestOk}),
-    });
+  const saveSettings = async (over = {}) => {
+    try {
+      await ensureOk(await fetch('/services/samba/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({workgroup, netbios, guest_ok: guestOk, ...over}),
+      }));
+      return true;
+    } catch (e) {
+      window.toast?.error('Błąd zapisu ustawień Samby: ' + e.message);
+      return false;
+    }
+  };
+
+  const toggleGuest = async () => {
+    const next = !guestOk;
+    setGuestOk(next);
+    if (!await saveSettings({guest_ok: next})) setGuestOk(!next);
   };
 
   const addShare = async () => {
     if (!form.name || !form.path) return;
-    await fetch('/services/samba/shares/' + encodeURIComponent(form.name), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        path: form.path,
-        browseable: form.browseable,
-        read_only: !form.rw,
-        valid_users: form.access,
-        guest_ok: false,
-      }),
-    });
+    try {
+      await ensureOk(await fetch('/services/samba/shares/' + encodeURIComponent(form.name), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          path: form.path,
+          browseable: form.browseable,
+          read_only: !form.rw,
+          valid_users: sambaValidUsers(form.access),
+          guest_ok: false,
+        }),
+      }));
+    } catch (e) {
+      window.toast?.error('Błąd tworzenia udziału: ' + e.message);
+      return;
+    }
+    window.toast?.success('Udział utworzony: ' + form.name);
     setShowAdd(false);
     setForm({name:'', path:'/mnt/', access:'wszyscy', rw:true, browseable:true});
     // Odśwież
@@ -411,12 +486,16 @@ const SambaService = () => {
   };
 
   const deleteShare = async (name) => {
-    if (!confirm('Usunąć udział ' + name + '?')) return;
-    await fetch('/services/samba/shares/' + encodeURIComponent(name), {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    setShares(prev => prev.filter(s => s.name !== name));
+    if (!await confirmFn('Usunąć udział ' + name + '?', 'Udział zostanie usunięty z smb.conf. Pliki na dysku pozostaną.', true)) return;
+    try {
+      await ensureOk(await fetch('/services/samba/shares/' + encodeURIComponent(name), {
+        method: 'DELETE',
+        credentials: 'include',
+      }));
+      setShares(prev => prev.filter(s => s.name !== name));
+    } catch (e) {
+      window.toast?.error('Błąd usuwania udziału: ' + e.message);
+    }
   };
 
   if (loading) {
@@ -428,6 +507,7 @@ const SambaService = () => {
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
       <div className="grid grid-4">
         <div className="kpi">
           <div className="kpi-label">STATUS</div>
@@ -464,11 +544,11 @@ const SambaService = () => {
             <div className="grid" style={{gridTemplateColumns:'1fr 1fr',gap:10}}>
               <div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Workgroup</div>
-                <input style={inputSt} value={workgroup} onChange={e=>setWorkgroup(e.target.value)} onBlur={saveSettings}/>
+                <input style={inputSt} value={workgroup} onChange={e=>setWorkgroup(e.target.value)} onBlur={()=>saveSettings()}/>
               </div>
               <div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>NetBIOS name</div>
-                <input style={inputSt} value={netbios} onChange={e=>setNetbios(e.target.value)} onBlur={saveSettings}/>
+                <input style={inputSt} value={netbios} onChange={e=>setNetbios(e.target.value)} onBlur={()=>saveSettings()}/>
               </div>
             </div>
             <hr className="div"/>
@@ -477,7 +557,7 @@ const SambaService = () => {
                 <div style={{fontWeight:500}}>Dostęp gościa</div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>map to guest = bad user</div>
               </div>
-              <div className={"toggle "+(guestOk?'on':'')} onClick={()=>{setGuestOk(!guestOk);}}/>
+              <div className={"toggle "+(guestOk?'on':'')} onClick={toggleGuest}/>
             </div>
             <hr className="div"/>
             <div style={{background:'var(--bg-2)',borderRadius:6,padding:'10px 12px',fontFamily:'var(--font-mono)',fontSize:'var(--fs-xs)',color:'var(--fg-muted)',lineHeight:1.7}}>
@@ -656,20 +736,17 @@ const FtpAddUserDialog = ({ onClose, onAdd }) => {
         body: JSON.stringify(form),
       });
       
-      if (resp.ok) {
-        const data = await resp.json();
-        onAdd({
-          name: form.name,
-          root: form.root,
-          perm: permStr,
-          last: 'nigdy',
-        });
-        onClose();
-      } else {
-        alert('Błąd tworzenia użytkownika');
-      }
+      await ensureOk(resp);
+      onAdd({
+        name: form.name,
+        root: form.root,
+        perm: permStr,
+        last: 'nigdy',
+      });
+      window.toast?.success('Użytkownik FTP utworzony: ' + form.name);
+      onClose();
     } catch(e) {
-      alert('Błąd: ' + e.message);
+      window.toast?.error('Błąd tworzenia użytkownika: ' + e.message);
     } finally {
       setSaving(false);
     }
@@ -730,6 +807,7 @@ const FtpAddUserDialog = ({ onClose, onAdd }) => {
 
 // Zaktualizowany FtpService
 const FtpService = () => {
+  const [confirmEl, confirmFn] = useConfirm();
   const [running, setRunning] = React.useState(false);
   const [installed, setInstalled] = React.useState(true);
   const [ftps, setFtps] = React.useState(true);
@@ -784,44 +862,67 @@ const FtpService = () => {
 
   const installFTP = async () => {
     setInstalling(true);
-    await fetch('/api/services/ftp-sftp/install', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({service: 'vsftpd'}),
-    });
-    setInstalled(true);
-    setInstalling(false);
+    try {
+      await ensureOk(await fetch('/api/services/ftp-sftp/install', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({service: 'vsftpd'}),
+      }));
+      setInstalled(true);
+    } catch (e) {
+      window.toast?.error('Błąd instalacji FTP: ' + e.message);
+    } finally {
+      setInstalling(false);
+    }
   };
 
   const toggleService = async () => {
-    await fetch('/api/services/ftp-sftp/toggle', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({enable: !running}),
-    });
-    setRunning(!running);
+    try {
+      await ensureOk(await fetch('/api/services/ftp-sftp/toggle', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({enable: !running}),
+      }));
+      setRunning(!running);
+    } catch (e) {
+      window.toast?.error('Nie udało się zmienić stanu FTP: ' + e.message);
+    }
   };
 
   const saveConfig = async (field, value) => {
-    await fetch('/api/services/ftp-sftp/config', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({[field]: value}),
-    });
+    try {
+      await ensureOk(await fetch('/api/services/ftp-sftp/config', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({[field]: value}),
+      }));
+      return true;
+    } catch (e) {
+      window.toast?.error('Błąd zapisu konfiguracji FTP: ' + e.message);
+      return false;
+    }
+  };
+  const toggleCfg = async (field, cur, setter) => {
+    setter(!cur);
+    if (!await saveConfig(field, !cur)) setter(cur);
   };
 
   const killSession = async (pid) => {
-    if (!confirm('Zakończyć sesję FTP?')) return;
-    await fetch('/api/services/ftp-sftp/kill-connection', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({pid}),
-    });
-    setSessions(prev => prev.filter(s => s.pid !== pid));
+    if (!await confirmFn('Zakończyć sesję FTP?', `PID ${pid}`, true)) return;
+    try {
+      await ensureOk(await fetch('/api/services/ftp-sftp/kill-connection', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({pid}),
+      }));
+      setSessions(prev => prev.filter(s => s.pid !== pid));
+    } catch (e) {
+      window.toast?.error('Nie udało się zakończyć sesji: ' + e.message);
+    }
   };
 
   const handleAddUser = (newUser) => {
@@ -849,6 +950,7 @@ const FtpService = () => {
 
   return (
     <div className="col" style={{gap:'var(--gutter)'}}>
+      {confirmEl}
       {/* KPI */}
       <div className="grid grid-4">
         <div className="kpi">
@@ -888,24 +990,24 @@ const FtpService = () => {
                 <div style={{fontWeight:500}}>SSL/TLS (FTPS)</div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>ssl_enable</div>
               </div>
-              <div className={"toggle "+(ftps?'on':'')} onClick={()=>{setFtps(!ftps);saveConfig('ftps_enabled', !ftps);}}/>
+              <div className={"toggle "+(ftps?'on':'')} onClick={()=>toggleCfg('ftps_enabled', ftps, setFtps)}/>
             </div>
             <div className="row" style={{justifyContent:'space-between'}}>
               <div>
                 <div style={{fontWeight:500}}>Dostęp anonimowy</div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>anonymous_enable</div>
               </div>
-              <div className={"toggle "+(anonOk?'on':'')} onClick={()=>{setAnonOk(!anonOk);saveConfig('anon_ok', !anonOk);}}/>
+              <div className={"toggle "+(anonOk?'on':'')} onClick={()=>toggleCfg('anon_ok', anonOk, setAnonOk)}/>
             </div>
             <hr className="div"/>
             <div className="grid" style={{gridTemplateColumns:'1fr 1fr',gap:10}}>
               <div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Port pasywny min</div>
-                <input style={inputSt} value={passMin} onChange={e=>{setPassMin(e.target.value);saveConfig('passive_min', e.target.value);}}/>
+                <input style={inputSt} value={passMin} onChange={e=>setPassMin(e.target.value)} onBlur={e=>saveConfig('passive_min', e.target.value.trim())}/>
               </div>
               <div>
                 <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Port pasywny max</div>
-                <input style={inputSt} value={passMax} onChange={e=>{setPassMax(e.target.value);saveConfig('passive_max', e.target.value);}}/>
+                <input style={inputSt} value={passMax} onChange={e=>setPassMax(e.target.value)} onBlur={e=>saveConfig('passive_max', e.target.value.trim())}/>
               </div>
             </div>
           </div>
@@ -1017,20 +1119,25 @@ const WebDavNotInstalled = ({ onInstall }) => {
     setLog(['Rozpoczynanie instalacji WebDAV...']);
     
     try {
-      const res = await fetch('/api/install-webdav', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ packages })
-      });
-      
-      if (res.ok) {
-        setLog(prev => [...prev, '✓ Instalacja WebDAV zakończona pomyślnie']);
-        setTimeout(() => onInstall?.(), 800);
-      } else {
-        const errMsg = await res.text().catch(() => '');
-        setErr(`Błąd instalacji: ${errMsg || res.status}`);
+      // Brak dedykowanego endpointu instalacji WebDAV — pakiety instalowane po kolei
+      // przez /api/packages/install (strumień tekstu kończący się [OK] lub [ERROR]).
+      for (const name of packages) {
+        setLog(prev => [...prev, `apt-get install ${name}…`]);
+        const res = await fetch('/api/packages/install', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        const out = await res.text().catch(() => '');
+        if (!res.ok || !out.includes('[OK]')) {
+          let d = null; try { d = JSON.parse(out); } catch {}
+          throw new Error(`${name}: ` + (d?.error || out.trim().split('\n').slice(-3).join(' ') || `HTTP ${res.status}`));
+        }
+        setLog(prev => [...prev, `✓ ${name}`]);
       }
+      setLog(prev => [...prev, '✓ Instalacja pakietów WebDAV zakończona pomyślnie']);
+      setTimeout(() => onInstall?.(), 800);
     } catch (e) {
       setErr(`Błąd: ${e.message}`);
     } finally {
@@ -1277,7 +1384,7 @@ const WebDavService = () => {
 
   React.useEffect(()=>{
     // Sprawdź czy apache2 + mod_dav jest zainstalowany
-    fetch('/api/services/webdav/status',{credentials:'include'})
+    fetch('/services/webdav/status',{credentials:'include'})
       .then(r=>{
         if(!r.ok) { setWebdavInstalled(false); return null; }
         return r.json();
@@ -1305,7 +1412,7 @@ const WebDavService = () => {
   );
   
   if (webdavInstalled === false) {
-    return <WebDavNotInstalled onInstall={() => setInstalled(true)} />;
+    return <WebDavNotInstalled onInstall={() => setWebdavInstalled(true)} />;
   }
 
   return (

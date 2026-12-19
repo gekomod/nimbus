@@ -3,63 +3,76 @@
 
 const { useState: useStateT, useEffect: useEffectT, useRef: useRefT, useMemo: useMemoT, useCallback: useCallbackT } = React;
 
-// Kolory sieci
-const NET_COLORS = {
-  'nimbus_default': 'oklch(0.65 0.18 245)',
-  'media_net':      'oklch(0.72 0.14 150)',
-  'proxy_net':      'oklch(0.78 0.15 75)',
-  'bridge':         'oklch(0.68 0.12 290)',
-  'host':           'oklch(0.7 0.1 30)',
+// Kolory sieci — przypisywane kolejno z palety (nazwy sieci są dowolne)
+const NET_PALETTE = [
+  'oklch(0.65 0.18 245)', 'oklch(0.72 0.14 150)', 'oklch(0.78 0.15 75)', 'oklch(0.68 0.12 290)',
+  'oklch(0.7 0.1 30)', 'oklch(0.7 0.15 200)', 'oklch(0.7 0.12 320)', 'oklch(0.75 0.13 60)',
+];
+const netColor = (nets, name) => {
+  const i = nets.indexOf(name);
+  return i < 0 ? 'var(--fg-dim)' : NET_PALETTE[i % NET_PALETTE.length];
 };
 
-const TAG_COLORS = {
-  'media':  'oklch(0.72 0.14 150)',
-  '*arr':   'oklch(0.78 0.15 75)',
-  'net':    'oklch(0.65 0.18 245)',
-  'home':   'oklch(0.75 0.13 60)',
-  'db':     'oklch(0.68 0.12 290)',
-  'sec':    'oklch(0.7 0.16 25)',
-  'cloud':  'oklch(0.7 0.15 200)',
-  'obs':    'oklch(0.7 0.12 320)',
-  'sync':   'oklch(0.72 0.14 150)',
+// Kolor etykiety (projekt compose) — stały hash nazwy
+const tagColor = (tag) => {
+  let h = 0;
+  for (const ch of String(tag || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return NET_PALETTE[h % NET_PALETTE.length];
 };
 
-// Przypisanie kontenerów do sieci (mock)
-const CONTAINER_NETWORKS = {
-  'plex':          ['nimbus_default', 'media_net'],
-  'jellyfin':      ['nimbus_default', 'media_net'],
-  'sonarr':        ['nimbus_default', 'media_net'],
-  'radarr':        ['nimbus_default', 'media_net'],
-  'qbittorrent':   ['nimbus_default'],
-  'homeassistant': ['nimbus_default', 'host'],
-  'nginx-proxy':   ['nimbus_default', 'proxy_net'],
-  'postgres':      ['nimbus_default'],
-  'vaultwarden':   ['proxy_net'],
-  'nextcloud':     ['nimbus_default', 'proxy_net'],
-  'grafana':       ['nimbus_default'],
-  'syncthing':     ['nimbus_default'],
+// Opublikowane porty hosta z kolumny Ports `docker ps` (np. "0.0.0.0:8080->80/tcp, :::8080->80/tcp")
+const publishedPorts = (ports) => {
+  const set = [];
+  for (const m of String(ports || '').matchAll(/:(\d+)->/g)) if (!set.includes(m[1])) set.push(m[1]);
+  return set.join(', ');
 };
 
-const CONTAINER_PORTS = {
-  'plex':          '32400',
-  'jellyfin':      '8096',
-  'sonarr':        '8989',
-  'radarr':        '7878',
-  'qbittorrent':   '8080',
-  'homeassistant': '8123',
-  'nginx-proxy':   '80, 443',
-  'postgres':      '5432',
-  'vaultwarden':   '8443',
-  'nextcloud':     '8800',
-  'grafana':       '3000',
-  'syncthing':     '8384',
+// Pobiera kontenery i ich przynależność do sieci z prawdziwego API:
+//   GET /services/docker/containers, GET /services/docker/networks,
+//   GET /services/docker/networks/{name}/inspect (docker network inspect → [{Containers:{id:{Name}}}])
+const useDockerTopologyData = () => {
+  const [state, setState] = useStateT({ loading: true, error: '', containers: [], networks: [], membership: {} });
+  const load = useCallbackT(async () => {
+    const getJSON = async (url) => {
+      const r = await fetch(url, { credentials: 'include' });
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d) throw new Error(d?.error || `HTTP ${r.status}`);
+      return d;
+    };
+    try {
+      const [cd, nd] = await Promise.all([getJSON('/services/docker/containers'), getJSON('/services/docker/networks')]);
+      const containers = (cd.containers || []).map(c => ({
+        ...c,
+        name: c.name || String(c.id || '').slice(0, 12),
+        tag: c.project || 'docker',
+        port: publishedPorts(c.ports),
+      }));
+      const netNames = (nd.networks || []).map(n => n.name || n.Name).filter(n => n && n !== 'none');
+      const membership = {}; // nazwa kontenera → [sieci]
+      const inspected = await Promise.all(netNames.map(n =>
+        getJSON('/services/docker/networks/' + encodeURIComponent(n) + '/inspect').catch(() => null)));
+      inspected.forEach((d, i) => {
+        const info = Array.isArray(d) ? d[0] : d;
+        Object.entries(info?.Containers || {}).forEach(([cid, v]) => {
+          const c = containers.find(x => x.name === v?.Name || (x.id && cid.startsWith(x.id)));
+          if (!c) return;
+          (membership[c.name] = membership[c.name] || []).push(netNames[i]);
+        });
+      });
+      // Tylko sieci, do których ktoś należy (pozostałe tylko zaśmiecają widok)
+      const usedNets = netNames.filter(n => containers.some(c => (membership[c.name] || []).includes(n)));
+      setState({ loading: false, error: '', containers, networks: usedNets, membership });
+    } catch (e) {
+      setState(s => ({ ...s, loading: false, error: e.message }));
+    }
+  }, []);
+  useEffectT(() => { load(); }, [load]);
+  return [state, load];
 };
-
-const NETWORKS_LIST = ['nimbus_default', 'media_net', 'proxy_net', 'bridge', 'host'];
 
 // ── ContainerNode ─────────────────────────────────────────────────────────────
 const ContainerNode = ({ c, x, y, selected, onSelect, highlight }) => {
-  const tagColor = TAG_COLORS[c.tag] || 'var(--fg-dim)';
+  const tColor = tagColor(c.tag);
   const isRunning = c.state === 'running';
   const isDimmed = highlight && !selected;
 
@@ -72,12 +85,12 @@ const ContainerNode = ({ c, x, y, selected, onSelect, highlight }) => {
       {/* glow za kartą gdy selected */}
       {selected && (
         <rect x="-62" y="-34" width="124" height="68" rx="10"
-          fill="none" stroke={tagColor} strokeWidth="2"
-          style={{ filter: `drop-shadow(0 0 8px ${tagColor})` }} />
+          fill="none" stroke={tColor} strokeWidth="2"
+          style={{ filter: `drop-shadow(0 0 8px ${tColor})` }} />
       )}
       {/* karta */}
       <rect x="-60" y="-32" width="120" height="64" rx="8"
-        fill="var(--bg-2)" stroke={selected ? tagColor : 'var(--line)'}
+        fill="var(--bg-2)" stroke={selected ? tColor : 'var(--line)'}
         strokeWidth={selected ? 1.5 : 1} />
       {/* pasek statusu */}
       <rect x="-60" y="-32" width="10" height="64" rx="8"
@@ -88,8 +101,8 @@ const ContainerNode = ({ c, x, y, selected, onSelect, highlight }) => {
         style={{ opacity: 0.9 }} />
 
       {/* ikona tagu */}
-      <circle cx="-34" cy="0" r="16" fill={tagColor} opacity="0.15" />
-      <text x="-34" y="5" textAnchor="middle" fontSize="13" fill={tagColor} fontWeight="700">
+      <circle cx="-34" cy="0" r="16" fill={tColor} opacity="0.15" />
+      <text x="-34" y="5" textAnchor="middle" fontSize="13" fill={tColor} fontWeight="700">
         {c.name[0].toUpperCase()}
       </text>
 
@@ -99,13 +112,13 @@ const ContainerNode = ({ c, x, y, selected, onSelect, highlight }) => {
       </text>
       {/* port */}
       <text x="14" y="4" fontSize="9" fill="var(--fg-dim)" fontFamily="var(--font-mono)">
-        :{CONTAINER_PORTS[c.name] || '—'}
+        {c.port ? ':' + (c.port.length > 14 ? c.port.slice(0, 13) + '…' : c.port) : '—'}
       </text>
       {/* tag */}
-      <rect x="12" y="10" width={c.tag.length * 6 + 8} height="14" rx="3"
-        fill={tagColor} opacity="0.18" />
-      <text x="16" y="21" fontSize="8" fill={tagColor} fontFamily="var(--font-mono)" fontWeight="600">
-        {c.tag}
+      <rect x="12" y="10" width={Math.min(c.tag.length, 12) * 6 + 8} height="14" rx="3"
+        fill={tColor} opacity="0.18" />
+      <text x="16" y="21" fontSize="8" fill={tColor} fontFamily="var(--font-mono)" fontWeight="600">
+        {c.tag.length > 12 ? c.tag.slice(0, 11) + '…' : c.tag}
       </text>
 
       {/* dot status */}
@@ -159,11 +172,17 @@ const DockerTopology = () => {
   const [dragStart, setDragStart] = useStateT(null);
   const [filter, setFilter] = useStateT('all');
 
-  const containers = window.CONTAINERS;
+  const [data, reload] = useDockerTopologyData();
+  const containers = data.containers;
+  const NETWORKS_LIST = data.networks;
+  const CONTAINER_NETWORKS = data.membership;
+  const NET_COLORS = useMemoT(() => Object.fromEntries(NETWORKS_LIST.map(n => [n, netColor(NETWORKS_LIST, n)])), [NETWORKS_LIST]);
 
-  // Filtrowanie
+  // Filtrowanie ('stopped' = wszystko, co nie działa: exited, created, paused…)
   const visibleContainers = useMemoT(() =>
-    filter === 'all' ? containers : containers.filter(c => c.state === filter),
+    filter === 'all' ? containers
+      : filter === 'running' ? containers.filter(c => c.state === 'running')
+      : containers.filter(c => c.state !== 'running'),
   [filter, containers]);
 
   // Układanie kontenerów w siatce wewnątrz pasów sieciowych
@@ -200,10 +219,8 @@ const DockerTopology = () => {
     });
 
     return result;
-  }, [visibleContainers]);
+  }, [visibleContainers, NETWORKS_LIST, CONTAINER_NETWORKS, NET_COLORS]);
 
-  const totalH = NETWORKS_LIST.length * (BAND_H + BAND_PAD) + 120;
-  const totalW = Math.max(...Object.values(layout.networks).map(n => n.w), 900);
 
   // Drag pan
   const onMouseDown = (e) => {
@@ -245,6 +262,7 @@ const DockerTopology = () => {
               </button>
             ))}
           </div>
+          <button className="btn sm" onClick={reload}>Odśwież</button>
           <button className="btn sm" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>
             <Icon name="refresh" size={12} /> Reset widoku
           </button>
@@ -270,6 +288,14 @@ const DockerTopology = () => {
             onWheel={onWheel}
             onClick={() => setSelected(null)}
           >
+            {(data.loading || data.error || NETWORKS_LIST.length === 0) && (
+              <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none',
+                color: data.error ? 'var(--err)' : 'var(--fg-dim)', fontSize: 'var(--fs-sm)' }}>
+                {data.loading ? 'Ładowanie topologii…'
+                  : data.error ? 'Błąd pobierania danych Docker: ' + data.error
+                  : 'Brak kontenerów podłączonych do sieci'}
+              </div>
+            )}
             <svg ref={svgRef} width="100%" height="100%">
               <g transform={`translate(${pan.x},${pan.y}) scale(${zoom})`}>
 
@@ -377,12 +403,12 @@ const DockerTopology = () => {
               </div>
               <div className="card-body col" style={{ gap: 10, padding: '0 16px 14px' }}>
                 <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-dim)', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
-                  {selContainer.image.split('/').pop()}
+                  {String(selContainer.image || '').split('/').pop()}
                 </div>
                 <hr className="div" />
-                <KV k="Port" v={<span className="mono" style={{ fontSize: 11 }}>{CONTAINER_PORTS[selContainer.name] || '—'}</span>} />
-                <KV k="CPU" v={<span className="mono" style={{ fontSize: 11 }}>{selContainer.cpu}%</span>} />
-                <KV k="RAM" v={<span className="mono" style={{ fontSize: 11 }}>{selContainer.mem} MB</span>} />
+                <KV k="Porty" v={<span className="mono" style={{ fontSize: 11 }}>{selContainer.port || '—'}</span>} />
+                <KV k="CPU" v={<span className="mono" style={{ fontSize: 11 }}>{selContainer.stats_available ? `${selContainer.cpu}%` : '—'}</span>} />
+                <KV k="RAM" v={<span className="mono" style={{ fontSize: 11 }}>{selContainer.stats_available ? `${selContainer.mem} MB` : '—'}</span>} />
                 <KV k="Uptime" v={<span className="mono" style={{ fontSize: 11 }}>{selContainer.uptime}</span>} />
                 <hr className="div" />
                 <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-dim)', textTransform: 'uppercase', letterSpacing: '.06em', fontWeight: 500, marginBottom: 4 }}>

@@ -4,9 +4,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"nimbus/internal/sys"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+// systemdUnitRE — nazwa jednostki systemd; nie może zaczynać się od "-" (wstrzyknięcie opcji).
+var systemdUnitRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9@._:-]{0,254}$`)
+
+func validLineCount(n string) bool { v, err := strconv.Atoi(n); return err == nil && v > 0 && v <= 100000 }
 
 func (s *Server) handleDiagHealth(w http.ResponseWriter, r *http.Request) {
 	m := sys.Memory(); used := m.TotalKB - m.AvailableKB
@@ -18,6 +25,7 @@ func (s *Server) handleDiagHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDiagSystemLogs(w http.ResponseWriter, r *http.Request) {
 	n := "200"; if v := r.URL.Query().Get("n"); v != "" { n = v }
 	unit := r.URL.Query().Get("unit")
+	if !validLineCount(n) || (unit != "" && !systemdUnitRE.MatchString(unit)) { jsonErr(w, "nieprawidłowe parametry", http.StatusBadRequest); return }
 	args := []string{"-n", n, "--no-pager", "--output=short-iso"}
 	if unit != "" { args = append(args, "-u", unit) }
 	out, _ := runCmd("journalctl", args...)
@@ -28,6 +36,7 @@ func (s *Server) handleDiagSystemLogFile(w http.ResponseWriter, r *http.Request)
 	logFile := pathSuffix(r, "/api/diagnostics/system-logs/")
 	if logFile == "" { logFile = pathSuffix(r, "/diagnostics/system-logs/") }
 	n := r.URL.Query().Get("n"); if n == "" { n = "100" }
+	if !validLineCount(n) || !systemdUnitRE.MatchString(logFile) { jsonErr(w, "nieprawidłowe parametry", http.StatusBadRequest); return }
 	out, _ := runCmd("journalctl", "-u", logFile, "-n", n, "--no-pager")
 	jsonOK(w, map[string]any{"log": logFile, "lines": strings.Split(out, "\n")})
 }
@@ -50,27 +59,29 @@ func (s *Server) handleDiagSimpleLogs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDiagJournalLogs(w http.ResponseWriter, r *http.Request) {
 	n := "100"; if v := r.URL.Query().Get("n"); v != "" { n = v }
+	if !validLineCount(n) { jsonErr(w, "nieprawidłowe parametry", http.StatusBadRequest); return }
 	out, _ := runCmd("journalctl", "-n", n, "--no-pager", "--output=short-iso")
 	jsonOK(w, map[string]any{"lines": strings.Split(out, "\n")})
 }
 
 func (s *Server) handleDiagServiceStatus(w http.ResponseWriter, r *http.Request) {
 	svc := pathSuffix(r, "/api/diagnostics/service-status/")
-	out, _ := runCmd("systemctl", "status", "--no-pager", svc)
+	if !systemdUnitRE.MatchString(svc) { jsonErr(w, "nieprawidłowa nazwa usługi", http.StatusBadRequest); return }
+	out, _ := runCmd("systemctl", "status", "--no-pager", "--", svc)
 	jsonOK(w, map[string]any{"service": svc, "active": serviceActive(svc), "output": out})
 }
 
 func (s *Server) handleDiagServiceControl(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	svc := pathSuffix(r, "/api/diagnostics/service-control/")
+	if !systemdUnitRE.MatchString(svc) { jsonErr(w, "nieprawidłowa nazwa usługi", http.StatusBadRequest); return }
 	var req struct{ Action string `json:"action"` }
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	switch req.Action {
-	case "start":   runCmd("systemctl", "start", svc)
-	case "stop":    runCmd("systemctl", "stop", svc)
-	case "restart": runCmd("systemctl", "restart", svc)
-	case "enable":  runCmd("systemctl", "enable", svc)
-	case "disable": runCmd("systemctl", "disable", svc)
+	case "start", "stop", "restart", "enable", "disable":
+		if out, err := runCmd("systemctl", req.Action, "--", svc); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
+	default:
+		jsonErr(w, "nieznana akcja", http.StatusBadRequest); return
 	}
 	jsonOK(w, map[string]any{"service": svc, "active": serviceActive(svc)})
 }

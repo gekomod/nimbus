@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,9 +11,21 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"os"
 )
+
+var groupListRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}(,[a-z_][a-z0-9_-]{0,31})*$`)
+
+// validShell — powłoka musi być wpisana w /etc/shells (lub /usr/sbin/nologin, /bin/false).
+func validShell(sh string) bool {
+	if sh == "/usr/sbin/nologin" || sh == "/sbin/nologin" || sh == "/bin/false" { return true }
+	data, err := os.ReadFile("/etc/shells")
+	if err != nil { return false }
+	for _, l := range strings.Split(string(data), "\n") { if strings.TrimSpace(l) == sh { return true } }
+	return false
+}
 
 var usernameRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
@@ -181,30 +194,111 @@ func (s *Server) handleWebserverConfigSave(w http.ResponseWriter, r *http.Reques
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
+// ── Cron (crontab roota) ─────────────────────────────────────────────────────
+// ID zadania = numer linii w crontabie. Wyłączone zadania są zakomentowane
+// prefiksem cronDisabledPrefix, dzięki czemu przełączenie jest odwracalne.
+
+const cronDisabledPrefix = "#nimbus-off# "
+
+var cronMu sync.Mutex
+
+func readCrontab() ([]string, error) {
+	out, err := runCmd("crontab", "-l")
+	if err != nil {
+		// Brak crontaba to nie błąd — wcześniej komunikat "no crontab for root"
+		// trafiał do pliku jako pierwsza linia i crontab odrzucał całość.
+		if strings.Contains(out, "no crontab") { return []string{}, nil }
+		return nil, errors.New(dockerCommandError(out, err))
+	}
+	if strings.TrimSpace(out) == "" { return []string{}, nil }
+	return strings.Split(out, "\n"), nil
+}
+
+func writeCrontab(lines []string) error {
+	out, err := runCmdInput(strings.Join(lines, "\n")+"\n", "crontab", "-")
+	if err != nil { return errors.New(dockerCommandError(out, err)) }
+	return nil
+}
+
+func validCronLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.ContainsAny(line, "\r\n") { return false }
+	f := strings.Fields(line)
+	if strings.HasPrefix(f[0], "@") { return len(f) >= 2 }
+	return len(f) >= 6
+}
+
 func (s *Server) handleCronJobs(w http.ResponseWriter, r *http.Request) {
+	cronMu.Lock()
+	defer cronMu.Unlock()
 	switch r.Method {
 	case http.MethodGet:
-		out, _ := runCmd("crontab", "-l")
-		var jobs []map[string]any
-		for i, l := range strings.Split(out, "\n") {
+		lines, err := readCrontab()
+		if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		jobs := []map[string]any{}
+		for i, l := range lines {
 			l = strings.TrimSpace(l)
-			if l == "" || strings.HasPrefix(l, "#") { continue }
-			jobs = append(jobs, map[string]any{"id": i, "line": l, "enabled": true})
+			enabled := true
+			if strings.HasPrefix(l, cronDisabledPrefix) { l = strings.TrimPrefix(l, cronDisabledPrefix); enabled = false } else if l == "" || strings.HasPrefix(l, "#") { continue }
+			if !validCronLine(l) { continue } // np. zmienne środowiskowe MAILTO=...
+			jobs = append(jobs, map[string]any{"id": i, "line": l, "enabled": enabled})
 		}
 		jsonOK(w, map[string]any{"jobs": jobs})
 	case http.MethodPost:
 		var req struct{ Line string `json:"line"` }
-		json.NewDecoder(r.Body).Decode(&req)
-		cur, _ := runCmd("crontab", "-l")
-		writeFile("/tmp/nimbus_cron_tmp", cur+"\n"+req.Line+"\n")
-		runCmd("crontab", "/tmp/nimbus_cron_tmp")
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validCronLine(req.Line) { jsonErr(w, "nieprawidłowa linia cron (harmonogram + polecenie, jedna linia)", http.StatusBadRequest); return }
+		lines, err := readCrontab()
+		if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if err := writeCrontab(append(lines, strings.TrimSpace(req.Line))); err != nil { jsonErr(w, err.Error(), http.StatusBadRequest); return }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
+// handleCronJobAction — /system/cron-jobs/{id}
+//   DELETE                     usuwa zadanie
+//   PUT  {line}                zastępuje zadanie
+//   POST {action:"toggle"}     włącza/wyłącza
+//   POST {action:"run"}        uruchamia polecenie teraz (w tle)
 func (s *Server) handleCronJobAction(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(pathSuffix(r, "/system/cron-jobs/"))
+	if err != nil || id < 0 { jsonErr(w, "nieprawidłowe id zadania", http.StatusBadRequest); return }
+	var req struct{ Action, Line string }
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+	}
+	cronMu.Lock()
+	defer cronMu.Unlock()
+	lines, err := readCrontab()
+	if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+	if id >= len(lines) { jsonErr(w, "zadanie nie istnieje (lista mogła się zmienić — odśwież)", http.StatusNotFound); return }
+	cur := strings.TrimSpace(lines[id])
+	disabled := strings.HasPrefix(cur, cronDisabledPrefix)
+	job := strings.TrimPrefix(cur, cronDisabledPrefix)
+	if !validCronLine(job) { jsonErr(w, "zadanie nie istnieje", http.StatusNotFound); return }
+	switch {
+	case r.Method == http.MethodDelete:
+		lines = append(lines[:id], lines[id+1:]...)
+	case r.Method == http.MethodPut:
+		if !validCronLine(req.Line) { jsonErr(w, "nieprawidłowa linia cron", http.StatusBadRequest); return }
+		lines[id] = strings.TrimSpace(req.Line)
+		if disabled { lines[id] = cronDisabledPrefix + lines[id] }
+	case r.Method == http.MethodPost && req.Action == "toggle":
+		if disabled { lines[id] = job } else { lines[id] = cronDisabledPrefix + job }
+	case r.Method == http.MethodPost && req.Action == "run":
+		f := strings.Fields(job)
+		cmdStart := 5
+		if strings.HasPrefix(f[0], "@") { cmdStart = 1 }
+		cmd := strings.Join(f[cmdStart:], " ")
+		go runCmd("sh", "-c", cmd) // to samo, co wykonałby cron
+		jsonOK(w, map[string]string{"status": "started"})
+		return
+	default:
+		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := writeCrontab(lines); err != nil { jsonErr(w, err.Error(), http.StatusBadRequest); return }
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 
@@ -215,11 +309,12 @@ func (s *Server) handleSystemUsers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var req struct { Username, Password, Shell, Groups string }
 		if json.NewDecoder(r.Body).Decode(&req) != nil || !validUsername(req.Username) { jsonErr(w,"nieprawidłowa nazwa użytkownika",400);return }
+		if (req.Shell != "" && !validShell(req.Shell)) || (req.Groups != "" && !groupListRE.MatchString(req.Groups)) { jsonErr(w, "nieprawidłowa powłoka lub lista grup", http.StatusBadRequest); return }
 		args := []string{"-m"}
 		if req.Shell != "" { args = append(args, "-s", req.Shell) }
 		if req.Groups != "" { args = append(args, "-G", req.Groups) }
 		args = append(args, req.Username)
-		if _, err := runCmd("useradd", args...); err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		if out, err := runCmd("useradd", args...); err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
 		if req.Password != "" { if out,err:=runCmdInput(req.Username+":"+req.Password+"\n","chpasswd");err!=nil{jsonErr(w,out,500);return} }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
@@ -236,10 +331,11 @@ func (s *Server) handleSystemUserAction(w http.ResponseWriter, r *http.Request) 
 		jsonOK(w, map[string]string{"status": "ok"})
 	case http.MethodPut:
 		var req struct { Password, Groups, Shell string }
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
+		if (req.Shell != "" && !validShell(req.Shell)) || (req.Groups != "" && !groupListRE.MatchString(req.Groups)) || strings.ContainsAny(req.Password, "\r\n") { jsonErr(w, "nieprawidłowe hasło, powłoka lub lista grup", http.StatusBadRequest); return }
 		if req.Password != "" { if out,err:=runCmdInput(uname+":"+req.Password+"\n","chpasswd");err!=nil{jsonErr(w,out,500);return} }
-		if req.Groups != "" { runCmd("usermod", "-G", req.Groups, uname) }
-		if req.Shell != "" { runCmd("usermod", "-s", req.Shell, uname) }
+		if req.Groups != "" { if out, err := runCmd("usermod", "-G", req.Groups, "--", uname); err != nil { jsonErr(w, dockerCommandError(out, err), 500); return } }
+		if req.Shell != "" { if out, err := runCmd("usermod", "-s", req.Shell, "--", uname); err != nil { jsonErr(w, dockerCommandError(out, err), 500); return } }
 		jsonOK(w, map[string]string{"status": "ok"})
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -262,12 +358,12 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	jsonOK(w, map[string]string{"status": "ok", "id": strconv.FormatInt(time.Now().Unix(), 10)})
+jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
 }
 func (s *Server) handleBackupList(w http.ResponseWriter, r *http.Request)    { jsonOK(w, map[string]any{"backups": []any{}}) }
 func (s *Server) handleBackupHistory(w http.ResponseWriter, r *http.Request) { jsonOK(w, map[string]any{"history": []any{}}) }
-func (s *Server) handleBackupSchedule(w http.ResponseWriter, r *http.Request) { jsonOK(w, map[string]string{"status": "ok"}) }
-func (s *Server) handleBackupDelete(w http.ResponseWriter, r *http.Request)   { jsonOK(w, map[string]string{"status": "ok"}) }
+func (s *Server) handleBackupSchedule(w http.ResponseWriter, r *http.Request) { jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented) }
+func (s *Server) handleBackupDelete(w http.ResponseWriter, r *http.Request)   { jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented) }
 
 // handlePublicStatus — publiczny endpoint bez auth, tylko dla strony logowania.
 // Zwraca minimalny zestaw: hostname, uptime, IP głównego interfejsu, kernel.

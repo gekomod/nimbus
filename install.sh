@@ -427,6 +427,7 @@ After=network-online.target nimbus.service
 [Service]
 Type=simple
 User=root
+Environment=NIMBUS_PORT=$PORT
 ExecStart=$NIMBUS_DL_BIN \\
     -port 9797 \\
     -localhost \\

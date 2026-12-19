@@ -623,9 +623,16 @@ func collectProcs(s1, s2 CPUSample) []Process {
 	return procs
 }
 
-var uidCache = map[int]string{}
+// uidCache jest używany równolegle przez wiele żądań HTTP — bez blokady
+// współbieżny zapis kończy proces błędem "concurrent map writes".
+var (
+	uidCache   = map[int]string{}
+	uidCacheMu sync.Mutex
+)
 
 func uidToName(uid int) string {
+	uidCacheMu.Lock()
+	defer uidCacheMu.Unlock()
 	if name, ok := uidCache[uid]; ok {
 		return name
 	}
@@ -633,17 +640,14 @@ func uidToName(uid int) string {
 	if err != nil {
 		return strconv.Itoa(uid)
 	}
+	name := strconv.Itoa(uid)
 	for _, line := range strings.Split(string(data), "\n") {
 		parts := strings.Split(line, ":")
-		if len(parts) < 4 {
-			continue
-		}
-		if parts[2] == strconv.Itoa(uid) {
-			uidCache[uid] = parts[0]
-			return parts[0]
+		if len(parts) >= 4 && parts[2] == strconv.Itoa(uid) {
+			name = parts[0]
+			break
 		}
 	}
-	name := strconv.Itoa(uid)
 	uidCache[uid] = name
 	return name
 }

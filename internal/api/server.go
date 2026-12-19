@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -766,6 +767,10 @@ func (s *Server) auth_(next http.HandlerFunc) http.HandlerFunc {
 			jsonErr(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if !sameOriginRequest(r) {
+			jsonErr(w, "cross-site request blocked", http.StatusForbidden)
+			return
+		}
 		next(w, r)
 	}
 }
@@ -788,12 +793,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip := clientIP(r.RemoteAddr)
+	if logins.blocked(ip) {
+		jsonErr(w, "Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za 15 minut.", http.StatusTooManyRequests)
+		return
+	}
 	token, userInfo, err := s.auth.Login(req.Username, req.Password)
+	if errors.Is(err, auth.ErrNotAdmin) {
+		jsonErr(w, "Konto nie ma uprawnień administratora (wymagana grupa sudo, wheel, admin lub nimbus).", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		// Celowo nie ujawniamy czy użytkownik istnieje
+		logins.fail(ip)
 		jsonErr(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
+	logins.reset(ip)
 
 	// Jeśli użytkownik ma 2FA — nie twórz sesji, zwróć needs_2fa
 	// token jest tymczasowy — zostanie zamieniony na sesję po weryfikacji kodu
@@ -834,7 +850,10 @@ func (s *Server) handleVerifyTOTP(w http.ResponseWriter, r *http.Request) {
 		TmpToken string `json:"tmp_token"`
 		Code     string `json:"code"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonErr(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	if req.TmpToken == "" || req.Code == "" {
 		jsonErr(w, "tmp_token i code są wymagane", http.StatusBadRequest)
 		return
@@ -849,6 +868,8 @@ func (s *Server) handleVerifyTOTP(w http.ResponseWriter, r *http.Request) {
 
 	// Weryfikuj kod TOTP
 	if !totpVerify(username, req.Code) {
+		// Po 5 błędnych kodach token tymczasowy przepada — trzeba zalogować się od nowa.
+		totpPendingFail(req.TmpToken)
 		jsonErr(w, "invalid_totp", http.StatusUnauthorized)
 		return
 	}
@@ -935,6 +956,14 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := os.Stat(clean)
 	if err != nil || info.IsDir() {
+		// Nieistniejący endpoint API nie może zwracać index.html z kodem 200 —
+		// frontend uznawał wtedy wywołanie za udane.
+		for _, prefix := range []string{"/api/", "/services/", "/network/", "/system/", "/terminal/"} {
+			if strings.HasPrefix(r.URL.Path, prefix) {
+				jsonErr(w, "nieznany endpoint: "+r.URL.Path, http.StatusNotFound)
+				return
+			}
+		}
 		http.ServeFile(w, r, filepath.Join(s.cfg.WebDir, "index.html"))
 		return
 	}
@@ -950,11 +979,13 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	// Gzip jeśli klient obsługuje
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		if strings.HasSuffix(clean, ".js") || strings.HasSuffix(clean, ".css") {
-			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("Vary", "Accept-Encoding")
-			// Sprawdź czy jest skompresowana wersja
+			// Wersja .gz tylko gdy istnieje i nie jest starsza od pliku źródłowego
+			// (po "make js-dev" serwowany był nieaktualny bundle, a przy braku .gz
+			// zwykły plik szedł z nagłówkiem gzip i strona się psuła).
 			gzPath := clean + ".gz"
-			if _, err := os.Stat(gzPath); err == nil {
+			if gz, err := os.Stat(gzPath); err == nil && !gz.ModTime().Before(info.ModTime()) {
+				w.Header().Set("Content-Encoding", "gzip")
 				if strings.HasSuffix(clean, ".js") {
 					w.Header().Set("Content-Type", "application/javascript")
 				} else {

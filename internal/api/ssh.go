@@ -5,13 +5,14 @@ import (
     "net/http"
     "os"
     "path/filepath"
+    "strconv"
     "strings"
     "fmt"
 )
 
 // handleSSHStatus - GET /services/ssh/status
 func (s *Server) handleSSHStatus(w http.ResponseWriter, r *http.Request) {
-    active := serviceActive("sshd")
+    active := serviceActive(sshUnit())
     
     // Pobierz port SSH
     port := "22"
@@ -23,8 +24,16 @@ func (s *Server) handleSSHStatus(w http.ResponseWriter, r *http.Request) {
     // Sprawdź konfigurację
     passAuth := sshConfigBool("PasswordAuthentication", "yes")
     rootLogin := sshConfigBool("PermitRootLogin", "prohibit-password")
-    sftpEnabled := !sshConfigBool("Subsystem", "sftp")
+    sftpEnabled := sshConfigBool("Subsystem", "sftp") // wcześniej odwrócone
     x11Forward := sshConfigBool("X11Forwarding", "yes")
+    // Konfiguracja efektywna (uwzględnia sshd_config.d/*.conf) ma pierwszeństwo.
+    if eff := sshEffectiveConfig(); len(eff) > 0 {
+        if v := eff["port"]; v != "" { port = v }
+        passAuth = eff["passwordauthentication"] == "yes"
+        rootLogin = eff["permitrootlogin"] != "" && eff["permitrootlogin"] != "no"
+        x11Forward = eff["x11forwarding"] == "yes"
+        sftpEnabled = strings.HasPrefix(eff["subsystem"], "sftp")
+    }
     
     jsonOK(w, map[string]any{
         "active":         active,
@@ -46,12 +55,16 @@ func (s *Server) handleSSHToggle(w http.ResponseWriter, r *http.Request) {
     var req struct {
         Enable bool `json:"enable"`
     }
-    json.NewDecoder(r.Body).Decode(&req)
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        jsonErr(w, "invalid request", http.StatusBadRequest)
+        return
+    }
     
-    if req.Enable {
-        runCmd("systemctl", "enable", "--now", "sshd")
-    } else {
-        runCmd("systemctl", "disable", "--now", "sshd")
+    action := "disable"
+    if req.Enable { action = "enable" }
+    if out, err := runCmd("systemctl", action, "--now", sshUnit()); err != nil {
+        jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError)
+        return
     }
     
     jsonOK(w, map[string]string{"status": "ok"})
@@ -72,28 +85,43 @@ func (s *Server) handleSSHConfig(w http.ResponseWriter, r *http.Request) {
             SFTPEnabled   *bool  `json:"sftp_enabled"`
             X11Forwarding *bool  `json:"x11_forwarding"`
         }
-        json.NewDecoder(r.Body).Decode(&req)
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+            jsonErr(w, "invalid request", http.StatusBadRequest)
+            return
+        }
         
+        settings := map[string]string{}
         if req.Port != "" {
-            sshConfigSet("Port", req.Port)
+            n, err := strconv.Atoi(strings.TrimSpace(req.Port))
+            if err != nil || n < 1 || n > 65535 {
+                jsonErr(w, "port musi być liczbą 1–65535", http.StatusBadRequest)
+                return
+            }
+            settings["Port"] = strconv.Itoa(n)
         }
         if req.PasswordAuth != nil {
             val := "no"
             if *req.PasswordAuth { val = "yes" }
-            sshConfigSet("PasswordAuthentication", val)
+            settings["PasswordAuthentication"] = val
         }
         if req.RootLogin != nil {
             val := "no"
             if *req.RootLogin { val = "prohibit-password" }
-            sshConfigSet("PermitRootLogin", val)
+            settings["PermitRootLogin"] = val
         }
         if req.X11Forwarding != nil {
             val := "no"
             if *req.X11Forwarding { val = "yes" }
-            sshConfigSet("X11Forwarding", val)
+            settings["X11Forwarding"] = val
         }
-        
-        runCmd("systemctl", "reload", "sshd")
+        if err := sshApplySettings(settings); err != nil {
+            jsonErr(w, err.Error(), http.StatusBadRequest)
+            return
+        }
+        if out, err := runCmd("systemctl", "reload", sshUnit()); err != nil {
+            jsonErr(w, "konfiguracja zapisana, ale przeładowanie SSH nie powiodło się: "+dockerCommandError(out, err), http.StatusInternalServerError)
+            return
+        }
         jsonOK(w, map[string]string{"status": "ok"})
         
     default:
@@ -113,10 +141,22 @@ func (s *Server) handleSSHKeys(w http.ResponseWriter, r *http.Request) {
             User string `json:"user"`
             Key  string `json:"key"`
         }
-        json.NewDecoder(r.Body).Decode(&req)
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+            jsonErr(w, "invalid request", http.StatusBadRequest)
+            return
+        }
+        req.Key = strings.TrimSpace(req.Key)
         
         if req.User == "" || req.Key == "" {
             jsonErr(w, "user and key required", http.StatusBadRequest)
+            return
+        }
+        if req.User != "root" && !validUsername(req.User) {
+            jsonErr(w, "nieprawidłowa nazwa użytkownika", http.StatusBadRequest)
+            return
+        }
+        if strings.ContainsAny(req.Key, "\r\n") || len(strings.Fields(req.Key)) < 2 || !strings.Contains(strings.Fields(req.Key)[0], "ssh-") && !strings.HasPrefix(req.Key, "ecdsa-") && !strings.HasPrefix(req.Key, "sk-") {
+            jsonErr(w, "nieprawidłowy klucz publiczny (jedna linia, np. ssh-ed25519 AAAA… komentarz)", http.StatusBadRequest)
             return
         }
         
@@ -137,10 +177,13 @@ func (s *Server) handleSSHKeys(w http.ResponseWriter, r *http.Request) {
         }
         defer f.Close()
         
-        f.WriteString(req.Key + "\n")
+        if _, err := f.WriteString(req.Key + "\n"); err != nil {
+            jsonErr(w, err.Error(), http.StatusInternalServerError)
+            return
+        }
         
         if req.User != "root" {
-            runCmd("chown", "-R", req.User+":"+req.User, sshDir)
+            runCmd("chown", "-R", "--", req.User+":"+req.User, sshDir)
         }
         
         jsonOK(w, map[string]string{"status": "ok"})
@@ -159,9 +202,24 @@ func (s *Server) handleSSHKeyDelete(w http.ResponseWriter, r *http.Request) {
     
     var req struct {
         User      string `json:"user"`
+        Key       string `json:"key"`
         KeyPrefix string `json:"key_prefix"`
     }
-    json.NewDecoder(r.Body).Decode(&req)
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        jsonErr(w, "invalid request", http.StatusBadRequest)
+        return
+    }
+    if req.User != "root" && !validUsername(req.User) {
+        jsonErr(w, "nieprawidłowa nazwa użytkownika", http.StatusBadRequest)
+        return
+    }
+    req.Key, req.KeyPrefix = strings.TrimSpace(req.Key), strings.TrimSpace(req.KeyPrefix)
+    // Pusty prefiks usuwał WSZYSTKIE klucze (również roota), a 20-znakowy prefiks
+    // jest wspólny dla wszystkich kluczy tego samego typu.
+    if req.Key == "" && len(req.KeyPrefix) < 20 {
+        jsonErr(w, "podaj pełny klucz do usunięcia", http.StatusBadRequest)
+        return
+    }
     
     userHome := "/home/" + req.User
     if req.User == "root" {
@@ -182,17 +240,32 @@ func (s *Server) handleSSHKeyDelete(w http.ResponseWriter, r *http.Request) {
     
     lines := strings.Split(string(data), "\n")
     var filtered []string
+    matches := 0
     for _, line := range lines {
         line = strings.TrimSpace(line)
         if line == "" {
             continue
         }
-        if !strings.HasPrefix(line, req.KeyPrefix) {
+        match := (req.Key != "" && line == req.Key) || (req.Key == "" && strings.HasPrefix(line, req.KeyPrefix))
+        if match {
+            matches++
+        } else {
             filtered = append(filtered, line)
         }
     }
+    if matches == 0 {
+        jsonErr(w, "nie znaleziono klucza", http.StatusNotFound)
+        return
+    }
+    if req.Key == "" && matches > 1 {
+        jsonErr(w, "prefiks pasuje do wielu kluczy — podaj pełny klucz", http.StatusConflict)
+        return
+    }
     
-    os.WriteFile(authFile, []byte(strings.Join(filtered, "\n")+"\n"), 0600)
+    if err := os.WriteFile(authFile, []byte(strings.Join(filtered, "\n")+"\n"), 0600); err != nil {
+        jsonErr(w, err.Error(), http.StatusInternalServerError)
+        return
+    }
     
     jsonOK(w, map[string]string{"status": "ok"})
 }
@@ -318,32 +391,65 @@ func sshConfigBool(key, defaultValue string) bool {
     return false
 }
 
-func sshConfigSet(key, value string) {
-    config, err := os.ReadFile("/etc/ssh/sshd_config")
-    if err != nil {
-        return
-    }
-    
-    lines := strings.Split(string(config), "\n")
-    found := false
-    
-    for i, line := range lines {
-        trimmed := strings.TrimSpace(line)
-        if strings.HasPrefix(trimmed, "#") {
-            continue
-        }
-        if strings.HasPrefix(trimmed, key+" ") || strings.HasPrefix(trimmed, key+"\t") {
-            lines[i] = key + " " + value
-            found = true
-            break
+// sshUnit — na Debianie/Ubuntu usługa nazywa się "ssh", na RHEL/Arch "sshd".
+func sshUnit() string {
+    if _, err := os.Stat("/lib/systemd/system/ssh.service"); err == nil { return "ssh" }
+    if _, err := os.Stat("/usr/lib/systemd/system/ssh.service"); err == nil { return "ssh" }
+    return "sshd"
+}
+
+// sshEffectiveConfig zwraca konfigurację efektywną z "sshd -T" (klucze małymi literami).
+func sshEffectiveConfig() map[string]string {
+    cfg := map[string]string{}
+    out, err := runCmd("sshd", "-T")
+    if err != nil { return cfg }
+    for _, l := range strings.Split(out, "\n") {
+        if k, v, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
+            if _, dup := cfg[k]; !dup { cfg[k] = v }
         }
     }
-    
-    if !found {
-        lines = append(lines, key+" "+value)
+    return cfg
+}
+
+// sshApplySettings zapisuje ustawienia i weryfikuje je "sshd -t"; przy błędzie przywraca
+// poprzedni plik, żeby nie odciąć dostępu po restarcie sshd. Gdy sshd_config ma
+// "Include sshd_config.d/*.conf" (Ubuntu), obowiązuje PIERWSZA wartość — wtedy zapisujemy
+// do sshd_config.d/00-nimbus.conf, który jest wczytywany przed innymi plikami.
+func sshApplySettings(settings map[string]string) error {
+    if len(settings) == 0 { return nil }
+    const mainPath = "/etc/ssh/sshd_config"
+    path := mainPath
+    if main, err := os.ReadFile(mainPath); err == nil {
+        for _, l := range strings.Split(string(main), "\n") {
+            if t := strings.TrimSpace(l); strings.HasPrefix(t, "Include") && strings.Contains(t, "sshd_config.d") {
+                path = "/etc/ssh/sshd_config.d/00-nimbus.conf"
+                os.MkdirAll("/etc/ssh/sshd_config.d", 0755)
+                break
+            }
+        }
     }
-    
-    os.WriteFile("/etc/ssh/sshd_config", []byte(strings.Join(lines, "\n")), 0644)
+    old, readErr := os.ReadFile(path)
+    lines := []string{}
+    if readErr == nil { lines = strings.Split(strings.TrimRight(string(old), "\n"), "\n") }
+    for key, value := range settings {
+        found := false
+        for i, line := range lines {
+            t := strings.TrimSpace(line)
+            if strings.HasPrefix(t, "#") { continue }
+            if strings.HasPrefix(t, key+" ") || strings.HasPrefix(t, key+"\t") {
+                lines[i] = key + " " + value
+                found = true
+                break
+            }
+        }
+        if !found { lines = append(lines, key+" "+value) }
+    }
+    if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil { return err }
+    if out, err := runCmd("sshd", "-t"); err != nil {
+        if readErr == nil { os.WriteFile(path, old, 0644) } else { os.Remove(path) }
+        return fmt.Errorf("sshd -t odrzucił konfigurację, przywrócono poprzednią: %s", dockerCommandError(out, err))
+    }
+    return nil
 }
 
 func getSSHAuthorizedKeys() []map[string]any {

@@ -578,6 +578,8 @@ const NfsClientTab = () => {
   const [mounting,    setMounting]   = React.useState(false);
   const [mountError,  setMountError] = React.useState('');
   const pollRef = React.useRef(null);
+  // Zatrzymaj odpytywanie skanu przy odmontowaniu komponentu
+  React.useEffect(() => () => clearInterval(pollRef.current), []);
 
   React.useEffect(() => {
     loadMounts();
@@ -641,17 +643,30 @@ const NfsClientTab = () => {
       });
 
       if (!r || !r.ok) {
+        const d = await r?.json().catch(()=>null);
+        window.toast?.error('Nie udało się rozpocząć skanowania: ' + (d?.error || `HTTP ${r?.status}`));
         setScanning(false);
         return;
       }
       const d = await r.json().catch(()=>null);
       setTotal(d?.total || 254);
 
+      clearInterval(pollRef.current);
+      let failures = 0;
+      const fail = () => {
+        // Po kilku kolejnych błędach przestań odpytywać zamiast kręcić się w nieskończoność
+        if (++failures >= 5) {
+          clearInterval(pollRef.current);
+          setScanning(false);
+          window.toast?.error('Utracono połączenie ze skanowaniem sieci');
+        }
+      };
       pollRef.current = setInterval(async () => {
         try {
           const s = await fetch('/api/nfs/scan-network-status', {credentials:'include'});
-          if (!s || !s.ok) return;
+          if (!s || !s.ok) { fail(); return; }
           const data = await s.json();
+          failures = 0;
           setProgress(data.progress || 0);
           setScanned(Math.round((data.progress||0) * (data.total||254) / 100));
           if (data.results) setFound(data.results);
@@ -662,7 +677,7 @@ const NfsClientTab = () => {
             setProgress(100);
             setScanned(data.total || 254);
           }
-        } catch(e) {}
+        } catch(e) { fail(); }
       }, 600);
     } catch(e) {
       setScanning(false);

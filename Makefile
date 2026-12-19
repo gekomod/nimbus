@@ -56,10 +56,13 @@ js-dev: ## Skompiluj JSX z source mapami (development)
 		--external:react-dom \
 		--define:process.env.NODE_ENV='"development"' \
 		--outfile=$(BUNDLE)
+	@# Usuń stare .gz z buildu produkcyjnego — inaczej serwer serwuje nieaktualny bundle
+	@rm -f $(BUNDLE).gz $(STATIC)/styles.css.gz
 	@printf "✓  $(BUNDLE) + $(BUNDLE).map\n"
 
 watch: ## Nasłuchuj zmian JSX i przebudowuj automatycznie
 	@echo "👁   Watch mode — Ctrl+C aby zatrzymać"
+	@rm -f $(BUNDLE).gz $(STATIC)/styles.css.gz
 	@esbuild $(ENTRY) \
 		--bundle \
 		--sourcemap \
