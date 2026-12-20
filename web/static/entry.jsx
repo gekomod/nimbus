@@ -42,6 +42,7 @@ import './screens-dupes.jsx';
 import './screens-push.jsx';
 import './screens-quickactions.jsx';
 import './screens-ransomware.jsx';
+import './screens-netdevices.jsx';
 import './screens-monitor.jsx';
 import './screens-wol.jsx';
 import './screens-vpn.jsx';

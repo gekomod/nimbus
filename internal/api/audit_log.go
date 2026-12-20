@@ -105,7 +105,7 @@ var auditAreas = map[string]string{
 	"services": "Usługi", "settings": "Ustawienia panelu", "share-links": "Linki do udostępniania", "startup": "Autostart",
 	"storage": "Dyski i pule", "mounts": "Dyski i pule", "zfs": "ZFS", "sync": "Synchronizacja", "system": "System",
 	"system-restart": "System", "system-shutdown": "System", "totp": "Logowanie", "ups": "UPS", "vpn": "VPN",
-	"weekly-report": "Raport tygodniowy", "self-update": "Aktualizacja panelu", "panel-users": "Konta ograniczone", "space": "Co zajmuje miejsce", "monitor": "Monitor dostępności", "wol": "Wake-on-LAN", "dupes": "Duplikaty plików", "push": "Powiadomienia na telefon", "quick-actions": "Szybkie akcje", "ransomware": "Ochrona przed ransomware", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
+	"weekly-report": "Raport tygodniowy", "self-update": "Aktualizacja panelu", "panel-users": "Konta ograniczone", "space": "Co zajmuje miejsce", "monitor": "Monitor dostępności", "wol": "Wake-on-LAN", "dupes": "Duplikaty plików", "push": "Powiadomienia na telefon", "quick-actions": "Szybkie akcje", "ransomware": "Ochrona przed ransomware", "net-devices": "Urządzenia w sieci", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
 }
 
 var auditPaths = map[string]string{

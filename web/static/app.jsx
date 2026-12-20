@@ -228,6 +228,7 @@ const SCREENS = {
   weeklyreport: { title: 'Raport tygodniowy', sub: 'Podsumowanie stanu serwera raz w tygodniu', comp: () => <window.WeeklyReport/>, crumbs: ['nimbus','System','Raport tygodniowy'] },
   configbackup: { title: 'Eksport / import konfiguracji', sub: 'Ustawienia panelu i usług w jednym pliku', comp: () => <window.ConfigBackup/>, crumbs: ['nimbus','System','Eksport / import konfiguracji'] },
   power:     { title: 'Oszczędzanie energii', sub: 'Usypianie dysków · tryb procesora · wyłączanie na noc', comp: () => <window.PowerSaving/>, crumbs: ['nimbus','System','Oszczędzanie energii'] },
+  netdevices: { title: 'Urządzenia w sieci', sub: 'Co jest podłączone do sieci · powiadomienie o nowym urządzeniu', comp: () => <window.NetDevices/>, crumbs: ['nimbus','Sieć','Urządzenia w sieci'] },
   wol:       { title: 'Wake-on-LAN', sub: 'Włączanie komputerów w sieci jednym kliknięciem', comp: () => <window.WakeOnLan/>, crumbs: ['nimbus','Sieć','Wake-on-LAN'] },
   monitor:   { title: 'Monitor dostępności', sub: 'Strony, porty i urządzenia w sieci · alarm, gdy przestaną odpowiadać', comp: () => <window.AvailabilityMonitor/>, crumbs: ['nimbus','Sieć','Monitor dostępności'] },
   dupes:     { title: 'Duplikaty plików', sub: 'Pliki o identycznej zawartości w kilku miejscach · kopie do kosza', comp: () => <window.DupeFinder/>, crumbs: ['nimbus','Magazyn','Duplikaty plików'] },

@@ -688,6 +688,8 @@ func (s *Server) routes() {
 	a("/api/quick-actions/", s.handleQuickActions)
 	a("/api/ransomware", s.handleRansomware)
 	a("/api/ransomware/", s.handleRansomware)
+	a("/api/net-devices", s.handleNetDevices)
+	a("/api/net-devices/", s.handleNetDevices)
 	a("/api/push/", s.handlePush)
 	a("/api/dupes/", s.handleDupes)
 	a("/api/wol/", s.handleWoL)
