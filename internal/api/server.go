@@ -122,6 +122,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/logout", s.handleLogout)
 	s.mux.HandleFunc("/api/check-auth", s.handleCheckAuth)
 	s.mux.HandleFunc("/api/status", s.handlePublicStatus) // bez auth — dla strony logowania
+	s.mux.HandleFunc("/s/", s.handleSharePublic)           // bez auth — linki do udostępnionych plików
 
 	a := func(p string, fn http.HandlerFunc) { s.mux.HandleFunc(p, s.auth_(fn)) }
 
@@ -706,6 +707,8 @@ func (s *Server) routes() {
 	a("/api/files/download", s.handleFilesDownload)
 	a("/api/files/upload", s.handleFilesUpload)
 	a("/api/files/mounts", s.handleFilesMounts)
+	a("/api/share-links", s.handleShareLinks)
+	a("/api/share-links/", s.handleShareLinks)
 
 	// ZFS pool create
 	a("/api/zfs/pool/create", s.discOperation("zfs.create"))

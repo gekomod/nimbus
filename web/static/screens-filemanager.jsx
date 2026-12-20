@@ -118,6 +118,81 @@ const RenameDialog = ({ file, dir, onClose, onRenamed }) => {
 };
 
 // Destination browser uses the same authenticated file listing as the workspace.
+// ── Linki do udostępniania ───────────────────────────────────────────────────
+const SL_STATE = {active:['ok','aktywny'], expired:['','wygasł'], exhausted:['','limit pobrań'], missing:['err','brak pliku']};
+const slWhen = t => t && !t.startsWith('0001') ? new Date(t).toLocaleString('pl-PL',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : null;
+const ShareLinksDialog = ({ target, onClose }) => {
+  const [links,setLinks]=React.useState(null),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false),[fresh,setFresh]=React.useState('');
+  const [form,setForm]=React.useState({expires_days:7,password:'',max_downloads:0,usePw:false,useLimit:false});
+  const load=React.useCallback(async()=>{
+    const r=await fetch('/api/share-links'+(target?'?path='+encodeURIComponent(target.path):''),{credentials:'include'});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.error){setError(d.error||'HTTP '+r.status);setLinks([]);return;}
+    setLinks(d.links||[]);
+  },[target]);
+  React.useEffect(()=>{load();},[load]);
+  const full=l=>location.origin+l.url;
+  const copy=async l=>{try{await navigator.clipboard.writeText(full(l));window.toast?.success('Link skopiowany');}catch{window.toast?.error('Nie udało się skopiować — zaznacz link i skopiuj ręcznie');}};
+  const create=async()=>{
+    setBusy(true);setError('');
+    try{
+      const r=await fetch('/api/share-links',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({path:target.path,expires_days:Number(form.expires_days),password:form.usePw?form.password:'',max_downloads:form.useLimit?Number(form.max_downloads)||0:0})});
+      const d=await r.json().catch(()=>({}));
+      if(!r.ok||d.error)throw new Error(d.error||'HTTP '+r.status);
+      setFresh(d.link.id);setForm(f=>({...f,password:''}));await load();copy(d.link);
+    }catch(e){setError(e.message);}finally{setBusy(false);}
+  };
+  const remove=async l=>{
+    setError('');
+    const r=await fetch('/api/share-links/'+l.id,{method:'DELETE',credentials:'include'});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.error){setError(d.error||'HTTP '+r.status);return;}
+    window.toast?.success('Link usunięty — przestał działać');load();
+  };
+  const inp={background:'var(--bg-2)',border:'1px solid var(--line-strong)',borderRadius:5,padding:'6px 10px',color:'var(--fg)',fontSize:'var(--fs-sm)'};
+  const canCreate=target&&!busy&&(!form.usePw||[...form.password].length>=4)&&(!form.useLimit||Number(form.max_downloads)>0);
+  return <Modal title={target?'Udostępnij: '+target.name:'Udostępnione linki'} sub={target?target.path:'Wszystkie linki do plików i folderów'} onClose={onClose} width={640}
+    footer={<div className="row gap-sm" style={{marginLeft:'auto'}}><button className="btn sm" onClick={onClose}>Zamknij</button>{target&&<button className="btn sm primary" disabled={!canCreate} onClick={create}>{busy?'Tworzenie…':'Utwórz link'}</button>}</div>}>
+    <div className="col" style={{gap:12}}>
+      {target&&<>
+        <div style={{fontSize:'var(--fs-sm)'}}>Każdy, kto ma link, może pobrać {target.is_dir?'ten folder (pliki osobno albo całość jako ZIP)':'ten plik'} — bez konta w panelu. Link działa tylko, jeśli panel jest dostępny z zewnątrz pod tym adresem.</div>
+        <div className="row" style={{gap:10,flexWrap:'wrap',alignItems:'center'}}>
+          <label className="row" style={{gap:6,alignItems:'center',fontSize:'var(--fs-sm)'}}>Ważny
+            <select style={inp} value={form.expires_days} onChange={e=>setForm(f=>({...f,expires_days:Number(e.target.value)}))}>
+              <option value={1}>1 dzień</option><option value={7}>7 dni</option><option value={30}>30 dni</option><option value={90}>90 dni</option><option value={0}>bez daty wygaśnięcia</option>
+            </select></label>
+        </div>
+        <div className="row" style={{gap:10,flexWrap:'wrap',alignItems:'center'}}>
+          <label className="row" style={{gap:6,cursor:'pointer',fontSize:'var(--fs-sm)'}}><input type="checkbox" checked={form.usePw} onChange={e=>setForm(f=>({...f,usePw:e.target.checked}))}/> Hasło</label>
+          {form.usePw&&<input style={{...inp,width:200}} type="text" autoComplete="off" placeholder="co najmniej 4 znaki" aria-label="Hasło do linku" value={form.password} onChange={e=>setForm(f=>({...f,password:e.target.value}))}/>}
+          <label className="row" style={{gap:6,cursor:'pointer',fontSize:'var(--fs-sm)',marginLeft:8}}><input type="checkbox" checked={form.useLimit} onChange={e=>setForm(f=>({...f,useLimit:e.target.checked,max_downloads:f.max_downloads||10}))}/> Limit pobrań</label>
+          {form.useLimit&&<input style={{...inp,width:80}} type="number" min="1" aria-label="Limit pobrań" value={form.max_downloads} onChange={e=>setForm(f=>({...f,max_downloads:e.target.value}))}/>}
+        </div>
+      </>}
+      {error&&<div role="alert" style={{color:'var(--err)',fontSize:'var(--fs-sm)'}}>{error}</div>}
+      {links===null?<div className="dim">Wczytywanie…</div>:links.length===0?<div className="dim" style={{fontSize:'var(--fs-sm)'}}>{target?'Ten element nie ma jeszcze linków.':'Nie ma udostępnionych linków.'}</div>:
+        <div className="col" style={{gap:8}}>{target&&<div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)'}}>Linki do tego elementu</div>}
+          {links.map(l=>{const st=SL_STATE[l.state]||['',l.state];return <div key={l.id} style={{border:'1px solid '+(l.id===fresh?'var(--accent)':'var(--line)'),borderRadius:8,padding:'8px 10px'}}>
+            <div className="row" style={{gap:8,alignItems:'center',flexWrap:'wrap'}}>
+              <span className={'badge '+st[0]}>{st[1]}</span>
+              {!target&&<span style={{fontWeight:500}}>{l.is_dir?'📁 ':'📄 '}{l.name}</span>}
+              <input readOnly className="mono" aria-label="Adres linku" value={full(l)} onFocus={e=>e.target.select()} style={{...inp,flex:1,minWidth:200,fontSize:'var(--fs-xs)'}}/>
+              <button className="btn sm" onClick={()=>copy(l)}>Kopiuj</button>
+              <button className="btn sm danger" onClick={()=>remove(l)}>Usuń</button>
+            </div>
+            <div className="dim" style={{fontSize:'var(--fs-xs)',marginTop:4}}>
+              {!target&&<span className="mono">{l.path} · </span>}
+              {l.expires&&!l.expires.startsWith('0001')?'ważny do '+slWhen(l.expires):'bez daty wygaśnięcia'}
+              {l.has_password&&' · z hasłem'}
+              {' · pobrano '+l.downloads+(l.max_downloads?' z '+l.max_downloads:'')+' razy'}
+              {slWhen(l.last_access)&&' · ostatnio '+slWhen(l.last_access)}
+            </div></div>;})}
+        </div>}
+    </div>
+  </Modal>;
+};
+
 const MoveDialog = ({paths,initial,onClose,onMoved}) => {
   const [destination,setDestination]=React.useState(initial),[browse,setBrowse]=React.useState(initial),[folders,setFolders]=React.useState([]),[loading,setLoading]=React.useState(false),[busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),[results,setResults]=React.useState(null);
   React.useEffect(()=>{let alive=true;setLoading(true);setError('');apiGet('/api/files/list?path='+encodeURIComponent(browse)).then(r=>{if(!alive)return;setLoading(false);if(r.error){setError(r.error);setFolders([])}else setFolders((r.entries||[]).filter(f=>f.is_dir))});return()=>{alive=false}},[browse]);
@@ -159,6 +234,7 @@ const FileManager = () => {
   const [permsFor,     setPermsFor]     = React.useState(null);
   const [previewFor,   setPreviewFor]   = React.useState(null);
   const [renameFor,    setRenameFor]    = React.useState(null);
+  const [shareFor,     setShareFor]     = React.useState(undefined); // undefined = zamknięte, null = wszystkie linki
   const [newFolderDlg, setNewFolderDlg] = React.useState(false);
   const [uploading,    setUploading]    = React.useState(false);
   const fileInputRef = React.useRef(null);
@@ -277,17 +353,18 @@ const FileManager = () => {
     {permsFor&&<PermsDialog file={permsFor} dir={path} onClose={()=>setPermsFor(null)} onSave={()=>loadFiles(path)}/>}
     {previewFor&&<PreviewDialog file={previewFor} dir={path} onClose={()=>setPreviewFor(null)}/>}
     {renameFor&&<RenameDialog file={renameFor} dir={path} onClose={()=>setRenameFor(null)} onRenamed={()=>loadFiles(path)}/>}
+    {shareFor!==undefined&&<ShareLinksDialog target={shareFor} onClose={()=>setShareFor(undefined)}/>}
     {newFolderDlg&&<NewFolderDialog dir={path} onClose={()=>setNewFolderDlg(false)} onCreated={()=>loadFiles(path)}/>}
     {fileAction&&<div className={fileAction.error?"mw-error":"mw-result"} role={fileAction.error?"alert":"status"}>{fileAction.text}</div>}
     <header className="paper-heading"><div><span>TWOJA PRZESTRZEŃ</span><h2>Pliki</h2><p>Foldery, dokumenty i wszystko, co przechowujesz.</p></div></header><div className="paper-actions fm-primary-actions" role="toolbar" aria-label="Operacje na plikach i folderach" style={{marginBottom:20}}><button className="btn primary" onClick={()=>setNewFolderDlg(true)}><Icon name="folder" size={16}/> Nowy folder</button><button className="btn primary" disabled={uploading} onClick={()=>fileInputRef.current?.click()}><Icon name="upload" size={16}/> Prześlij plik</button><input ref={fileInputRef} type="file" hidden onChange={e=>handleUpload(e.target.files[0])}/></div>
     <div className="fm-layout"><nav className="fm-locations" aria-label="Lokalizacje"><h3>Lokalizacje</h3><button className={path==='/'?'active':''} onClick={()=>navigateTo('/',null)}><Icon name="disk" size={18}/> System plików</button><h3>Pule ZFS</h3>{poolError&&<p role="alert">{poolError}</p>}{poolsLoading?<p>Ładowanie…</p>:!pools.length?<p>Brak zamontowanych pul ZFS</p>:pools.map(pool=><button key={pool.mount} className={isPoolActive(pool)?'active':''} onClick={()=>navigateTo(pool.mount,pool)}><Icon name="disk" size={18}/><span><strong>{pool.device}</strong><small>{pool.mount}</small>{Number.isFinite(pool.percent)&&fmtPercent(pool.percent)}</span></button>)}<div className="fm-location-note"><Icon name="folder" size={24}/><p>Wybierz lokalizację, a następnie folder lub plik.</p></div></nav>
     <main className="fm-content"><div className="fm-path"><button onClick={()=>navigateToBreadcrumb(-1)}>System plików</button>{crumbs.map((part,i)=><React.Fragment key={i}><span>›</span><button onClick={()=>navigateToBreadcrumb(i)}>{part}</button></React.Fragment>)}</div>
-    <div className="fm-tools"><input aria-label="Szukaj w bieżącym folderze" placeholder="Szukaj w tym folderze…" value={search} onChange={e=>setSearch(e.target.value)}/><select aria-label="Sortowanie" value={sortBy} onChange={e=>setSortBy(e.target.value)}><option value="name">Nazwa</option><option value="size">Rozmiar</option><option value="mtime">Data zmiany</option></select><button className="btn" aria-label="Odwróć kolejność" onClick={()=>setSortDesc(v=>!v)}>{sortDesc?'↓':'↑'}</button><div className="segmented">{[['grid','Kafelki'],['list','Lista']].map(([v,label])=><button key={v} className={view===v?'active':''} aria-pressed={view===v} onClick={()=>setView(v)}>{label}</button>)}</div><button className="btn" onClick={()=>loadFiles(path)} aria-label="Odśwież"><Icon name="refresh" size={16}/></button></div>
+    <div className="fm-tools"><input aria-label="Szukaj w bieżącym folderze" placeholder="Szukaj w tym folderze…" value={search} onChange={e=>setSearch(e.target.value)}/><select aria-label="Sortowanie" value={sortBy} onChange={e=>setSortBy(e.target.value)}><option value="name">Nazwa</option><option value="size">Rozmiar</option><option value="mtime">Data zmiany</option></select><button className="btn" aria-label="Odwróć kolejność" onClick={()=>setSortDesc(v=>!v)}>{sortDesc?'↓':'↑'}</button><div className="segmented">{[['grid','Kafelki'],['list','Lista']].map(([v,label])=><button key={v} className={view===v?'active':''} aria-pressed={view===v} onClick={()=>setView(v)}>{label}</button>)}</div><button className="btn" onClick={()=>setShareFor(null)}><Icon name="share" size={14}/> Udostępnione linki</button><button className="btn" onClick={()=>loadFiles(path)} aria-label="Odśwież"><Icon name="refresh" size={16}/></button></div>
     {selected.length>0&&<div className="fm-selection"><span>Zaznaczono: {selected.length}</span><button className="btn" onClick={()=>beginMove(selected)}>Przenieś…</button><button className="btn" onClick={()=>setSelected([])}>Odznacz</button><button className="btn danger" onClick={()=>handleDelete(selected)}>Usuń zaznaczone</button></div>}
     {error&&<div className="dlw-error" role="alert">{error}</div>}
     {loading?<div className="dlw-empty" role="status">Ładowanie folderu…</div>:!error&&<><div className="fm-section-heading"><h3>{view==='grid'?'Zawartość folderu':'Wszystkie elementy'}</h3><span>{filtered.length} elementów</span></div><div className={'fm-items '+view}>{filtered.map((f,i)=><div key={f.name} className={'fm-item '+(selected.includes(f.name)?'selected':'')}><input type="checkbox" aria-label={'Zaznacz '+f.name} checked={selected.includes(f.name)} onChange={()=>setSelected(s=>s.includes(f.name)?s.filter(n=>n!==f.name):[...s,f.name])}/><button className="fm-file" aria-pressed={selected.includes(f.name)} onClick={e=>toggleSelect(f.name,e)} onDoubleClick={()=>open(f)}><span className={'fm-art '+(f.is_dir?'folder':'document')} style={{'--folder-hue':[220,265,155,35,195][i%5]}}>{!f.is_dir&&<Icon name={typeIcon(f.type)} size={30}/>}</span><strong title={f.name}>{f.name}</strong><small>{f.is_dir?'Folder':f.size_str||'—'}</small>{view==='list'&&<small>{f.mtime}</small>}</button><button className="fm-open" aria-label={'Otwórz '+f.name} onClick={()=>open(f)}>Otwórz ↗</button></div>)}</div>{!filtered.length&&<div className="dlw-empty"><Icon name="folder" size={40}/><h3>{search?'Brak pasujących plików':'Folder jest pusty'}</h3><p>{search?'Zmień wyszukiwaną nazwę.':'Prześlij pierwszy plik lub utwórz folder.'}</p></div>}</>}
     <footer className="fm-footer">{path}</footer></main>
-    <aside className="fm-inspector" aria-label="Szczegóły pliku"><span>SZCZEGÓŁY</span>{chosen?<><div className={'fm-preview '+(chosen.is_dir?'is-folder':'')}><Icon name={typeIcon(chosen.type)} size={64}/></div><h3>{chosen.name}</h3><p>{chosen.is_dir?'Folder':chosen.type||'Plik'}</p><dl>{[['Rozmiar',chosen.size_str],['Zmodyfikowano',chosen.mtime],['Właściciel',chosen.owner],['Grupa',chosen.group],['Uprawnienia',chosen.perms]].map(([label,value])=><React.Fragment key={label}><dt>{label}</dt><dd>{value||'—'}</dd></React.Fragment>)}</dl><div className="paper-actions"><button className="btn primary" onClick={()=>open(chosen)}>Otwórz</button>{!chosen.is_dir&&<a className="btn" href={fileURL(chosen)} download={chosen.name}>Pobierz</a>}<button className="btn" onClick={()=>beginMove([chosen.name])}>Przenieś…</button><button className="btn" onClick={()=>setRenameFor(chosen)}>Zmień nazwę</button><button className="btn" onClick={()=>setPermsFor(chosen)}>Uprawnienia</button><button className="btn danger" onClick={()=>handleDelete([chosen.name])}>Usuń</button></div></>:<div className="dlw-empty"><Icon name="folder" size={44}/><h3>Wybierz plik lub folder</h3><p>Kliknij element, aby zobaczyć jego szczegóły. Użyj „Otwórz”, aby wejść do folderu.</p></div>}</aside></div>
+    <aside className="fm-inspector" aria-label="Szczegóły pliku"><span>SZCZEGÓŁY</span>{chosen?<><div className={'fm-preview '+(chosen.is_dir?'is-folder':'')}><Icon name={typeIcon(chosen.type)} size={64}/></div><h3>{chosen.name}</h3><p>{chosen.is_dir?'Folder':chosen.type||'Plik'}</p><dl>{[['Rozmiar',chosen.size_str],['Zmodyfikowano',chosen.mtime],['Właściciel',chosen.owner],['Grupa',chosen.group],['Uprawnienia',chosen.perms]].map(([label,value])=><React.Fragment key={label}><dt>{label}</dt><dd>{value||'—'}</dd></React.Fragment>)}</dl><div className="paper-actions"><button className="btn primary" onClick={()=>open(chosen)}>Otwórz</button>{!chosen.is_dir&&<a className="btn" href={fileURL(chosen)} download={chosen.name}>Pobierz</a>}<button className="btn" onClick={()=>beginMove([chosen.name])}>Przenieś…</button><button className="btn" onClick={()=>setShareFor({name:chosen.name,is_dir:chosen.is_dir,path:(path==='/'?'':path)+'/'+chosen.name})}>Udostępnij link</button><button className="btn" onClick={()=>setRenameFor(chosen)}>Zmień nazwę</button><button className="btn" onClick={()=>setPermsFor(chosen)}>Uprawnienia</button><button className="btn danger" onClick={()=>handleDelete([chosen.name])}>Usuń</button></div></>:<div className="dlw-empty"><Icon name="folder" size={44}/><h3>Wybierz plik lub folder</h3><p>Kliknij element, aby zobaczyć jego szczegóły. Użyj „Otwórz”, aby wejść do folderu.</p></div>}</aside></div>
     {transfer&&<div className={'fm-transfer '+(transfer.error?'failed':'')} role="status"><div><strong>{transfer.state}</strong>{!uploading&&<button aria-label="Zamknij wynik przesyłania" onClick={()=>setTransfer(null)}>×</button>}</div><p>{transfer.name}</p><progress max="100" value={transfer.percent??undefined}/><small>{transfer.error||`${transfer.percent??'—'}% · ${uploading?'Trwa przesyłanie pliku':'Plik zapisany na serwerze'}`}</small></div>}
   </div>;
 };
