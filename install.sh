@@ -190,6 +190,7 @@ MODE=""            # install | update | quick
 PORT=""
 SKIP_BUILD=0
 ASSUME_YES=0
+NO_REPOS=0
 PKG_ARG=""         # "" = zapytaj / domyślne, "none", "all" albo lista id
 usage() {
     cat <<EOF
@@ -208,6 +209,7 @@ Opcje:
   --all                  Wszystkie moduły
   --no-packages          Bez dodatkowych modułów
   --skip-build           Użyj gotowych binarek i bundle.js
+  --no-repos             Nie zmieniaj źródeł apt (bez dodawania contrib / universe)
   -y, --yes              Bez pytań (wartości domyślne)
   --list-packages        Pokaż dostępne moduły
 
@@ -235,6 +237,7 @@ while [[ $# -gt 0 ]]; do
         --all)           PKG_ARG=all; shift ;;
         --no-packages)   PKG_ARG=none; shift ;;
         --skip-build)    SKIP_BUILD=1; shift ;;
+        --no-repos)      NO_REPOS=1; shift ;;
         -y|--yes)        ASSUME_YES=1; shift ;;
         --list-packages) list_packages; exit 0 ;;
         -h|--help)       usage; echo; list_packages; exit 0 ;;
@@ -471,7 +474,7 @@ else
 fi
 
 # Liczba etapów dla paska postępu
-STEP_TOTAL=8                                                    # źródła, system, zależności, katalogi, pliki, systemd, uprawnienia, start
+STEP_TOTAL=9                                                    # źródła, system, repozytoria, zależności, katalogi, pliki, systemd, uprawnienia, start
 [ ${#TO_INSTALL[@]} -gt 0 ] && STEP_TOTAL=$((STEP_TOTAL + 2))   # moduły + ich konfiguracja
 [ "$SKIP_BUILD" = "0" ] && STEP_TOTAL=$((STEP_TOTAL + 2))       # narzędzia + kompilacja
 [ "$MODE" != "install" ] && STEP_TOTAL=$((STEP_TOTAL + 1))      # kopia konfiguracji
@@ -506,6 +509,160 @@ elif [ "$(systemctl show nimbus-dl.service --property=LoadState --value 2>/dev/n
     die "Nie można zatrzymać nimbus-dl: $DL_STOP_OUTPUT"
 fi
 ok "System gotowy"
+
+# ══ Repozytoria ═════════════════════════════════════════════════════════════════
+# >>> repozytoria
+# Debian minimalny ma często tylko "main" (ZFS jest w contrib), po instalacji z
+# płyty zostaje wpis cdrom: (apt czeka wtedy na płytę), a Ubuntu minimal/cloud
+# bywa bez "universe" (docker.io, sshpass, novnc, aria2, targetcli-fb…).
+# Uzupełniamy komponenty tylko we wpisach oficjalnych repozytoriów systemu
+# (suite = nazwa wydania, komponent main). Kopia każdego zmienionego pliku: .nimbus-bak
+APT_DIR=${APT_DIR:-/etc/apt}
+REPOS_CHANGED=0
+repo_wanted_components() {
+    case "${ID:-}" in
+        debian)
+            local c="main contrib non-free"
+            if [ -z "${VERSION_ID:-}" ] || [ "${VERSION_ID%%.*}" -ge 12 ] 2>/dev/null; then c+=" non-free-firmware"; fi
+            echo "$c" ;;
+        ubuntu) echo "main restricted universe multiverse" ;;
+    esac
+}
+repo_fix_file() {   # $1 plik, $2 format (list|sources)
+    local f="$1" tmp
+    tmp=$(mktemp) || return 1
+    if [ "$2" = "list" ]; then
+        awk -v want="$WANT" -v code="$CODE" '
+        function official(u) { return u ~ /debian|ubuntu/ && u !~ /launchpad|docker|proxmox|nvidia/ }
+        /^[ \t]*deb(-src)?[ \t]+(\[[^]]*\][ \t]+)?cdrom:/ { print "# nimbus: wyłączone (płyta instalacyjna) # " $0; next }
+        /^[ \t]*deb(-src)?[ \t]/ && $0 !~ /#/ {
+            line = $0; sub(/^[ \t]+/, "", line)
+            opts = ""; if (match(line, /\[[^]]*\]/)) { opts = substr(line, RSTART, RLENGTH); line = substr(line, 1, RSTART-1) substr(line, RSTART+RLENGTH) }
+            n = split(line, f, /[ \t]+/)
+            uri = f[2]; suite = f[3]
+            if (official(uri) && (suite == code || suite ~ ("^" code "[-/](updates|security|backports)$"))) {
+                delete have; for (j = 4; j <= n; j++) have[f[j]] = 1
+                if (have["main"]) {
+                    add = ""; m = split(want, w, " ")
+                    for (k = 1; k <= m; k++) if (!have[w[k]]) add = add " " w[k]
+                    if (add != "") { sub(/[ \t]+$/, "", $0); print $0 add; next }
+                }
+            }
+        }
+        { print }' "$f" > "$tmp"
+    else
+        awk -v want="$WANT" -v code="$CODE" '
+        function official(u) { return u ~ /debian|ubuntu/ && u !~ /launchpad|docker|proxmox|nvidia/ }
+        function flush(   i, ok, s, n, k, m, w, have, add, j, f) {
+            if (cnt == 0) return
+            if (uris ~ /^cdrom:/ && enabled) { buf[++cnt] = "Enabled: no"; enabled = 0 }
+            ok = official(uris) && compline > 0 && enabled
+            if (ok) {
+                ok = 0; n = split(suites, s, /[ \t]+/)
+                for (i = 1; i <= n; i++) if (s[i] == code || s[i] ~ ("^" code "-(updates|security|backports)$")) ok = 1
+            }
+            if (ok) {
+                n = split(comps, f, /[ \t]+/); for (j = 1; j <= n; j++) have[f[j]] = 1
+                if (have["main"]) {
+                    add = ""; m = split(want, w, " ")
+                    for (k = 1; k <= m; k++) if (!have[w[k]]) add = add " " w[k]
+                    if (add != "") { sub(/[ \t]+$/, "", buf[compline]); buf[compline] = buf[compline] add }
+                }
+            }
+            for (i = 1; i <= cnt; i++) print buf[i]
+            cnt = 0; uris = ""; suites = ""; comps = ""; compline = 0; enabled = 1
+        }
+        BEGIN { enabled = 1 }
+        /^[ \t]*$/ { flush(); print; next }
+        {
+            buf[++cnt] = $0
+            if ($0 ~ /^URIs:/)       { uris = $0;   sub(/^URIs:[ \t]*/, "", uris) }
+            if ($0 ~ /^Suites:/)     { suites = $0; sub(/^Suites:[ \t]*/, "", suites) }
+            if ($0 ~ /^Components:/) { comps = $0;  sub(/^Components:[ \t]*/, "", comps); compline = cnt }
+            if ($0 ~ /^Enabled:[ \t]*no/) enabled = 0
+        }
+        END { flush() }' "$f" > "$tmp"
+    fi
+    if ! cmp -s "$f" "$tmp"; then
+        [ -e "$f.nimbus-bak" ] || cp -p "$f" "$f.nimbus-bak"
+        cat "$tmp" > "$f"
+        REPOS_CHANGED=1
+        info "Repozytoria: uzupełniono $f (kopia: $f.nimbus-bak)"
+    fi
+    rm -f "$tmp"
+}
+repo_has_system_entry() {   # czy jest aktywny wpis głównego repozytorium wydania
+    local f
+    for f in "$APT_DIR/sources.list" "$APT_DIR"/sources.list.d/*.list; do
+        [ -f "$f" ] || continue
+        awk -v code="$CODE" '/^[ \t]*deb[ \t]/ && $0 !~ /cdrom:/ { line=$0; gsub(/\[[^]]*\]/, "", line); split(line, f, /[ \t]+/); if (f[1]=="") { u=f[3]; s=f[4] } else { u=f[2]; s=f[3] } if (u ~ /debian|ubuntu/ && s == code) found=1 } END { exit !found }' "$f" && return 0
+    done
+    for f in "$APT_DIR"/sources.list.d/*.sources; do
+        [ -f "$f" ] || continue
+        awk -v code="$CODE" 'BEGIN{RS=""} /URIs:[^\n]*(debian|ubuntu)/ && $0 !~ /Enabled:[ \t]*no/ && $0 !~ /URIs:[ \t]*cdrom:/ { if (match($0, /Suites:[^\n]*/)) { n=split(substr($0, RSTART+7, RLENGTH-7), s, /[ \t]+/); for (i=1;i<=n;i++) if (s[i]==code) found=1 } } END { exit !found }' "$f" && return 0
+    done
+    return 1
+}
+repo_write_default() {
+    local f="$APT_DIR/sources.list.d/nimbus-system.sources" arch
+    arch=$(dpkg --print-architecture 2>/dev/null || echo amd64)
+    case "$ID" in
+        debian)
+            cat > "$f" <<SRC
+# Dodane przez instalator Nimbus — brakowało głównego repozytorium systemu.
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: $CODE $CODE-updates
+Components: $WANT
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: http://security.debian.org/debian-security
+Suites: $CODE-security
+Components: $WANT
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+SRC
+            ;;
+        ubuntu)
+            local mirror=http://archive.ubuntu.com/ubuntu sec=http://security.ubuntu.com/ubuntu
+            if [ "$arch" != "amd64" ] && [ "$arch" != "i386" ]; then mirror=http://ports.ubuntu.com/ubuntu-ports; sec=$mirror; fi
+            cat > "$f" <<SRC
+# Dodane przez instalator Nimbus — brakowało głównego repozytorium systemu.
+Types: deb
+URIs: $mirror
+Suites: $CODE $CODE-updates $CODE-backports
+Components: $WANT
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: $sec
+Suites: $CODE-security
+Components: $WANT
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SRC
+            ;;
+    esac
+    REPOS_CHANGED=1
+    info "Repozytoria: dodano $f"
+}
+ensure_repos() {
+    CODE=${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}
+    WANT=$(repo_wanted_components)
+    if [ -z "$WANT" ] || [ -z "$CODE" ]; then
+        info "Repozytoria: system ${ID:-nieznany} — pomijam (obsługiwane: Debian, Ubuntu)"; return 0
+    fi
+    local f
+    [ -f "$APT_DIR/sources.list" ] && repo_fix_file "$APT_DIR/sources.list" list
+    for f in "$APT_DIR"/sources.list.d/*.list; do [ -f "$f" ] && repo_fix_file "$f" list; done
+    for f in "$APT_DIR"/sources.list.d/*.sources; do [ -f "$f" ] && repo_fix_file "$f" sources; done
+    repo_has_system_entry || repo_write_default
+    if [ "$REPOS_CHANGED" = "1" ]; then ok "Repozytoria uzupełnione: $WANT"; else ok "Repozytoria systemu kompletne ($WANT)"; fi
+}
+# <<< repozytoria
+if [ "$HAS_APT" = "1" ] && [ "$NO_REPOS" = "0" ]; then
+    step "Repozytoria pakietów"
+    ensure_repos
+fi
 
 # ══ Zależności podstawowe ═══════════════════════════════════════════════════════
 step "Zależności podstawowe"
@@ -570,11 +727,16 @@ if [ ${#TO_INSTALL[@]} -gt 0 ]; then
         n=0
         for c in "${TO_INSTALL[@]}"; do
             n=$((n + 1))
-            pkgs=$(resolve_pkgs "${C_PKGS[$c]}")
+            spec="${C_PKGS[$c]}"
+            if [ "$c" = "zfs" ] && [ "${ID:-}" = "debian" ]; then
+                # Debian nie ma modułu ZFS w jądrze — budowany przez DKMS z nagłówków.
+                spec="linux-headers-$(uname -r)|linux-headers-$(dpkg --print-architecture 2>/dev/null || echo amd64) zfs-dkms zfsutils-linux"
+            fi
+            pkgs=$(resolve_pkgs "$spec")
             if [ -z "$pkgs" ]; then
                 echo -e "  ${RED}✗${NC}  [$n/${#TO_INSTALL[@]}] ${C_LABEL[$c]} — brak pakietów w repozytorium"
                 if [ "$c" = "zfs" ] && [ "${ID:-}" = "debian" ]; then
-                    warn "ZFS na Debianie wymaga repozytorium 'contrib' (dodaj je w /etc/apt/sources.list i uruchom instalator ponownie)"
+                    warn "ZFS na Debianie jest w repozytorium 'contrib' — sprawdź źródła apt (instalator dodaje je sam, chyba że użyto --no-repos)"
                 fi
                 FAILED_COMPONENTS+=("$c"); continue
             fi
