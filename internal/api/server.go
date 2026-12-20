@@ -21,6 +21,7 @@ type Config struct {
 	WebDir       string
 	FallbackUser string
 	FallbackPass string
+	Version      string
 }
 
 type Server struct {
@@ -33,6 +34,9 @@ type Server struct {
 func NewServer(cfg Config) *Server {
 	s := &Server{cfg: cfg, auth: auth.NewManager(cfg.FallbackUser, cfg.FallbackPass), mux: http.NewServeMux()}
 	s.auth.UserAllowed = panelUserAllowed
+	if cfg.Version != "" {
+		selfUpdVersion = cfg.Version
+	}
 	// Utwórz wymagane katalogi przy starcie
 	for _, dir := range []string{"/opt/stacks", "/etc/nas-panel"} {
 		os.MkdirAll(dir, 0755)
@@ -609,6 +613,8 @@ func (s *Server) routes() {
 	a("/api/encryption", s.handleEncryption)
 	a("/api/audit", s.handleAudit)
 	a("/api/panel-users", s.handlePanelUsers)
+	a("/api/self-update", s.handleSelfUpdate)
+	a("/api/self-update/", s.handleSelfUpdate)
 	a("/api/me", s.handleMe)
 	a("/api/audit/", s.handleAudit)
 	a("/api/encryption/", s.handleEncryption)

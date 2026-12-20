@@ -90,6 +90,7 @@ window.NAV = [
     { id: "panelusers", label: "Konta ograniczone", icon: "users" },
     { id: "users",   label: "Użytkownicy",        icon: "users" },
     { id: "updates", label: "Aktualizacje systemu", icon: "download", badgeAlert: "12" },
+    { id: "selfupdate", label: "Aktualizacja panelu", icon: "refresh" },
     { id: "packages", label: "Pakiety APT", icon: "terminal" },
     { id: "optional_apps", label: "Aplikacje opcjonalne", icon: "package" },
     { id: "settings",label: "Ustawienia",          icon: "settings" },

@@ -53,6 +53,7 @@ func main() {
 		WebDir:       *webDir,
 		FallbackUser: *fallbackUser,
 		FallbackPass: password,
+		Version:      version,
 	})
 
 	log.Printf("Nimbus %s — nasłuchuję na :%d (auth: PAM)", version, *port)

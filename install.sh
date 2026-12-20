@@ -1008,6 +1008,10 @@ WantedBy=multi-user.target
 EOF
 fi
 systemctl daemon-reload
+# Zapamiętaj katalog ze źródłami — panel aktualizuje się z niego (System → Aktualizacja panelu).
+if [ -d "$SCRIPT_DIR/.git" ] && [ -f "$SCRIPT_DIR/cmd/nimbus/main.go" ]; then
+    echo "$SCRIPT_DIR" > "$CONFIG_DIR/source-dir"
+fi
 systemctl enable nimbus >>"$LOG" 2>&1
 if [ -f "$NIMBUS_DL_BIN" ]; then systemctl enable nimbus-dl >>"$LOG" 2>&1; fi
 ok "Usługi skonfigurowane (port panelu: $PORT)"
