@@ -24,6 +24,7 @@ import './screens-system.jsx';
 import './screens-users.jsx';
 import './screens-netsvcs.jsx';
 import './screens-fileproto.jsx';
+import './screens-protect.jsx';
 import './screens-vpn.jsx';
 import './screens-remote-access.jsx';
 import './screens-nfs.jsx';

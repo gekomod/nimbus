@@ -9,6 +9,7 @@ const CORE_MODULES = new Set(['dashboard', 'settings']);
 const MODULE_META = {
   // Magazyn
   disks:     { icon:'💾', desc:'ZFS pools, SMART, I/O stats' },
+  protect:   { icon:'🛟', desc:'Kopie zapasowe (restic) i automatyczne snapshoty ZFS' },
   files:     { icon:'📁', desc:'Przeglądarka, upload, uprawnienia' },
   shares:    { icon:'🔗', desc:'SMB · NFS · FTP · SSH · rsync' },
   downloads: { icon:'⬇', desc:'Pobieranie plików z internetu na NAS' },

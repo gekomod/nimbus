@@ -219,6 +219,7 @@ const SettingsWithModules = () => {
 const SCREENS = {
   downloads: { title: 'Download Center',    sub: 'Pobieranie plików z internetu · HTTP · Torrent · YouTube', comp: () => <DownloadCenter/>, crumbs: ['nimbus','Magazyn','Download Center'] },
   dashboard: { title: 'Pulpit',           sub: 'Przegląd całego systemu', comp: () => <Dashboard/>, crumbs: ['nimbus','Pulpit'] },
+  protect:   { title: 'Kopie i snapshoty', sub: 'Kopie zapasowe poza serwer · automatyczne snapshoty ZFS · scrub', comp: () => <window.DataProtection/>, crumbs: ['nimbus','Magazyn','Kopie i snapshoty'] },
   disks:     { title: 'Dyski i pule',     sub: 'Magazyn ZFS · 12 dysków · 3 pule', comp: () => <Storage/>, crumbs: ['nimbus','Magazyn','Dyski i pule'] },
   files:     { title: 'Menedżer plików',    sub: 'Przeglądarka · upload · uprawnienia', comp: () => <FileManager/>, crumbs: ['nimbus','Magazyn','Menedżer plików'] },
   shares:    { title: 'Usługi plików',    sub: 'SMB · NFS · FTP · SSH · Time Machine · rsync · WebDAV · iSCSI', comp: () => <FileServices/>, crumbs: ['nimbus','Magazyn','Usługi plików'] },

@@ -149,7 +149,7 @@ must() { local desc="$1"; run "$@" || die "$desc — nie powiodło się"; }
 # ── Moduły do wyboru ───────────────────────────────────────────────────────────
 # Pakiety rozdzielone spacją; "a|b" = pierwszy dostępny w repozytorium.
 # Dwa ekrany wyboru: najpierw magazyn i systemy plików, potem usługi.
-STORAGE_COMPONENTS=(zfs bcache mdadm lvm btrfs xfs luks cifs ntfs exfat)
+STORAGE_COMPONENTS=(zfs bcache mdadm backup lvm btrfs xfs luks cifs ntfs exfat)
 SERVICE_COMPONENTS=(docker kvm samba nfs iscsi ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq kea sensors ipmi downloads)
 COMPONENTS=("${STORAGE_COMPONENTS[@]}" "${SERVICE_COMPONENTS[@]}")
 declare -A C_LABEL C_PKGS C_CHECK C_DEF
@@ -157,6 +157,7 @@ declare -A C_LABEL C_PKGS C_CHECK C_DEF
 C_LABEL[zfs]="ZFS — pule, snapshoty, RAID-Z";        C_PKGS[zfs]="zfsutils-linux";                   C_CHECK[zfs]=zfs;            C_DEF[zfs]=off
 C_LABEL[bcache]="bcache — cache SSD dla dysków HDD"; C_PKGS[bcache]="bcache-tools";                  C_CHECK[bcache]=make-bcache; C_DEF[bcache]=off
 C_LABEL[mdadm]="RAID programowy (mdadm)";            C_PKGS[mdadm]="mdadm";                          C_CHECK[mdadm]=mdadm;        C_DEF[mdadm]=off
+C_LABEL[backup]="Kopie zapasowe (restic)";            C_PKGS[backup]="restic";                        C_CHECK[backup]=restic;      C_DEF[backup]=on
 C_LABEL[lvm]="LVM — woluminy logiczne";              C_PKGS[lvm]="lvm2";                             C_CHECK[lvm]=lvm;            C_DEF[lvm]=off
 C_LABEL[btrfs]="Btrfs";                              C_PKGS[btrfs]="btrfs-progs";                    C_CHECK[btrfs]=mkfs.btrfs;   C_DEF[btrfs]=off
 C_LABEL[xfs]="XFS";                                  C_PKGS[xfs]="xfsprogs";                         C_CHECK[xfs]=mkfs.xfs;       C_DEF[xfs]=off

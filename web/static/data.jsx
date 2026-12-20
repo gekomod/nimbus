@@ -38,6 +38,7 @@ window.NAV = [
     { id: "disks",     label: "Dyski i pule",       icon: "disk" },
     { id: "shares",    label: "Usługi plików",       icon: "share", badge: "4" },
     { id: "files",     label: "Menedżer plików",     icon: "folder" },
+    { id: "protect",   label: "Kopie i snapshoty",   icon: "shield" },
     { id: "downloads", label: "Download Center",     icon: "download" },
   ]},
   { group: "Aplikacje", items: [

@@ -50,6 +50,7 @@ func NewServer(cfg Config) *Server {
 	recoverNetworkChange()
 	s.routes()
 	go s.startWebDAV()
+	go s.startDataProtection()
 	go runStartupTasks()
 	sys.StartMonitor()
 	StartAlertEngine()
@@ -549,6 +550,12 @@ func (s *Server) routes() {
 	a("/api/iscsi/devices", s.handleISCSIDevices)
 	a("/api/iscsi/disks", s.handleISCSIDisks)
 	a("/api/iscsi/disks/", s.handleISCSIDiskItem)
+	a("/api/zfs/auto", s.handleZFSAuto)
+	a("/api/zfs/scrub", s.handleZFSScrub)
+	a("/api/backup/jobs", s.handleBackupJobs)
+	a("/api/backup/jobs/", s.handleBackupJobItem)
+	a("/api/backup/sshkey", s.handleBackupSSHKey)
+	a("/api/backup/install", s.handleBackupInstall)
 
 	// loadbalancer
 	a("/services/loadbalancer/status", s.handleLBStatus)
