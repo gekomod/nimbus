@@ -51,6 +51,7 @@ const MODULE_META = {
   routers:   { icon:'📶', desc:'Xiaomi BE6500 · Cudy LT400 · MikroTik · OpenWrt' },
   // Bezpieczeństwo
   security:  { icon:'🛡️', desc:'Fail2ban, iptables, nftables, UFW' },
+  ransomware: { icon:'🪤', desc:'Pliki-pułapki w udziałach: migawka i blokada SMB przy szyfrowaniu' },
   // System
   logs:      { icon:'📋', desc:'journald stream, filtrowanie, eksport' },
   processes: { icon:'⚙', desc:'Lista wg CPU, kill z potwierdzeniem' },

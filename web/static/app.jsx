@@ -267,6 +267,7 @@ const SCREENS = {
   optional_apps: { title: 'Aplikacje opcjonalne', sub: 'Katalog komponentów systemowych · instalacja i logi na żywo', comp: () => <OptionalApps/>, crumbs: ['nimbus','Administracja','Aplikacje'] },
   packages:  { title: 'Menedżer pakietów',    sub: 'apt · dpkg · zainstalowane · wyszukiwanie · zależności', comp: () => <PackageManager/>, crumbs: ['nimbus','Administracja','Pakiety'] },
   settings:  { title: 'Ustawienia',       sub: 'System · backup · alerty · UPS · moduły', comp: () => <SettingsWithModules/>, crumbs: ['nimbus','Administracja','Ustawienia'] },
+  ransomware: { title: 'Ochrona przed ransomware', sub: 'Pliki-pułapki w udziałach SMB · migawka i blokada przy ataku', comp: () => <window.RansomwareGuard/>, crumbs: ['nimbus','Bezpieczeństwo','Ochrona przed ransomware'] },
   security:  { title: 'Zabezpieczenia',   sub: 'Fail2ban · iptables · nftables · UFW', comp: () => <SecurityCenter/>, crumbs: ['nimbus','Bezpieczeństwo','Zabezpieczenia'] },
   hardware:  { title: 'Sprzęt',           sub: 'CPU · RAM · PCIe · USB · karty sieciowe · BIOS', comp: () => <HardwareInventory/>, crumbs: ['nimbus','System','Sprzęt'] },
   mail:      { title: 'Serwer poczty',    sub: 'Postfix · Dovecot · kolejka · spam · konta',      comp: () => <MailServer/>,       crumbs: ['nimbus','Aplikacje','Mail'] },

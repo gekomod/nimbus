@@ -491,6 +491,7 @@ func (s *Server) startDataProtection() {
 		restoreTestTick()
 		searchTick()
 		monitorTick()
+		ransomwareTick()
 		<-t.C
 	}
 }

@@ -105,7 +105,7 @@ var auditAreas = map[string]string{
 	"services": "Usługi", "settings": "Ustawienia panelu", "share-links": "Linki do udostępniania", "startup": "Autostart",
 	"storage": "Dyski i pule", "mounts": "Dyski i pule", "zfs": "ZFS", "sync": "Synchronizacja", "system": "System",
 	"system-restart": "System", "system-shutdown": "System", "totp": "Logowanie", "ups": "UPS", "vpn": "VPN",
-	"weekly-report": "Raport tygodniowy", "self-update": "Aktualizacja panelu", "panel-users": "Konta ograniczone", "space": "Co zajmuje miejsce", "monitor": "Monitor dostępności", "wol": "Wake-on-LAN", "dupes": "Duplikaty plików", "push": "Powiadomienia na telefon", "quick-actions": "Szybkie akcje", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
+	"weekly-report": "Raport tygodniowy", "self-update": "Aktualizacja panelu", "panel-users": "Konta ograniczone", "space": "Co zajmuje miejsce", "monitor": "Monitor dostępności", "wol": "Wake-on-LAN", "dupes": "Duplikaty plików", "push": "Powiadomienia na telefon", "quick-actions": "Szybkie akcje", "ransomware": "Ochrona przed ransomware", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
 }
 
 var auditPaths = map[string]string{
@@ -120,7 +120,7 @@ var auditPaths = map[string]string{
 	"/api/weekly-report/send": "Wysłanie raportu", "/api/notifications/fire": "Powiadomienie testowe",
 	"/api/bays/locate": "Mruganie diodą dysku", "/api/bays/locate/stop": "Zatrzymanie mrugania diodą", "/api/bays/map": "Mapa kieszeni",
 	"/api/space/scan": "Skan zajętości", "/api/files/search/rebuild": "Odświeżenie indeksu wyszukiwarki", "/api/space/cancel": "Przerwanie skanu zajętości",
-	"/api/space/trash": "Przeniesienie do kosza", "/api/dupes/trash": "Duplikaty do kosza", "/api/quick-actions/run": "Szybka akcja", "/api/quick-actions/pin": "Zmiana kafelków szybkich akcji", "/api/push/subscribe": "Włączenie powiadomień na urządzeniu", "/api/push/unsubscribe": "Wyłączenie powiadomień na urządzeniu", "/api/dupes/scan": "Wyszukiwanie duplikatów", "/api/space/empty-trash": "Opróżnienie kosza", "/api/space/settings": "Zmiana ustawień skanu",
+	"/api/space/trash": "Przeniesienie do kosza", "/api/dupes/trash": "Duplikaty do kosza", "/api/quick-actions/run": "Szybka akcja", "/api/quick-actions/pin": "Zmiana kafelków szybkich akcji", "/api/ransomware/config": "Ustawienia ochrony przed ransomware", "/api/ransomware/unlock": "Odblokowanie po alarmie ransomware", "/api/ransomware/test": "Próbny alarm ransomware", "/api/push/subscribe": "Włączenie powiadomień na urządzeniu", "/api/push/unsubscribe": "Wyłączenie powiadomień na urządzeniu", "/api/dupes/scan": "Wyszukiwanie duplikatów", "/api/space/empty-trash": "Opróżnienie kosza", "/api/space/settings": "Zmiana ustawień skanu",
 }
 
 var auditVerbs = map[string]string{
