@@ -1,66 +1,79 @@
 // modules.jsx — system włączania/wyłączania modułów
-// Każdy moduł ma id, nazwę, opis, grupę
-// Gdy wyłączony — nie pobiera danych i nie pokazuje w menu
+// Lista modułów powstaje z nawigacji (window.NAV z data.jsx), więc każdy ekran
+// z menu automatycznie dostaje przełącznik. MODULE_META dodaje tylko opis,
+// ikonę i domyślny stan. Wyłączony moduł znika z menu i nie pobiera danych.
 
-const MODULES_DEFAULT = {
+// Ekrany, których nie da się wyłączyć (bez nich nie ma jak wrócić do ustawień).
+const CORE_MODULES = new Set(['dashboard', 'settings']);
+
+const MODULE_META = {
   // Magazyn
-  disks:     { label:'Dyski i pule',        group:'Magazyn',       enabled:true,  icon:'💾', desc:'ZFS pools, SMART, I/O stats' },
-  files:     { label:'Menedżer plików',     group:'Magazyn',       enabled:true,  icon:'📁', desc:'Przeglądarka, upload, uprawnienia' },
-  shares:    { label:'Usługi plików',       group:'Magazyn',       enabled:true,  icon:'🔗', desc:'SMB · NFS · FTP · SSH · rsync' },
-  backup:    { label:'Kopie zapasowe',      group:'Magazyn',       enabled:true,  icon:'🗄', desc:'Harmonogram, historia, przywracanie' },
-  downloads: { label:'Download Center',    group:'Magazyn',       enabled:true,  icon:'⬇', desc:'Pobieranie plików z internetu na NAS' },
+  disks:     { icon:'💾', desc:'ZFS pools, SMART, I/O stats' },
+  files:     { icon:'📁', desc:'Przeglądarka, upload, uprawnienia' },
+  shares:    { icon:'🔗', desc:'SMB · NFS · FTP · SSH · rsync' },
+  downloads: { icon:'⬇', desc:'Pobieranie plików z internetu na NAS' },
   // Aplikacje
-  docker:    { label:'Kontenery Docker',    group:'Aplikacje',     enabled:true,  icon:'🐳', desc:'Kontenery, obrazy, Compose, sieci' },
-  kvm:       { label:'Wirtualizacja KVM',   group:'Aplikacje',     enabled:false, icon:'🖥', desc:'QEMU/KVM, noVNC, snapshoty' },
-  media:     { label:'Serwery mediów',      group:'Aplikacje',     enabled:true,  icon:'🎬', desc:'Plex · Jellyfin · Navidrome' },
-  nfs:       { label:'NFS Server',          group:'Aplikacje',     enabled:true,  icon:'📡', desc:'Eksporty NFS, klienci, montowanie' },
-  ssh_svc:   { label:'SSH / SFTP',          group:'Aplikacje',     enabled:true,  icon:'🔑', desc:'OpenSSH, klucze, sesje, fail2ban' },
-  samba:     { label:'Samba / SMB',         group:'Aplikacje',     enabled:true,  icon:'🪟', desc:'SMB3, udziały sieciowe, połączenia' },
-  ftp_svc:   { label:'FTP / FTPS',          group:'Aplikacje',     enabled:false, icon:'📤', desc:'vsftpd, TLS, tryb pasywny' },
-  webdav:    { label:'WebDAV',              group:'Aplikacje',     enabled:false, icon:'☁', desc:'Apache mod_dav, HTTPS, ścieżki' },
-  mail:      { label:'Serwer poczty',       group:'Aplikacje',     enabled:false, icon:'✉', desc:'Postfix + Dovecot, kolejka, konta' },
-  webmail:   { label:'Webmail',             group:'Aplikacje',     enabled:false, icon:'📬', desc:'Klient IMAP w przeglądarce' },
-  clamav:    { label:'Antywirus ClamAV',    group:'Aplikacje',     enabled:true,  icon:'🛡', desc:'Skanowanie, kwarantanna, ochrona RT' },
+  docker:    { icon:'🐳', desc:'Kontenery, obrazy, Compose, sieci' },
+  kvm:       { icon:'🖥', desc:'QEMU/KVM, noVNC, snapshoty', enabled:false },
+  media:     { icon:'🎬', desc:'Plex · Jellyfin · Navidrome' },
+  nfs:       { icon:'📡', desc:'Eksporty NFS, klienci, montowanie' },
+  ssh_svc:   { icon:'🔑', desc:'OpenSSH, klucze, sesje, fail2ban' },
+  samba:     { icon:'🪟', desc:'SMB3, udziały sieciowe, połączenia' },
+  ftp_svc:   { icon:'📤', desc:'vsftpd, TLS, tryb pasywny', enabled:false },
+  webdav:    { icon:'☁', desc:'Apache mod_dav, HTTPS, ścieżki', enabled:false },
+  mail:      { icon:'✉', desc:'Postfix + Dovecot, kolejka, konta', enabled:false },
+  webmail:   { icon:'📬', desc:'Klient IMAP w przeglądarce', enabled:false },
+  clamav:    { icon:'🛡', desc:'Skanowanie, kwarantanna, ochrona RT' },
   // Sieć
-  network:   { label:'Sieć',                group:'Sieć',          enabled:true,  icon:'🌐', desc:'Interfejsy, WireGuard, DHCP, DNS, UFW' },
-  netdetail: { label:'Sieć szczegółowo',    group:'Sieć',          enabled:true,  icon:'📊', desc:'Bandwidth, per-kontener, firewall' },
-  servers:   { label:'Serwery zdalne',      group:'Sieć',          enabled:true,  icon:'🖧', desc:'SSH do zdalnych hostów, CPU/RAM/dyski na żywo' },
-  routers:   { label:'Routery',             group:'Sieć',          enabled:true,  icon:'📶', desc:'Xiaomi BE6500 · Cudy LT400 · MikroTik · OpenWrt' },
-  // System
-  logs:      { label:'Logi systemowe',      group:'System',        enabled:true,  icon:'📋', desc:'journald stream, filtrowanie, eksport' },
-  processes: { label:'Procesy',             group:'System',        enabled:true,  icon:'⚙', desc:'Lista wg CPU, kill z potwierdzeniem' },
-  smart:     { label:'S.M.A.R.T.',          group:'System',        enabled:true,  icon:'🔍', desc:'Pełny raport dysków, błędy, testy' },
-  temps:     { label:'Temperatury',         group:'System',        enabled:true,  icon:'🌡', desc:'CPU, płyta główna, wentylatory, dyski' },
-  ipmi:      { label:'IPMI / Czujniki',     group:'System',        enabled:true,  icon:'🧭', desc:'BMC, zasilanie, SEL — ipmitool' },
-  terminal:  { label:'Terminal',            group:'System',        enabled:true,  icon:'💻', desc:'Sesja powłoki bash w przeglądarce' },
-  hardware:  { label:'Sprzęt',              group:'System',        enabled:true,  icon:'🔧', desc:'CPU, RAM, PCIe, USB, BIOS' },
-  ups:       { label:'UPS',                 group:'System',        enabled:false, icon:'🔋', desc:'NUT, historia napięcia, shutdown kaskadowy' },
+  network:   { icon:'🌐', desc:'Interfejsy, DHCP, DNS, UFW' },
+  vpn:       { icon:'🔐', desc:'WireGuard: peery, statystyki, kody QR' },
+  remote:    { icon:'🛰', desc:'Tailscale · Cloudflare Tunnel · reverse proxy' },
+  netdetail: { icon:'📊', desc:'Bandwidth, per-kontener, firewall' },
+  servers:   { icon:'🖧', desc:'SSH do zdalnych hostów, CPU/RAM/dyski na żywo' },
+  routers:   { icon:'📶', desc:'Xiaomi BE6500 · Cudy LT400 · MikroTik · OpenWrt' },
   // Bezpieczeństwo
-  security:  { label:'Zabezpieczenia', group:'Bezpieczeństwo', enabled:true, icon:'🛡️', desc:'Fail2ban, iptables, nftables, UFW' },
+  security:  { icon:'🛡️', desc:'Fail2ban, iptables, nftables, UFW' },
+  // System
+  logs:      { icon:'📋', desc:'journald stream, filtrowanie, eksport' },
+  processes: { icon:'⚙', desc:'Lista wg CPU, kill z potwierdzeniem' },
+  smart:     { icon:'🔍', desc:'Pełny raport dysków, błędy, testy' },
+  temps:     { icon:'🌡', desc:'CPU, płyta główna, wentylatory, dyski' },
+  ipmi:      { icon:'🧭', desc:'BMC, zasilanie, SEL — ipmitool' },
+  terminal:  { icon:'💻', desc:'Sesja powłoki bash w przeglądarce' },
+  hardware:  { icon:'🔧', desc:'CPU, RAM, PCIe, USB, BIOS' },
+  ups:       { icon:'🔋', desc:'NUT, historia napięcia, shutdown kaskadowy', enabled:false },
   // Administracja
-  cron:      { label:'Harmonogram',         group:'Administracja', enabled:true,  icon:'🕐', desc:'Zadania cron, dodaj/edytuj/uruchom' },
-  notif:     { label:'Powiadomienia',       group:'Administracja', enabled:true,  icon:'🔔', desc:'Email, Telegram, Discord, Slack, reguły' },
-  users:     { label:'Użytkownicy',         group:'Administracja', enabled:true,  icon:'👥', desc:'Konta, grupy, uprawnienia, 2FA' },
-  updates:   { label:'Aktualizacje',        group:'Administracja', enabled:true,  icon:'🔄', desc:'apt, unattended-upgrades, historia' },
-  packages:  { label:'Pakiety APT',         group:'Administracja', enabled:false, icon:'📦', desc:'dpkg, wyszukiwanie, instalacja, zależności' },
+  cron:      { icon:'🕐', desc:'Zadania cron, dodaj/edytuj/uruchom' },
+  notif:     { icon:'🔔', desc:'Email, Telegram, Discord, Slack, reguły' },
+  users:     { icon:'👥', desc:'Konta, grupy, uprawnienia, 2FA' },
+  updates:   { icon:'🔄', desc:'apt, unattended-upgrades, historia' },
+  packages:  { icon:'📦', desc:'dpkg, wyszukiwanie, instalacja, zależności', enabled:false },
+  optional_apps: { icon:'🧩', desc:'Katalog komponentów, instalacja z logiem na żywo' },
 };
+
+// Definicje modułów zbudowane z menu: { id: {label, group, icon, desc, enabled} }
+function buildModuleDefs(nav) {
+  const defs = {};
+  (nav || []).forEach(g => (g.items || []).forEach(it => {
+    if (CORE_MODULES.has(it.id) || defs[it.id]) return;
+    const meta = MODULE_META[it.id] || {};
+    defs[it.id] = {
+      label: it.label, group: g.group,
+      icon: meta.icon || '🧩', desc: meta.desc || '',
+      enabled: meta.enabled !== undefined ? meta.enabled : true,
+    };
+  }));
+  return defs;
+}
 
 const MODULES_API = '/api/modules';
 
 function mergeWithDefaults(saved) {
-  const merged = {};
-  Object.entries(MODULES_DEFAULT).forEach(([id, def]) => {
-    merged[id] = { ...def };
-    if (saved && saved[id] !== undefined) {
-      merged[id].enabled = saved[id];
-    }
+  const merged = buildModuleDefs(window.NAV);
+  Object.keys(merged).forEach(id => {
+    if (saved && typeof saved[id] === 'boolean') merged[id].enabled = saved[id];
   });
   return merged;
-}
-
-function loadModules() {
-  // Wczytaj z domyślnych synchronicznie (async load w tle)
-  return { ...MODULES_DEFAULT };
 }
 
 async function fetchModules() {
@@ -68,24 +81,30 @@ async function fetchModules() {
     const r = await fetch(MODULES_API, { credentials: 'include' });
     if (!r.ok) return;
     const d = await r.json();
-    const merged = mergeWithDefaults(d.modules || {});
-    _modules = merged;
+    _modules = mergeWithDefaults(d.modules || {});
     notifyModules();
-    window.dispatchEvent(new Event('nimbus_modules_changed'));
   } catch {}
 }
 
-function saveModules(mods) {
+async function saveModules(mods) {
   const toSave = {};
-  Object.entries(mods).forEach(([id, m]) => {
-    toSave[id] = m.enabled;
-  });
-  fetch(MODULES_API, {
-    method: 'POST',
-    credentials: 'include',
+  Object.entries(mods).forEach(([id, m]) => { toSave[id] = m.enabled; });
+  const r = await fetch(MODULES_API, {
+    method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(toSave),
-  }).catch(() => {});
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+}
+
+// Global state
+let _modules = mergeWithDefaults({});
+const _modListeners = new Set();
+
+function notifyModules() {
+  _modListeners.forEach(fn => fn({ ..._modules }));
+  window.dispatchEvent(new Event('nimbus_modules_changed'));
 }
 
 // Wczytaj z serwera przy starcie
@@ -95,24 +114,24 @@ if (document.readyState === 'loading') {
   fetchModules();
 }
 
-// Global state
-let _modules = loadModules();
-const _modListeners = new Set();
-
-function notifyModules() {
-  _modListeners.forEach(fn => fn({ ..._modules }));
-}
-
 window.moduleEnabled = (id) => _modules[id]?.enabled !== false;
 
-window._origSetModuleEnabled = (id, enabled) => {
-  if (_modules[id]) {
-    _modules[id] = { ..._modules[id], enabled };
-    saveModules(_modules);
+// Zmienia kilka modułów naraz jednym zapisem; przy błędzie przywraca poprzedni stan.
+window.setModulesEnabled = async (ids, enabled) => {
+  const previous = _modules;
+  const next = { ..._modules };
+  ids.forEach(id => { if (next[id]) next[id] = { ...next[id], enabled }; });
+  _modules = next;
+  notifyModules();
+  try {
+    await saveModules(next);
+  } catch (e) {
+    _modules = previous;
     notifyModules();
-    window.dispatchEvent(new Event('nimbus_modules_changed'));
+    window.toast?.error('Nie zapisano ustawień modułów: ' + e.message);
   }
 };
+window._origSetModuleEnabled = (id, enabled) => window.setModulesEnabled([id], enabled);
 window.setModuleEnabled = window._origSetModuleEnabled;
 
 window.useModules = function() {
@@ -141,6 +160,7 @@ const ModuleSettings = () => {
     'Aplikacje':     'oklch(0.72 0.14 150)',
     'Sieć':          'oklch(0.65 0.18 200)',
     'System':        'oklch(0.68 0.12 290)',
+    'Bezpieczeństwo':'oklch(0.66 0.19 25)',
     'Administracja': 'oklch(0.78 0.15 75)',
   };
 
@@ -183,12 +203,12 @@ const ModuleSettings = () => {
               </div>
               {/* Szybkie akcje: włącz/wyłącz grupę */}
               <button className="btn sm"
-                onClick={() => items.forEach(m => window.setModuleEnabled(m.id, true))}
+                onClick={() => window.setModulesEnabled(items.map(m => m.id), true)}
                 style={{fontSize:10, padding:'2px 8px'}}>
                 Wszystkie ✓
               </button>
               <button className="btn sm"
-                onClick={() => items.forEach(m => window.setModuleEnabled(m.id, false))}
+                onClick={() => window.setModulesEnabled(items.map(m => m.id), false)}
                 style={{fontSize:10, padding:'2px 8px', color:'var(--fg-dim)'}}>
                 Brak ✗
               </button>
@@ -201,7 +221,9 @@ const ModuleSettings = () => {
           }}>
             {items.map(m => (
               <div key={m.id}
+                role="switch" aria-checked={m.enabled} tabIndex={0} aria-label={m.label}
                 onClick={() => window.setModuleEnabled(m.id, !m.enabled)}
+                onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); window.setModuleEnabled(m.id, !m.enabled); } }}
                 style={{
                   display:'flex', alignItems:'center', gap:12, padding:'10px 14px',
                   borderRadius:8, cursor:'pointer',

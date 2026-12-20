@@ -60,16 +60,6 @@ const KV = ({ k, v }) => (
   </div>
 );
 
-const ToggleRow = ({ t, on }) => {
-  const [v, setV] = React.useState(!!on);
-  return (
-    <div className="row" style={{justifyContent:'space-between'}}>
-      <span>{t}</span>
-      <div className={'toggle '+(v?'on':'')} onClick={()=>setV(!v)}/>
-    </div>
-  );
-};
-
 // ─── Parser użytkowników z API ────────────────────────────────────────────────
 const parseUser = (u) => ({
   id:     u.login || u.Login || '?',
@@ -485,17 +475,325 @@ const Users = () => {
 // Settings
 // ═══════════════════════════════════════════════════════════════════════════
 
+// ─── Ustawienia: wspólne pomocniki ─────────────────────────────────────────────
+// Otwiera inny ekran Nimbusa (pulpit nasłuchuje zmian hash).
+const openSettingsScreen = (id) => { location.hash = id; };
+
+const settingsFetchJSON = async (url, opts) => {
+  const r = await fetch(url, {credentials:'include', ...opts});
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+};
+
+const SettingsNote = ({ kind='info', children }) => {
+  const color = kind==='err' ? 'var(--err)' : kind==='warn' ? 'var(--warn)' : kind==='ok' ? 'var(--ok)' : 'var(--accent)';
+  return (
+    <div role={kind==='err'?'alert':'status'} style={{
+      padding:'10px 14px', borderRadius:8, fontSize:'var(--fs-sm)', lineHeight:1.6,
+      background:`color-mix(in oklch, ${color} 9%, transparent)`,
+      border:`1px solid color-mix(in oklch, ${color} 30%, transparent)`,
+      overflowWrap:'anywhere',
+    }}>{children}</div>
+  );
+};
+
+const fmtSettingsDate = (iso) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  const days = Math.round((d - Date.now()) / 86400000);
+  return d.toLocaleDateString('pl-PL') + (days >= 0 ? ` (za ${days} dni)` : ` (${-days} dni temu)`);
+};
+
+// ─── Ustawienia → Domena i SSL ────────────────────────────────────────────────
+const PANEL_DOMAIN_EMPTY = { domain:'', acme_email:'', tls_mode:'acme', cert_file:'', key_file:'', force_https:false };
+
+const SettingsPanelDomain = () => {
+  const [cfg, setCfg]       = React.useState(PANEL_DOMAIN_EMPTY);
+  const [info, setInfo]     = React.useState(null);
+  const [certs, setCerts]   = React.useState([]);
+  const [loadErr, setLoadErr] = React.useState('');
+  const [busy, setBusy]     = React.useState('');
+  const [result, setResult] = React.useState(null);
+
+  const load = React.useCallback(async (keepForm) => {
+    try {
+      const d = await settingsFetchJSON('/api/settings/panel-domain');
+      setInfo(d);
+      if (!keepForm) setCfg({ ...PANEL_DOMAIN_EMPTY, ...d.config, tls_mode: d.config?.domain ? (d.config.tls_mode || 'acme') : 'acme' });
+      setLoadErr('');
+    } catch (e) { setLoadErr(e.message); }
+  }, []);
+
+  React.useEffect(() => {
+    load(false);
+    settingsFetchJSON('/api/proxy/certificates').then(d => setCerts(d.certificates || [])).catch(()=>{});
+  }, [load]);
+
+  // Podczas wystawiania certyfikatu odświeżaj stan co 3 s.
+  const pending = info?.certificate?.status === 'pending';
+  React.useEffect(() => {
+    if (!pending) return;
+    const t = setInterval(() => load(true), 3000);
+    return () => clearInterval(t);
+  }, [pending, load]);
+
+  const set = (k, v) => setCfg(c => ({ ...c, [k]: v }));
+
+  const save = async () => {
+    setBusy('save'); setResult(null);
+    try {
+      await settingsFetchJSON('/api/settings/panel-domain', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(cfg),
+      });
+      setResult({ ok:true, text: cfg.domain ? `Zapisano domenę panelu ${cfg.domain.trim().toLowerCase()}.` : 'Usunięto domenę panelu — panel działa tylko po adresie IP.' });
+      await load(false);
+    } catch (e) { setResult({ ok:false, text:e.message }); }
+    setBusy('');
+  };
+
+  const issue = async () => {
+    setBusy('issue'); setResult(null);
+    try {
+      await settingsFetchJSON('/api/settings/panel-domain/issue', { method:'POST' });
+      setResult({ ok:true, text:'Wysłano żądanie do Let\'s Encrypt — walidacja HTTP-01 trwa zwykle kilkanaście sekund.' });
+      await load(true);
+    } catch (e) { setResult({ ok:false, text:e.message }); }
+    setBusy('');
+  };
+
+  const saved = info?.config || {};
+  const dirty = JSON.stringify({ ...PANEL_DOMAIN_EMPTY, ...saved }) !== JSON.stringify(cfg) && !(!saved.domain && !cfg.domain);
+  const cert = info?.certificate || {};
+  const dns = info?.dns;
+  const certBadge = {
+    issued:  <span className="badge ok">gotowy</span>,
+    pending: <span className="badge warn">wystawianie…</span>,
+    error:   <span className="badge err">błąd</span>,
+    missing: <span className="badge warn">brak</span>,
+    waiting: <span className="badge warn">oczekuje</span>,
+    none:    <span className="badge">wyłączony</span>,
+  }[cert.status] || <span className="badge">—</span>;
+
+  return (
+    <div className="grid grid-2">
+      <div className="card">
+        <div className="card-head"><div className="card-title">Domena panelu</div></div>
+        <div className="card-body col" style={{gap:12}}>
+          {loadErr && <SettingsNote kind="err">Nie udało się wczytać konfiguracji: {loadErr}</SettingsNote>}
+          <Field label="Domena (pusta = panel tylko po IP)">
+            <input className="input mono" value={cfg.domain} placeholder="nas.twojadomena.pl"
+              onChange={e=>set('domain', e.target.value)} disabled={!!busy}/>
+          </Field>
+          <Field label="Certyfikat SSL">
+            <select className="select" value={cfg.tls_mode} onChange={e=>set('tls_mode', e.target.value)} disabled={!!busy}>
+              <option value="acme">Let's Encrypt (automatycznie, odnawiany sam)</option>
+              <option value="custom">Własny certyfikat z pliku</option>
+              <option value="none">Bez certyfikatu (tylko HTTP)</option>
+            </select>
+          </Field>
+          {cfg.tls_mode === 'acme' && (
+            <Field label="E-mail dla Let's Encrypt (powiadomienia o wygasaniu)">
+              <input className="input mono" type="email" value={cfg.acme_email} placeholder={info?.acme_email_env || 'admin@twojadomena.pl'}
+                onChange={e=>set('acme_email', e.target.value)} disabled={!!busy}/>
+            </Field>
+          )}
+          {cfg.tls_mode === 'custom' && (
+            <Field label="Plik certyfikatu">
+              {certs.length === 0
+                ? <SettingsNote kind="warn">Nie znaleziono certyfikatów. Wgraj pliki <span className="mono">.pem/.crt</span> i klucz do <span className="mono">/var/lib/nimbus/certificates</span> albo <span className="mono">/etc/ssl</span>.</SettingsNote>
+                : <select className="select mono" value={cfg.cert_file+'|'+cfg.key_file} disabled={!!busy}
+                    onChange={e=>{ const [c,k]=e.target.value.split('|'); setCfg(x=>({...x, cert_file:c||'', key_file:k||''})); }}>
+                    <option value="|">— wybierz —</option>
+                    {certs.map(c => (
+                      <option key={c.cert_file+'|'+c.key_file} value={c.cert_file+'|'+c.key_file}>
+                        {c.name} · {(c.domains||[]).join(', ') || 'bez nazw DNS'} · do {c.expires_at?.slice(0,10)}
+                      </option>
+                    ))}
+                  </select>}
+            </Field>
+          )}
+          <label className="row" style={{gap:8, alignItems:'flex-start', opacity: cfg.tls_mode==='none' ? .5 : 1}}>
+            <input type="checkbox" checked={cfg.force_https && cfg.tls_mode!=='none'} disabled={!!busy || cfg.tls_mode==='none'}
+              onChange={e=>set('force_https', e.target.checked)} style={{marginTop:3}}/>
+            <span>
+              Przekieruj HTTP → HTTPS dla tej domeny
+              <br/><span className="dim" style={{fontSize:'var(--fs-xs)'}}>Działa dopiero, gdy certyfikat jest gotowy. Wejście po adresie IP zostaje zawsze dostępne.</span>
+            </span>
+          </label>
+          {result && <SettingsNote kind={result.ok?'ok':'err'}>{result.text}</SettingsNote>}
+          <div className="row gap-sm">
+            <button className="btn primary" onClick={save} disabled={!!busy || !dirty}>
+              {busy==='save' ? 'Zapisywanie…' : 'Zapisz'}
+            </button>
+            {dirty && <span className="dim" style={{fontSize:'var(--fs-xs)', alignSelf:'center'}}>Niezapisane zmiany</span>}
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-head"><div className="card-title">Stan</div></div>
+        <div className="card-body col" style={{gap:12}}>
+          {!info && !loadErr && <span className="dim">Sprawdzanie…</span>}
+          {info && !saved.domain && (
+            <SettingsNote>Domena nie jest ustawiona. Panel działa pod adresem IP serwera.
+              Aby wejść przez <span className="mono">https://nas.twojadomena.pl</span>, dodaj u dostawcy DNS rekord A na publiczny IP serwera
+              i przekieruj na routerze porty 80 i 443 do Nimbusa.</SettingsNote>
+          )}
+          {info && saved.domain && (<>
+            <KV k="Domena" v={<a className="mono" href={(cert.status==='issued'?'https://':'http://')+saved.domain} target="_blank" rel="noreferrer">{saved.domain}</a>}/>
+            <KV k="DNS" v={
+              !dns ? '—'
+              : dns.error ? <span className="badge err">nie rozwiązuje się</span>
+              : dns.points_here ? <span className="badge ok">wskazuje na ten serwer</span>
+              : <span className="badge warn">wskazuje gdzie indziej</span>
+            }/>
+            {dns && (
+              <div className="mono dim" style={{fontSize:'var(--fs-xs)', lineHeight:1.7}}>
+                {dns.error ? dns.error : <>Rekord: {dns.resolved.join(', ')}</>}<br/>
+                Publiczny IP serwera: {dns.public_ip || 'nie udało się ustalić'}<br/>
+                Adresy lokalne: {dns.local_ips.join(', ') || '—'}
+              </div>
+            )}
+            <hr className="div"/>
+            <KV k="Certyfikat" v={certBadge}/>
+            {cert.expires_at && <KV k="Ważny do" v={<span className="mono">{fmtSettingsDate(cert.expires_at)}</span>}/>}
+            {cert.issuer && <KV k="Wystawca" v={<span className="mono">{cert.issuer}</span>}/>}
+            {cert.message && cert.status !== 'issued' && (
+              <SettingsNote kind={cert.status==='error'?'err':'warn'}>{cert.message}</SettingsNote>
+            )}
+            {saved.tls_mode === 'acme' && (
+              <button className="btn" onClick={issue} disabled={!!busy || pending}>
+                {busy==='issue' || pending ? 'Wystawianie…' : cert.status==='issued' ? 'Odnów / sprawdź ponownie' : 'Wystaw teraz'}
+              </button>
+            )}
+            <KV k="Przekierowanie HTTPS" v={
+              !saved.force_https ? <span className="badge">wyłączone</span>
+              : info.redirect_active ? <span className="badge ok">aktywne</span>
+              : <span className="badge warn">czeka na certyfikat</span>
+            }/>
+            {info.restart_required && (
+              <SettingsNote kind="warn">E-mail dla Let's Encrypt zacznie obowiązywać po restarcie usługi Nimbus
+                (teraz używany: <span className="mono">{info.acme_email_active || 'brak'}</span>).</SettingsNote>
+            )}
+          </>)}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ─── Ustawienia → Powiadomienia (prawdziwe kanały) ───────────────────────────
+const NOTIF_TYPE_LABEL = { email:'E-mail', telegram:'Telegram', discord:'Discord', slack:'Slack', pushover:'Pushover', gotify:'Gotify', webhook:'Webhook', ntfy:'ntfy' };
+
+const SettingsNotifChannels = () => {
+  const [channels, setChannels] = React.useState(null);
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    settingsFetchJSON('/api/notifications/channels')
+      .then(d => setChannels(Array.isArray(d) ? d : []))
+      .catch(e => setError(e.message));
+  }, []);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <div className="card-title">Kanały powiadomień</div>
+        <div className="card-actions"><button className="btn sm primary" onClick={()=>openSettingsScreen('notif')}>Zarządzaj →</button></div>
+      </div>
+      <div className="card-body col" style={{gap:10}}>
+        {error && <SettingsNote kind="err">Nie udało się wczytać kanałów: {error}</SettingsNote>}
+        {!error && channels === null && <span className="dim">Wczytywanie…</span>}
+        {channels && channels.length === 0 && (
+          <SettingsNote>Brak skonfigurowanych kanałów. Dodaj e-mail, Telegram albo webhook w ekranie Powiadomienia.</SettingsNote>
+        )}
+        {channels && channels.map(c => (
+          <div key={c.id} className="row" style={{padding:'10px 14px',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6,gap:14}}>
+            <div className="cont-icon" style={{width:32,height:32,fontSize:11}}>{(NOTIF_TYPE_LABEL[c.type]||c.type||'?').slice(0,2).toUpperCase()}</div>
+            <div style={{flex:1, minWidth:0}}>
+              <div style={{fontWeight:500}}>{c.name || NOTIF_TYPE_LABEL[c.type] || c.type}</div>
+              <div className="dim" style={{fontSize:'var(--fs-xs)'}}>{NOTIF_TYPE_LABEL[c.type] || c.type}{c.lastTest && c.lastTest!=='—' ? ` · ostatni test: ${c.lastTest}` : ''}</div>
+            </div>
+            <span className={'badge '+(c.enabled?'ok':'')}>{c.enabled ? 'włączony' : 'wyłączony'}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ─── Ustawienia → Zasilanie i UPS ─────────────────────────────────────────────
+const SettingsPower = () => {
+  const [ups, setUps] = React.useState(null);
+  React.useEffect(() => {
+    settingsFetchJSON('/api/ups/status').then(setUps).catch(e => setUps({ connected:false, error:e.message }));
+  }, []);
+  const st = ups?.status || {};
+  const statusBadge = st.on_battery
+    ? <span className="badge warn">na baterii</span>
+    : <span className="badge ok"><span className="dot pulse"/>sieć</span>;
+  const power = async (url, question, okText, errText) => {
+    if (!confirm(question)) return;
+    const err = await usersMutate(url);
+    if (err) window.toast?.error(errText + err); else window.toast?.success(okText);
+  };
+  return (
+    <div className="grid grid-2">
+      <div className="card">
+        <div className="card-head">
+          <div className="card-title">UPS{ups?.connected && st.ups_name ? ' · ' + st.ups_name : ''}</div>
+          <div className="card-actions"><button className="btn sm" onClick={()=>openSettingsScreen('ups')}>Szczegóły UPS →</button></div>
+        </div>
+        <div className="card-body col" style={{gap:12}}>
+          {!ups && <span className="dim">Sprawdzanie…</span>}
+          {ups && !ups.connected && (
+            <SettingsNote kind="warn">UPS nie jest skonfigurowany albo nie odpowiada.
+              {ups.error && <><br/><span className="mono" style={{fontSize:'var(--fs-xs)'}}>{ups.error}</span></>}</SettingsNote>
+          )}
+          {ups?.connected && (<>
+            <KV k="Zasilanie" v={statusBadge}/>
+            <KV k="Bateria" v={<span className="mono">{Math.round(st.battery_pct||0)}%{st.runtime_min ? ` · ${st.runtime_min} min rezerwy` : ''}</span>}/>
+            <KV k="Obciążenie" v={<span className="mono">{Math.round(st.ups_load||0)}%{st.load_watts ? ` (${Math.round(st.load_watts)} W)` : ''}</span>}/>
+            <KV k="Napięcie wejścia" v={<span className="mono">{st.input_voltage ? `${st.input_voltage} V` : '—'}{st.input_freq ? ` · ${st.input_freq} Hz` : ''}</span>}/>
+            {st.last_update && <KV k="Odczyt" v={<span className="mono dim">{st.last_update}</span>}/>}
+          </>)}
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-head"><div className="card-title">Serwer</div></div>
+        <div className="card-body col" style={{gap:12}}>
+          <div className="dim" style={{fontSize:'var(--fs-sm)'}}>Automatyczne wyłączanie przy niskiej baterii ustawisz w ekranie UPS (reguły upsmon).</div>
+          <div className="row gap-sm">
+            <button className="btn" style={{justifyContent:'flex-start',flex:1}}
+              onClick={()=>power('/api/system-restart','Uruchomić serwer ponownie?','Restart zlecony','Nie udało się zrestartować: ')}>
+              <Icon name="restart" size={14}/> Uruchom ponownie
+            </button>
+            <button className="btn danger" style={{justifyContent:'flex-start',flex:1}}
+              onClick={()=>power('/api/system-shutdown','Wyłączyć serwer?','Wyłączanie zlecone','Nie udało się wyłączyć serwera: ')}>
+              <Icon name="power" size={14}/> Wyłącz
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const Settings = () => {
   const [tab,      setTab]  = React.useState('general');
   const [hostname, setH]    = React.useState('');
   const [tz,       setTz]   = React.useState('');
   const [saving,   setSaving]= React.useState(false);
+  const [ntp,      setNtp]   = React.useState(null);
 
   React.useEffect(() => {
     fetch('/system/settings', {credentials:'include'})
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (!d) return; setH(d.hostname||''); setTz(d.timezone||''); })
-      .catch(()=>{});
+      .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+      .then(d => {
+        setH(d.hostname||''); setTz(d.timezone||'');
+        setNtp(d.ntp_error ? {error:d.ntp_error} : {enabled:!!d.ntp_enabled, synced:!!d.ntp_synchronized});
+      })
+      .catch(e => setNtp({error:'Nie udało się odczytać ustawień systemu: '+e.message}));
   }, []);
 
   const saveGeneral = async () => {
@@ -516,7 +814,7 @@ const Settings = () => {
   };
 
   const TABS = [
-    ['general','Ogólne'],['backup','Kopie zapasowe'],['alerts','Powiadomienia'],
+    ['general','Ogólne'],['domain','Domena i SSL'],['alerts','Powiadomienia'],
     ['power','Zasilanie i UPS'],['docker','Docker'],['update','Aktualizacje'],
     ['startup','Uruchamianie'],
     ['2fa','2FA / TOTP'],
@@ -542,12 +840,13 @@ const Settings = () => {
               <Field label="Strefa czasowa">
                 <input className="input mono" value={tz} onChange={e=>setTz(e.target.value)} placeholder="Europe/Warsaw"/>
               </Field>
-              <Field label="Język interfejsu">
-                <select className="select"><option value="pl">Polski</option><option value="en">English</option></select>
-              </Field>
-              <Field label="Synchronizacja czasu (NTP)">
-                <input className="input mono" defaultValue="pool.ntp.org"/>
-              </Field>
+              <KV k="Synchronizacja czasu (NTP)" v={
+                !ntp ? <span className="dim">Sprawdzanie…</span>
+                : ntp.error ? <span className="badge err" title={ntp.error}>błąd odczytu</span>
+                : !ntp.enabled ? <span className="badge warn">wyłączona</span>
+                : ntp.synced ? <span className="badge ok">zsynchronizowany</span>
+                : <span className="badge warn">włączona · jeszcze niezsynchronizowany</span>
+              }/>
               <button className="btn primary" onClick={saveGeneral} disabled={saving}>
                 {saving ? 'Zapisywanie…' : 'Zapisz ustawienia'}
               </button>
@@ -556,123 +855,31 @@ const Settings = () => {
           <div className="card">
             <div className="card-head"><div className="card-title">Bezpieczeństwo</div></div>
             <div className="card-body col" style={{gap:10}}>
-              <ToggleRow t="Wymuś 2FA dla administratorów" on/>
-              <ToggleRow t="Auto-blokada po 3 nieudanych próbach" on/>
-              <ToggleRow t="Wyłącz logowanie hasłem przez SSH" on/>
-              <ToggleRow t="Szyfrowanie at-rest na puli tank"/>
-              <ToggleRow t="Audyt operacji administracyjnych" on/>
-              <hr className="div"/>
-              <KV k="Certyfikat HTTPS" v={<span className="badge ok">Let's Encrypt · 78 dni</span>}/>
-              <KV k="Brama Tor / hidden service" v={<span className="dim">nieaktywna</span>}/>
+              <div className="dim" style={{fontSize:'var(--fs-sm)'}}>
+                Ustawienia bezpieczeństwa są w osobnych ekranach — tam, gdzie da się je naprawdę zmienić.
+              </div>
+              {[
+                ['security','Zabezpieczenia','Fail2ban · firewall · blokady po nieudanych logowaniach'],
+                ['ssh_svc','SSH / SFTP','Logowanie hasłem, klucze, sesje'],
+                ['users','Użytkownicy','Konta, grupy, uprawnienia'],
+              ].map(([id,label,desc]) => (
+                <button key={id} className="btn" style={{justifyContent:'space-between'}} onClick={()=>openSettingsScreen(id)}>
+                  <span style={{textAlign:'left'}}><strong>{label}</strong><br/><span className="dim" style={{fontSize:'var(--fs-xs)'}}>{desc}</span></span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              ))}
             </div>
           </div>
         </div>
       )}
 
-      {/* ── Kopie zapasowe ── */}
-      {tab==='backup' && (
-        <div className="card">
-          <div className="card-head">
-            <div className="card-title">Zaplanowane kopie zapasowe</div>
-            <div className="card-actions"><button className="btn sm primary"><Icon name="plus" size={12}/> Nowe zadanie</button></div>
-          </div>
-          <table className="table">
-            <thead><tr><th>Nazwa</th><th>Źródło</th><th>Cel</th><th>Harmonogram</th><th>Ostatni</th><th>Stan</th><th></th></tr></thead>
-            <tbody>
-              {[
-                ['codzienne-tank',    'tank/media',   'backup-cold/media',  'codziennie 02:00', '02:00 dzisiaj', 'ok'],
-                ['tygodniowe-cloud',  'tank/cloud',   'b2://nimbus-archive', 'niedz. 03:00',   '3 dni',         'ok'],
-                ['config-snapshot',   '/etc, /home',  'backup-cold/config', 'co godzinę',      'teraz',         'ok'],
-                ['archiwum-zdjec',    'tank/photos',  'rclone://gdrive',    'codziennie 04:00','04:00 dzisiaj', 'warn'],
-              ].map(([name,src,dst,sched,last,st])=>(
-                <tr key={name}>
-                  <td>{name}</td>
-                  <td className="mono">{src}</td>
-                  <td className="mono">{dst}</td>
-                  <td className="mono">{sched}</td>
-                  <td className="mono dim">{last}</td>
-                  <td><span className={'badge '+st}>{st==='ok'?'OK':'SKIP'}</span></td>
-                  <td><button className="btn sm">Uruchom</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {tab==='domain' && <SettingsPanelDomain/>}
 
       {/* ── Powiadomienia ── */}
-      {tab==='alerts' && (
-        <div className="card">
-          <div className="card-head"><div className="card-title">Kanały powiadomień</div></div>
-          <div className="card-body col" style={{gap:10}}>
-            {[
-              {ch:'E-mail',        val:'kuba@dom.eu',           on:true},
-              {ch:'Telegram',      val:'@kuba_admin',            on:true},
-              {ch:'Discord',       val:'webhook · #nas-alerts',  on:true},
-              {ch:'ntfy.sh',       val:'nimbus-alerts',          on:false},
-              {ch:'Push (mobile)', val:'iPhone · iPad',          on:true},
-            ].map((c,i)=>(
-              <div key={i} className="row" style={{padding:'10px 14px',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6,gap:14}}>
-                <div className="cont-icon" style={{width:32,height:32,fontSize:11}}>{c.ch.slice(0,2).toUpperCase()}</div>
-                <div style={{flex:1}}>
-                  <div style={{fontWeight:500}}>{c.ch}</div>
-                  <div className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{c.val}</div>
-                </div>
-                <div className={'toggle'+(c.on?' on':'')}/>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {tab==='alerts' && <SettingsNotifChannels/>}
 
       {/* ── Zasilanie i UPS ── */}
-      {tab==='power' && (
-        <div className="grid grid-2">
-          <div className="card">
-            <div className="card-head"><div className="card-title">UPS · APC Smart-UPS 1500</div></div>
-            <div className="card-body col" style={{gap:12}}>
-              <KV k="Stan"            v={<span className="badge ok"><span className="dot pulse"/>ON-LINE</span>}/>
-              <KV k="Bateria"         v={<span className="mono">100% · 42 min rezerwy</span>}/>
-              <KV k="Obciążenie"      v={<span className="mono">38% (570 W)</span>}/>
-              <KV k="Napięcie wejścia"v={<span className="mono">232 V · 50.0 Hz</span>}/>
-              <hr className="div"/>
-              <ToggleRow t="Auto-shutdown przy < 10% baterii" on/>
-              <ToggleRow t="Powiadomienie przy utracie zasilania" on/>
-              <hr className="div"/>
-              <div className="row gap-sm">
-                <button className="btn" style={{justifyContent:'flex-start',flex:1}}
-                  onClick={async()=>{if(confirm('Uruchomić ponownie?')){const err=await usersMutate('/api/system-restart');if(err)window.toast?.error('Nie udało się zrestartować: '+err);else window.toast?.success('Restart serwera zainicjowany');}}}>
-                  <Icon name="restart" size={14}/> Uruchom ponownie
-                </button>
-                <button className="btn danger" style={{justifyContent:'flex-start',flex:1}}
-                  onClick={async()=>{if(confirm('Wyłączyć serwer?')){const err=await usersMutate('/api/system-shutdown');if(err)window.toast?.error('Nie udało się wyłączyć serwera: '+err);else window.toast?.success('Wyłączanie serwera zainicjowane');}}}>
-                  <Icon name="power" size={14}/> Wyłącz
-                </button>
-              </div>
-            </div>
-          </div>
-          <div className="card">
-            <div className="card-head"><div className="card-title">Zarządzanie energią</div></div>
-            <div className="card-body col" style={{gap:12}}>
-              <ToggleRow t="Spin-down dysków HDD po 30 min bezczynności" on/>
-              <ToggleRow t="Tryb cichy w godz. 22:00–06:00" on/>
-              <ToggleRow t="Wake-on-LAN"/>
-              <Field label="Plan zasilania CPU">
-                <select className="select" defaultValue="balanced">
-                  <option value="performance">Wydajność</option>
-                  <option value="balanced">Zbalansowany</option>
-                  <option value="powersave">Oszczędzanie</option>
-                </select>
-              </Field>
-              <hr className="div"/>
-              <div className="row" style={{justifyContent:'space-between'}}>
-                <span>Pobór mocy w czasie rzeczywistym</span>
-                <span className="mono">142 W · 2.4 kWh / dzień</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {tab==='power' && <SettingsPower/>}
 
       {/* ── Docker ── */}
       {tab==='docker' && <SettingsDocker/>}
