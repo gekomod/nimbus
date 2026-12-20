@@ -162,6 +162,10 @@ func (s *Server) handleSambaShares(w http.ResponseWriter, r *http.Request) {
 // handleSambaShareItem - GET/POST/DELETE /services/samba/shares/{name}
 func (s *Server) handleSambaShareItem(w http.ResponseWriter, r *http.Request) {
     shareName := strings.TrimPrefix(r.URL.Path, "/services/samba/shares/")
+    if n, ok := strings.CutSuffix(shareName, "/previous-versions"); ok {
+        handleSambaPreviousVersions(w, r, n)
+        return
+    }
     if shareName == "" {
         jsonErr(w, "share name required", http.StatusBadRequest)
         return
@@ -443,6 +447,7 @@ func getSambaShares() []map[string]any {
                     "read_only":  false,
                     "guest_ok":   false,
                     "valid_users": "",
+                    "previous_versions": false,
                 }
             } else {
                 currentShare = nil
@@ -460,6 +465,8 @@ func getSambaShares() []map[string]any {
                 switch key {
                 case "path":
                     currentShare["path"] = val
+                case "vfs objects", "vfs object":
+                    currentShare["previous_versions"] = vfsHasShadow(val)
                 case "valid users", "valid user":
                     currentShare["valid_users"] = val
                 case "browseable", "browsable":
@@ -498,6 +505,7 @@ func addSambaShare(name, path, comment string, browseable, readOnly, guestOk boo
     lines, err := readSmbConfLines()
     if err != nil && !os.IsNotExist(err) { return err }
     // Aktualizacja zastępuje istniejącą sekcję zamiast dopisywać duplikat.
+    keepPrev := sharePreviousVersions(name)
     lines, _ = removeSmbSection(lines, name)
     lines = append(lines,
         "",
@@ -511,6 +519,9 @@ func addSambaShare(name, path, comment string, browseable, readOnly, guestOk boo
     )
     if validUsers != "" { lines = append(lines, "   valid users = "+validUsers) }
     if comment != "" { lines = append(lines, "   comment = "+comment) }
+    if keepPrev {
+        if l, err := setSectionPreviousVersions(lines, name, true); err == nil { lines = l }
+    }
     if err := writeSmbConf(lines); err != nil { return err }
     if out, err := runCmd("systemctl", "reload", "smbd"); err != nil && serviceActive("smbd") {
         return fmt.Errorf("przeładowanie smbd nie powiodło się: %s", dockerCommandError(out, err))

@@ -362,6 +362,7 @@ const SambaService = () => {
               access: s.valid_users || 'wszyscy',
               rw: !s.read_only,
               browseable: s.browseable !== false,
+              pv: !!s.previous_versions,
               clients: 0
             })));
           }
@@ -479,10 +480,40 @@ const SambaService = () => {
       if (d.shares) {
         setShares(d.shares.map(s => ({
           name: s.name, path: s.path || '/mnt/', access: s.valid_users || 'wszyscy',
-          rw: !s.read_only, browseable: s.browseable !== false, clients: 0
+          rw: !s.read_only, browseable: s.browseable !== false, pv: !!s.previous_versions, clients: 0
         })));
       }
     }
+  };
+
+  // Poprzednie wersje: który zbiór ZFS trzyma udział i czy ma automatyczne migawki.
+  const [zfsAuto, setZfsAuto] = React.useState(null);
+  React.useEffect(() => {
+    fetch('/api/zfs/auto', {credentials:'include'}).then(r => r.ok ? r.json() : null).then(setZfsAuto).catch(() => {});
+  }, []);
+  const pvInfo = (path) => {
+    if (!zfsAuto?.zfs) return {zfs: false};
+    const ds = (zfsAuto.datasets || []).filter(d => d.type !== 'volume' && d.mountpoint && d.mountpoint.startsWith('/') &&
+      (path === d.mountpoint || path.startsWith(d.mountpoint.replace(/\/$/, '') + '/')))
+      .sort((a, b) => b.mountpoint.length - a.mountpoint.length)[0];
+    if (!ds) return {zfs: false};
+    const pol = (zfsAuto.policies || []).find(p => p.enabled && (p.dataset === ds.name || (p.recursive && ds.name.startsWith(p.dataset + '/'))));
+    return {zfs: true, dataset: ds.name, policy: pol};
+  };
+  const [pvBusy, setPvBusy] = React.useState('');
+  const togglePv = async (sh) => {
+    const next = !sh.pv;
+    setPvBusy(sh.name);
+    try {
+      await ensureOk(await fetch('/services/samba/shares/' + encodeURIComponent(sh.name) + '/previous-versions', {
+        method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({enabled: next}),
+      }));
+      setShares(prev => prev.map(x => x.name === sh.name ? {...x, pv: next} : x));
+      window.toast?.success(next ? 'Poprzednie wersje włączone dla ' + sh.name : 'Poprzednie wersje wyłączone dla ' + sh.name);
+    } catch (e) {
+      window.toast?.error('Nie udało się zmienić: ' + e.message);
+    } finally { setPvBusy(''); }
   };
 
   const deleteShare = async (name) => {
@@ -690,7 +721,7 @@ const SambaService = () => {
           </div>
         )}
         <table className="table">
-          <thead><tr><th>Nazwa</th><th>Ścieżka</th><th>Dostęp</th><th>Zapis</th><th>Widoczny</th><th>Klienci</th><th></th></tr></thead>
+          <thead><tr><th>Nazwa</th><th>Ścieżka</th><th>Dostęp</th><th>Zapis</th><th>Widoczny</th><th>Poprzednie wersje</th><th>Klienci</th><th></th></tr></thead>
           <tbody>
             {shares.map((s,i) => (
               <tr key={i}>
@@ -699,6 +730,26 @@ const SambaService = () => {
                 <td className="dim">{s.access}</td>
                 <td>{s.rw ? <span className="badge ok">rw</span> : <span className="badge">ro</span>}</td>
                 <td>{s.browseable ? <span className="badge ok">tak</span> : <span className="badge">ukryty</span>}</td>
+                <td>{(() => {
+                  const info = pvInfo(s.path);
+                  const canToggle = s.pv || info.zfs;
+                  return (
+                    <div className="row" style={{gap:8,alignItems:'center'}}>
+                      <div className={'toggle'+(s.pv?' on':'')} role="switch" aria-checked={s.pv} aria-label={'Poprzednie wersje: '+s.name}
+                        tabIndex={canToggle ? 0 : -1} aria-disabled={!canToggle}
+                        title={canToggle ? undefined : 'Folder nie leży na zbiorze danych ZFS'}
+                        style={{cursor: !canToggle ? 'not-allowed' : pvBusy===s.name ? 'wait' : 'pointer', opacity: !canToggle || pvBusy===s.name ? .45 : 1, flexShrink:0}}
+                        onClick={() => canToggle && !pvBusy && togglePv(s)}
+                        onKeyDown={e => { if ((e.key===' '||e.key==='Enter') && canToggle && !pvBusy) { e.preventDefault(); togglePv(s); } }}/>
+                      <span style={{fontSize:'var(--fs-xs)', lineHeight:1.3}}>
+                        {!zfsAuto ? null
+                          : !info.zfs ? <span className="dim">nie na ZFS</span>
+                          : !info.policy ? <span style={{color:'var(--warn)'}}>{info.dataset}: brak automatycznych migawek — <a href="#protect">włącz</a></span>
+                          : <span className="dim">{info.dataset} · migawki od {info.policy.dataset}</span>}
+                      </span>
+                    </div>
+                  );
+                })()}</td>
                 <td className="mono">{s.clients > 0 ? <span style={{color:'var(--accent)'}}>{s.clients}</span> : <span className="dim">0</span>}</td>
                 <td>
                   <div className="row gap-sm">
