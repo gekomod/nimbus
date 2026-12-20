@@ -363,6 +363,7 @@ const SambaService = () => {
               rw: !s.read_only,
               browseable: s.browseable !== false,
               pv: !!s.previous_versions,
+              recycle: !!s.recycle,
               clients: 0
             })));
           }
@@ -480,7 +481,7 @@ const SambaService = () => {
       if (d.shares) {
         setShares(d.shares.map(s => ({
           name: s.name, path: s.path || '/mnt/', access: s.valid_users || 'wszyscy',
-          rw: !s.read_only, browseable: s.browseable !== false, pv: !!s.previous_versions, clients: 0
+          rw: !s.read_only, browseable: s.browseable !== false, pv: !!s.previous_versions, recycle: !!s.recycle, clients: 0
         })));
       }
     }
@@ -515,6 +516,49 @@ const SambaService = () => {
       window.toast?.error('Nie udało się zmienić: ' + e.message);
     } finally { setPvBusy(''); }
   };
+
+  // Kosz (vfs_recycle)
+  const [binDlg, setBinDlg] = React.useState(null); // {share, days, files, bytes, enabled}
+  const [binBusy, setBinBusy] = React.useState('');
+  const binUrl = n => '/services/samba/shares/' + encodeURIComponent(n) + '/recycle';
+  const saveBin = async (name, enabled, days) => {
+    setBinBusy(name);
+    try {
+      await ensureOk(await fetch(binUrl(name), {method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled, days})}));
+      setShares(prev => prev.map(x => x.name === name ? {...x, recycle: enabled} : x));
+      return true;
+    } catch (e) { window.toast?.error('Kosz: ' + e.message); return false; }
+    finally { setBinBusy(''); }
+  };
+  const toggleBin = async (sh) => {
+    if (sh.recycle) {
+      if (await saveBin(sh.name, false, 30)) window.toast?.success('Kosz wyłączony dla ' + sh.name + ' — pliki już w koszu zostają w folderze .kosz');
+      return;
+    }
+    let days = 30;
+    try { const d = await (await fetch(binUrl(sh.name), {credentials:'include'})).json(); if (d.days !== undefined) days = d.days; } catch {}
+    if (await saveBin(sh.name, true, days)) window.toast?.success('Kosz włączony dla ' + sh.name);
+  };
+  const openBin = async (sh) => {
+    try {
+      const r = await fetch(binUrl(sh.name), {credentials:'include'});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) throw new Error(d.error || 'HTTP ' + r.status);
+      setBinDlg({share: sh.name, ...d});
+    } catch (e) { window.toast?.error('Kosz: ' + e.message); }
+  };
+  const emptyBin = async () => {
+    const d = binDlg;
+    if (!await confirmFn('Opróżnić kosz udziału ' + d.share + '?', d.files + ' plików (' + fmtBinSize(d.bytes) + ') zostanie usuniętych na stałe, u wszystkich użytkowników. Tego nie da się cofnąć.', true)) return;
+    setBinBusy(d.share);
+    try {
+      await ensureOk(await fetch(binUrl(d.share) + '/empty', {method:'POST', credentials:'include'}));
+      setBinDlg({...d, files: 0, bytes: 0});
+      window.toast?.success('Kosz opróżniony');
+    } catch (e) { window.toast?.error('Opróżnianie: ' + e.message); }
+    finally { setBinBusy(''); }
+  };
+  const fmtBinSize = b => { const u=['B','KB','MB','GB','TB']; let i=0; while (b>=1024 && i<4) { b/=1024; i++; } return (i ? b.toFixed(b>=10?0:1) : b) + ' ' + u[i]; };
 
   const deleteShare = async (name) => {
     if (!await confirmFn('Usunąć udział ' + name + '?', 'Udział zostanie usunięty z smb.conf. Pliki na dysku pozostaną.', true)) return;
@@ -721,7 +765,7 @@ const SambaService = () => {
           </div>
         )}
         <table className="table">
-          <thead><tr><th>Nazwa</th><th>Ścieżka</th><th>Dostęp</th><th>Zapis</th><th>Widoczny</th><th>Poprzednie wersje</th><th>Klienci</th><th></th></tr></thead>
+          <thead><tr><th>Nazwa</th><th>Ścieżka</th><th>Dostęp</th><th>Zapis</th><th>Widoczny</th><th>Poprzednie wersje</th><th>Kosz</th><th>Klienci</th><th></th></tr></thead>
           <tbody>
             {shares.map((s,i) => (
               <tr key={i}>
@@ -750,6 +794,15 @@ const SambaService = () => {
                     </div>
                   );
                 })()}</td>
+                <td>
+                  <div className="row" style={{gap:6,alignItems:'center'}}>
+                    <div className={'toggle'+(s.recycle?' on':'')} role="switch" aria-checked={s.recycle} aria-label={'Kosz: '+s.name} tabIndex={0}
+                      style={{cursor: binBusy===s.name ? 'wait' : 'pointer', opacity: binBusy===s.name ? .45 : 1, flexShrink:0}}
+                      onClick={() => !binBusy && toggleBin(s)}
+                      onKeyDown={e => { if ((e.key===' '||e.key==='Enter') && !binBusy) { e.preventDefault(); toggleBin(s); } }}/>
+                    {s.recycle && <button className="btn sm" onClick={() => openBin(s)}>Ustawienia</button>}
+                  </div>
+                </td>
                 <td className="mono">{s.clients > 0 ? <span style={{color:'var(--accent)'}}>{s.clients}</span> : <span className="dim">0</span>}</td>
                 <td>
                   <div className="row gap-sm">
@@ -762,6 +815,28 @@ const SambaService = () => {
           </tbody>
         </table>
       </div>
+      {binDlg && window.Modal && React.createElement(window.Modal, {
+        title: 'Kosz: ' + binDlg.share, onClose: () => !binBusy && setBinDlg(null), width: 520,
+        footer: <><button className="btn" disabled={!!binBusy} onClick={() => setBinDlg(null)}>Anuluj</button>
+          <button className="btn primary" disabled={!!binBusy} onClick={async () => { if (await saveBin(binDlg.share, true, Number(binDlg.days)||0)) { window.toast?.success('Ustawienia kosza zapisane'); setBinDlg(null); } }}>Zapisz</button></>,
+      }, <div className="col" style={{gap:12}}>
+          <div style={{fontSize:'var(--fs-sm)'}}>
+            Pliki skasowane przez sieć trafiają do ukrytego folderu <span className="mono">.kosz</span> w udziale, osobno dla każdego użytkownika (inni go nie widzą).
+            Żeby odzyskać plik, otwórz w Eksploratorze <span className="mono">\\serwer\{binDlg.share}\.kosz</span> i przeciągnij go z powrotem.
+          </div>
+          <label>
+            <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Usuwaj z kosza pliki starsze niż</div>
+            <select style={{...inputSt, width:220}} value={binDlg.days} onChange={e => setBinDlg({...binDlg, days: Number(e.target.value)})}>
+              {[7,14,30,60,90,180,365].map(d => <option key={d} value={d}>{d} dni</option>)}
+              <option value={0}>nigdy (ręcznie)</option>
+            </select>
+          </label>
+          <div className="row" style={{justifyContent:'space-between',alignItems:'center',padding:'10px 12px',background:'var(--bg-2)',borderRadius:6}}>
+            <span style={{fontSize:'var(--fs-sm)'}}>W koszu: <b>{binDlg.files}</b> plików · <b>{fmtBinSize(binDlg.bytes)}</b></span>
+            <button className="btn sm danger" disabled={!!binBusy || binDlg.files === 0} onClick={emptyBin}>{binBusy ? 'Opróżnianie…' : 'Opróżnij kosz'}</button>
+          </div>
+          <div className="dim" style={{fontSize:'var(--fs-xs)'}}>Pomijane: pliki tymczasowe (*.tmp, ~$*), Thumbs.db, .DS_Store. Kosz zajmuje miejsce w tej samej puli co udział.</div>
+        </div>)}
     </div>
   );
 };

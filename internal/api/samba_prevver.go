@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -46,9 +47,11 @@ func vfsHasShadow(v string) bool {
 	return false
 }
 
-// setSectionPreviousVersions włącza lub wyłącza shadow_copy2 w sekcji [name],
-// nie ruszając pozostałych ustawień (np. vfs fruit z Time Machine).
-func setSectionPreviousVersions(lines []string, name string, enable bool) ([]string, error) {
+// Moduły VFS zarządzane przez panel, w kolejności, w jakiej stoją w "vfs objects"
+// przed modułami dodanymi ręcznie (np. catia fruit streams_xattr z Time Machine).
+var panelVFSOrder = []string{"shadow_copy2", "recycle"}
+
+func smbSectionBounds(lines []string, name string) (int, int) {
 	start, end := -1, len(lines)
 	for i, l := range lines {
 		if sec, ok := smbSectionName(l); ok {
@@ -61,26 +64,55 @@ func setSectionPreviousVersions(lines []string, name string, enable bool) ([]str
 			}
 		}
 	}
+	return start, end
+}
+
+// setSectionVFS włącza lub wyłącza moduł VFS w sekcji [name] razem z jego
+// parametrami (linie "<prefix>..."), nie ruszając pozostałych ustawień udziału.
+func setSectionVFS(lines []string, name, module, prefix string, params []string, enable bool) ([]string, error) {
+	start, end := smbSectionBounds(lines, name)
 	if start < 0 {
 		return nil, os.ErrNotExist
 	}
 	body := []string{}
 	vfs := []string{}
+	vfsAt := -1 // gdzie stała linia "vfs objects" — zostaje w tym samym miejscu
 	for _, l := range lines[start+1 : end] {
 		k := smbKey(l)
-		if strings.HasPrefix(k, "shadow:") {
+		if strings.HasPrefix(k, prefix) {
 			continue
 		}
 		if k == "vfs objects" || k == "vfs object" {
 			_, v, _ := strings.Cut(l, "=")
 			for _, o := range strings.Fields(v) {
-				if o != "shadow_copy2" {
+				if o != module {
 					vfs = append(vfs, o)
 				}
+			}
+			if vfsAt < 0 {
+				vfsAt = len(body)
 			}
 			continue
 		}
 		body = append(body, l)
+	}
+	if enable {
+		vfs = append(vfs, module)
+	}
+	// moduły panelu na początku, we własnej kolejności; reszta bez zmian
+	ordered := []string{}
+	for _, m := range panelVFSOrder {
+		for _, o := range vfs {
+			if o == m {
+				ordered = append(ordered, o)
+				break
+			}
+		}
+	}
+	for _, o := range vfs {
+		if !slices.Contains(panelVFSOrder, o) {
+			ordered = append(ordered, o)
+		}
 	}
 	// końcowe puste linie sekcji zostają na końcu
 	trail := 0
@@ -89,14 +121,16 @@ func setSectionPreviousVersions(lines []string, name string, enable bool) ([]str
 	}
 	core := append([]string{}, body[:len(body)-trail]...)
 	tail := append([]string{}, body[len(body)-trail:]...)
-	if enable {
-		vfs = append([]string{"shadow_copy2"}, vfs...)
+	if len(ordered) > 0 {
+		line := "   vfs objects = " + strings.Join(ordered, " ")
+		if vfsAt >= 0 && vfsAt <= len(core) {
+			core = slices.Insert(core, vfsAt, line)
+		} else {
+			core = append(core, line)
+		}
 	}
-	if len(vfs) > 0 {
-		core = append(core, "   vfs objects = "+strings.Join(vfs, " "))
-	}
 	if enable {
-		core = append(core, shadowCopyLines...)
+		core = append(core, params...)
 	}
 	out := append([]string{}, lines[:start+1]...)
 	out = append(out, core...)
@@ -104,26 +138,29 @@ func setSectionPreviousVersions(lines []string, name string, enable bool) ([]str
 	return append(out, lines[end:]...), nil
 }
 
-func sharePreviousVersions(name string) bool {
+func setSectionPreviousVersions(lines []string, name string, enable bool) ([]string, error) {
+	return setSectionVFS(lines, name, "shadow_copy2", "shadow:", shadowCopyLines, enable)
+}
+
+func shareHasVFS(name, module string) bool {
 	lines, err := readSmbConfLines()
 	if err != nil {
 		return false
 	}
-	in := false
-	for _, l := range lines {
-		if sec, ok := smbSectionName(l); ok {
-			in = strings.EqualFold(sec, name)
-			continue
-		}
-		if in {
-			if k := smbKey(l); k == "vfs objects" || k == "vfs object" {
-				_, v, _ := strings.Cut(l, "=")
-				return vfsHasShadow(v)
-			}
+	start, end := smbSectionBounds(lines, name)
+	if start < 0 {
+		return false
+	}
+	for _, l := range lines[start+1 : end] {
+		if k := smbKey(l); k == "vfs objects" || k == "vfs object" {
+			_, v, _ := strings.Cut(l, "=")
+			return slices.Contains(strings.Fields(v), module)
 		}
 	}
 	return false
 }
+
+func sharePreviousVersions(name string) bool { return shareHasVFS(name, "shadow_copy2") }
 
 // POST /services/samba/shares/<nazwa>/previous-versions {enabled}
 func handleSambaPreviousVersions(w http.ResponseWriter, r *http.Request, name string) {

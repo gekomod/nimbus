@@ -9,6 +9,7 @@ import (
     "os/exec"
     "path/filepath"
     "regexp"
+    "slices"
     "strings"
     "strconv"
 )
@@ -162,6 +163,14 @@ func (s *Server) handleSambaShares(w http.ResponseWriter, r *http.Request) {
 // handleSambaShareItem - GET/POST/DELETE /services/samba/shares/{name}
 func (s *Server) handleSambaShareItem(w http.ResponseWriter, r *http.Request) {
     shareName := strings.TrimPrefix(r.URL.Path, "/services/samba/shares/")
+    if n, ok := strings.CutSuffix(shareName, "/recycle/empty"); ok {
+        handleSambaRecycle(w, r, n, "empty")
+        return
+    }
+    if n, ok := strings.CutSuffix(shareName, "/recycle"); ok {
+        handleSambaRecycle(w, r, n, "")
+        return
+    }
     if n, ok := strings.CutSuffix(shareName, "/previous-versions"); ok {
         handleSambaPreviousVersions(w, r, n)
         return
@@ -448,6 +457,7 @@ func getSambaShares() []map[string]any {
                     "guest_ok":   false,
                     "valid_users": "",
                     "previous_versions": false,
+                    "recycle": false,
                 }
             } else {
                 currentShare = nil
@@ -467,6 +477,7 @@ func getSambaShares() []map[string]any {
                     currentShare["path"] = val
                 case "vfs objects", "vfs object":
                     currentShare["previous_versions"] = vfsHasShadow(val)
+                    currentShare["recycle"] = slices.Contains(strings.Fields(val), "recycle")
                 case "valid users", "valid user":
                     currentShare["valid_users"] = val
                 case "browseable", "browsable":
@@ -506,6 +517,7 @@ func addSambaShare(name, path, comment string, browseable, readOnly, guestOk boo
     if err != nil && !os.IsNotExist(err) { return err }
     // Aktualizacja zastępuje istniejącą sekcję zamiast dopisywać duplikat.
     keepPrev := sharePreviousVersions(name)
+    keepRecycle := shareHasVFS(name, "recycle")
     lines, _ = removeSmbSection(lines, name)
     lines = append(lines,
         "",
@@ -521,6 +533,9 @@ func addSambaShare(name, path, comment string, browseable, readOnly, guestOk boo
     if comment != "" { lines = append(lines, "   comment = "+comment) }
     if keepPrev {
         if l, err := setSectionPreviousVersions(lines, name, true); err == nil { lines = l }
+    }
+    if keepRecycle {
+        if l, err := setSectionRecycle(lines, name, true); err == nil { lines = l }
     }
     if err := writeSmbConf(lines); err != nil { return err }
     if out, err := runCmd("systemctl", "reload", "smbd"); err != nil && serviceActive("smbd") {

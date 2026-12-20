@@ -466,6 +466,7 @@ func (s *Server) startDataProtection() {
 	for {
 		zfsAutoTick()
 		backupTick()
+		recycleTick()
 		<-t.C
 	}
 }
