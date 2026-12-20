@@ -641,10 +641,6 @@ func (s *Server) routes() {
 	a("/ups/logs", s.handleUPSLogs)
 	a("/ups/service/restart", s.handleUPSServiceRestart)
 	a("/ups/test", s.handleUPSTest)
-	a("/wakeonlan/config", s.handleWoLConfig)
-	a("/wakeonlan/devices", s.handleWoLDevices)
-	a("/wakeonlan/devices/", s.handleWoLDeviceItem)
-	a("/wakeonlan/wake", s.handleWoLWake)
 
 	// antivirus
 	a("/api/antivirus/status", s.handleAVStatus)
@@ -684,6 +680,8 @@ func (s *Server) routes() {
 	a("/api/space", s.handleSpace)
 	a("/api/files/search", s.handleFileSearch)
 	a("/api/monitor", s.handleMonitor)
+	a("/api/wol", s.handleWoL)
+	a("/api/wol/", s.handleWoL)
 	a("/api/monitor/", s.handleMonitor)
 	a("/api/files/search/rebuild", s.handleFileSearch)
 	a("/api/space/", s.handleSpace)

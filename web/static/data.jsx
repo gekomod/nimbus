@@ -69,6 +69,7 @@ window.NAV = [
     { id: "servers",    label: "Serwery",            icon: "network" },
     { id: "routers",    label: "Routery",            icon: "router"  },
     { id: "monitor",    label: "Monitor dostępności", icon: "signal" },
+    { id: "wol",        label: "Wake-on-LAN",        icon: "bolt"    },
   ]},
   { group: "Bezpieczeństwo", items: [
     { id: "security", label: "Zabezpieczenia", icon: "shield" },

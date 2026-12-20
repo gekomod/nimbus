@@ -18,6 +18,7 @@ const MODULE_META = {
   weeklyreport: { icon:'📊', desc:'Cotygodniowe podsumowanie stanu serwera' },
   configbackup: { icon:'📦', desc:'Eksport i import ustawień panelu i usług' },
   power:     { icon:'🔋', desc:'Usypianie dysków, tryb procesora, wyłączanie na noc' },
+  wol:       { icon:'⚡', desc:'Wake-on-LAN: budzenie komputerów w sieci' },
   monitor:   { icon:'📡', desc:'Monitor dostępności: strony, porty i ping z alarmem i historią' },
   space:     { icon:'📦', desc:'Co zajmuje miejsce: rozmiary folderów, największe pliki, co rośnie' },
   quotas:    { icon:'📏', desc:'Limity miejsca dla użytkowników i grup (ZFS)' },

@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"log"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -132,46 +131,3 @@ func (s *Server) handleUPSTest(w http.ResponseWriter, r *http.Request) {
 	upsCommandHandler(w, r)
 }
 
-// ── Wake-on-LAN ──────────────────────────────────────────────────────────────
-
-func (s *Server) handleWoLConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:  jsonOK(w, map[string]any{})
-	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
-	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (s *Server) handleWoLDevices(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:  jsonOK(w, map[string]any{"devices": []any{}})
-	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
-	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (s *Server) handleWoLDeviceItem(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:    jsonOK(w, map[string]any{})
-	case http.MethodPut, http.MethodDelete: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
-	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (s *Server) handleWoLWake(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	var req struct { MAC, IP, Interface string }
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
-	if req.MAC == "" { jsonErr(w, "mac required", http.StatusBadRequest); return }
-	if _, err := net.ParseMAC(req.MAC); err != nil { jsonErr(w, "nieprawidłowy adres MAC", http.StatusBadRequest); return }
-	if req.IP != "" && net.ParseIP(req.IP) == nil { jsonErr(w, "nieprawidłowy adres IP", http.StatusBadRequest); return }
-	args := []string{req.MAC}
-	if req.IP != "" { args = append([]string{"-i", req.IP}, args...) }
-	out, err := runCmd("wakeonlan", args...)
-	if err != nil {
-		// Fallback do etherwake
-		out, err = runCmd("etherwake", req.MAC)
-	}
-	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusInternalServerError); return }
-	jsonOK(w, map[string]any{"ok": true, "output": out})
-}
