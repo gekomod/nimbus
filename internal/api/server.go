@@ -677,6 +677,7 @@ func (s *Server) routes() {
 	// Metryki historyczne
 	a("/api/metrics", s.handleMetrics)
 	a("/api/history", s.handleHistory)
+	a("/api/history/forecast", s.handleForecast)
 	a("/api/space", s.handleSpace)
 	a("/api/files/search", s.handleFileSearch)
 	a("/api/monitor", s.handleMonitor)

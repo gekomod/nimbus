@@ -9,6 +9,7 @@ import './store.jsx';
 import './data.jsx';
 import './modules.jsx';
 import './shell.jsx';
+import './forecast.jsx';
 import './screens-overview.jsx';
 import './storage-jobs.jsx';
 import './screens-storage-workspace.jsx';
