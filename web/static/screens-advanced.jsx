@@ -1197,7 +1197,10 @@ const Notifications = () => {
         <button className={tab==='rules'?'active':''} onClick={()=>setTab('rules')}>Reguły alertów</button>
         <button className={tab==='channels'?'active':''} onClick={()=>setTab('channels')}>Kanały</button>
         <button className={tab==='history'?'active':''} onClick={()=>setTab('history')}>Historia</button>
+        <button className={tab==='phone'?'active':''} onClick={()=>setTab('phone')}>Na telefonie</button>
       </div>
+
+      {tab==='phone' && <window.PushDevices/>}
 
       {tab==='channels' && (
         <div className="col" style={{gap:'var(--gutter)'}}>

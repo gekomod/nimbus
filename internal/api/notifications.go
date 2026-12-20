@@ -756,6 +756,7 @@ func notifAddHistory(rule, sev, msg, ch string, delivered bool) {
 	// Ogranicz historię do 200 wpisów
 	if len(cfg.History) > 200 { cfg.History = cfg.History[:200] }
 	saveNotifConfig(cfg) // best-effort: historia nie może blokować wysyłki powiadomień
+	pushNotify(rule, sev, msg) // telefony z aplikacją Nimbus (w tle)
 }
 
 // handleNotifFire — endpoint POST /api/notifications/fire (dla startup.go)

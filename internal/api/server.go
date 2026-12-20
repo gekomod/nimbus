@@ -682,6 +682,8 @@ func (s *Server) routes() {
 	a("/api/monitor", s.handleMonitor)
 	a("/api/wol", s.handleWoL)
 	a("/api/dupes", s.handleDupes)
+	a("/api/push", s.handlePush)
+	a("/api/push/", s.handlePush)
 	a("/api/dupes/", s.handleDupes)
 	a("/api/wol/", s.handleWoL)
 	a("/api/monitor/", s.handleMonitor)
@@ -1056,6 +1058,10 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(clean, ".jsx") {
 		w.Header().Set("Content-Type", "application/javascript")
+	}
+	if strings.HasSuffix(clean, ".webmanifest") {
+		w.Header().Set("Content-Type", "application/manifest+json")
+		w.Header().Set("Cache-Control", "no-cache")
 	}
 	// Cache dla statyki — wymuszamy rewalidację przy każdym żądaniu
 	// (no-cache = zawsze sprawdź z serwerem; nie cache = nigdy nie cachuj)
