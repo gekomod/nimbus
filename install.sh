@@ -674,7 +674,7 @@ apt_update() {
     run "Odświeżanie listy pakietów (apt update)" apt-get update -q || return 1
     APT_UPDATED=1
 }
-pkg_candidate() { apt-cache policy "$1" 2>/dev/null | grep -q 'Candidate: [^(]'; }
+pkg_candidate() { LC_ALL=C apt-cache policy "$1" 2>/dev/null | grep -q 'Candidate: [^(]'; }   # LC_ALL=C: apt tłumaczy "Candidate"
 resolve_pkgs() {   # rozwija "a|b" do pierwszego dostępnego pakietu
     local spec alt found out=()
     for spec in $1; do
@@ -753,7 +753,7 @@ if [ ${#TO_INSTALL[@]} -gt 0 ]; then
             fi
             pkgs=$(resolve_pkgs "$spec")
             if [ "$c" = "docker" ] && [[ " $pkgs " == *" docker-compose "* ]] &&
-               apt-cache policy docker-compose 2>/dev/null | grep -q 'Candidate: 1\.'; then
+               LC_ALL=C apt-cache policy docker-compose 2>/dev/null | grep -q 'Candidate: 1\.'; then
                 # Debian 12: docker-compose 1.x (Python) nie daje "docker compose",
                 # którego używa panel — wtyczkę v2 doinstalujemy niżej.
                 pkgs=$(echo " $pkgs " | sed 's/ docker-compose / /; s/^ *//; s/ *$//')
