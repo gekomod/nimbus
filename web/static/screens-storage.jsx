@@ -296,14 +296,31 @@ const PoolDetail = ({ pool, onBack, onViewSnapshots }) => {
         setPoolProps(props);
       }).catch(()=>{});
 
-    // Sprawdź cron dla auto-migawek
-    (window.nimbusStorageFetch||fetch)('/api/storage/exec-command', {method:'POST', credentials:'include',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({command: `crontab -l 2>/dev/null | grep -c "zfs snapshot.*${pool.name}" || echo 0`})})
-      .then(r=>r.ok?r.json():null)
-      .then(d=>{ setAutoSnap(parseInt(d?.output||'0') > 0); })
+    // Auto-migawki = zasada dla zbioru głównego puli w module „Kopie i snapshoty”.
+    fetch('/api/zfs/auto', {credentials:'include'}).then(r=>r.ok?r.json():null)
+      .then(d=>{ const p=(d?.policies||[]).find(x=>x.dataset===pool.name); setAutoSnap(!!(p&&p.enabled&&p.hourly>0)); })
       .catch(()=>setAutoSnap(false));
   }, [pool.name]);
+  const [autoSnapBusy, setAutoSnapBusy] = React.useState(false);
+  const toggleAutoSnap = async () => {
+    if (autoSnap === null || autoSnapBusy) return;
+    const enable = !autoSnap;
+    setAutoSnapBusy(true);
+    try {
+      const cur = await fetch('/api/zfs/auto', {credentials:'include'}).then(r=>r.json());
+      if (cur.error) throw new Error(cur.error);
+      const policies = (cur.policies||[]).slice();
+      const i = policies.findIndex(x=>x.dataset===pool.name);
+      if (i >= 0) policies[i] = {...policies[i], enabled: enable, hourly: enable && !policies[i].hourly ? 24 : policies[i].hourly};
+      else if (enable) policies.push({dataset: pool.name, enabled: true, recursive: true, hourly: 24, daily: 14, weekly: 8, monthly: 12});
+      const r = await fetch('/api/zfs/auto', {method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({policies})});
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok || d.error) throw new Error(d.error || 'HTTP '+r.status);
+      setAutoSnap(enable);
+      window.toast?.success(enable ? 'Auto-migawki włączone — pierwsza powstanie w ciągu minuty' : 'Auto-migawki wyłączone');
+    } catch (e) { window.toast?.error('Nie udało się zapisać: '+e.message); }
+    finally { setAutoSnapBusy(false); }
+  };
   const parity = (pool.parity || 0) * 4;
 
   return (
@@ -372,16 +389,11 @@ const PoolDetail = ({ pool, onBack, onViewSnapshots }) => {
             <KV k="Szyfrowanie"   v={<span className={poolProps.encryption&&poolProps.encryption!=='off'?'badge ok':'mono dim'}>{poolProps.encryption||'—'}</span>}/>
             <hr className="div"/>
             <div className="row" style={{justifyContent:'space-between',alignItems:'center'}}>
-              <span style={{fontSize:'var(--fs-sm)'}}>Auto-migawki co godzinę</span>
-              <div className={'toggle'+(autoSnap?' on':'')} style={{cursor:'pointer'}} onClick={async()=>{
-                const enable = !autoSnap;
-                const cmd = enable
-                  ? 'echo "0 * * * * zfs snapshot '+pool.name+'@auto-$(date +\%Y\%m\%d\%H%M)" | crontab -'
-                  : 'crontab -l | grep -v "zfs snapshot.*'+pool.name+'" | crontab -';
-                await (window.nimbusStorageFetch||fetch)('/api/storage/exec-command',{method:'POST',credentials:'include',
-                  headers:{'Content-Type':'application/json'},body:JSON.stringify({command:cmd})});
-                setAutoSnap(enable);
-              }}/>
+              <span style={{fontSize:'var(--fs-sm)'}}>Auto-migawki co godzinę
+                <span className="dim" style={{display:'block',fontSize:'var(--fs-xs)'}}>całej puli · 24 godz., 14 dni, 8 tyg., 12 mies. · zmiana w „Kopie i snapshoty”</span></span>
+              <div className={'toggle'+(autoSnap?' on':'')} role="switch" aria-checked={!!autoSnap} aria-label="Auto-migawki co godzinę" tabIndex={0}
+                style={{cursor: autoSnap===null||autoSnapBusy ? 'wait' : 'pointer', opacity: autoSnapBusy ? .6 : 1}}
+                onClick={toggleAutoSnap} onKeyDown={e=>{ if(e.key===' '||e.key==='Enter'){ e.preventDefault(); toggleAutoSnap(); } }}/>
             </div>
             {scrubOutput && (
               <div style={{fontSize:'var(--fs-xs)',fontFamily:'var(--font-mono)',color:'var(--ok)',

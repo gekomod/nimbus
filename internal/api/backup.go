@@ -461,6 +461,7 @@ func (s *Server) startDataProtection() {
 	}
 	if changed { writeBackupStates(st) }
 	backupMu.Unlock()
+	cleanupLegacyAutoSnapCron()
 	t := time.NewTicker(time.Minute)
 	for {
 		zfsAutoTick()

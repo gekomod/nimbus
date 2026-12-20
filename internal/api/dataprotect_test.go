@@ -217,3 +217,59 @@ func TestBackupRestoreArgsAndRedaction(t *testing.T) {
 	r := j.redacted()
 	if r.Password != "" || r.SecretKey != "" || !r.HasPassword || !r.HasSecretKey { t.Errorf("%+v", r) }
 }
+
+func TestStripLegacyAutoSnapCron(t *testing.T) {
+	in := "MAILTO=\"\"\n30 2 * * * /usr/bin/rsync -a /a /b\n0 * * * * zfs snapshot tank@auto-202612201718\n0 * * * * zfs snapshot tank@auto-$(date +\n0 * * * * zfs snapshot tank/dane@reczny\n"
+	out, removed := stripLegacyAutoSnapCron(in)
+	if !removed { t.Fatal("stara linia nie została usunięta") }
+	want := "MAILTO=\"\"\n30 2 * * * /usr/bin/rsync -a /a /b\n0 * * * * zfs snapshot tank/dane@reczny\n"
+	if out != want { t.Fatalf("got %q\nwant %q", out, want) }
+	if _, removed := stripLegacyAutoSnapCron("30 2 * * * backup.sh\n"); removed { t.Fatal("usunięto obcy wpis") }
+}
+
+// Zasada dla całej puli (z podzbiorami) musi zrobić migawkę przed zasadą podzbioru,
+// a podzbiór nie może wtedy tworzyć drugiej o tej samej nazwie.
+func TestZFSAutoTickParentBeforeChild(t *testing.T) {
+	dir := t.TempDir()
+	oldCfg := zfsAutoConfigFile
+	zfsAutoConfigFile = filepath.Join(dir, "zfs-auto.json")
+	defer func() { zfsAutoConfigFile = oldCfg }()
+	cfg := `{"policies":[{"dataset":"tank/zdjecia","enabled":true,"recursive":true,"hourly":24},{"dataset":"tank","enabled":true,"recursive":true,"hourly":24}]}`
+	if err := os.WriteFile(zfsAutoConfigFile, []byte(cfg), 0o600); err != nil { t.Fatal(err) }
+	now := time.Date(2026, 12, 20, 15, 42, 0, 0, time.Local)
+	oldNow, oldRun, oldNotify := zfsAutoNow, zfsAutoRun, dataProtectNotify
+	zfsAutoNow = func() time.Time { return now }
+	dataProtectNotify = func(string, string, string) {}
+	snaps := map[string]bool{} // pełne nazwy istniejących migawek
+	var created []string
+	zfsAutoRun = func(name string, args ...string) (string, error) {
+		switch args[0] {
+		case "list":
+			ds := args[len(args)-1]
+			var out []string
+			for n := range snaps {
+				if strings.HasPrefix(n, ds+"@") { out = append(out, n+"\t"+i64s(now.Unix())) }
+			}
+			return strings.Join(out, "\n"), nil
+		case "snapshot":
+			full := args[len(args)-1]
+			ds, sn, _ := strings.Cut(full, "@")
+			targets := []string{ds}
+			if args[1] == "-r" && ds == "tank" { targets = append(targets, "tank/zdjecia") }
+			for _, d := range targets {
+				if snaps[d+"@"+sn] { return "cannot create snapshot '" + d + "@" + sn + "': dataset already exists", errors.New("exit 1") }
+			}
+			for _, d := range targets { snaps[d+"@"+sn] = true }
+			created = append(created, full)
+		}
+		return "", nil
+	}
+	defer func() { zfsAutoNow, zfsAutoRun, dataProtectNotify = oldNow, oldRun, oldNotify }()
+	zfsAutoTick()
+	for ds, st := range zfsAutoState {
+		if st.LastError != "" { t.Errorf("%s: %s", ds, st.LastError) }
+	}
+	if len(created) != 1 || !strings.HasPrefix(created[0], "tank@") {
+		t.Fatalf("oczekiwano jednej migawki tank@… z -r, są: %v", created)
+	}
+}
