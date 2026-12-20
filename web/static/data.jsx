@@ -39,6 +39,7 @@ window.NAV = [
     { id: "shares",    label: "Usługi plików",       icon: "share", badge: "4" },
     { id: "files",     label: "Menedżer plików",     icon: "folder" },
     { id: "protect",   label: "Kopie i snapshoty",   icon: "shield" },
+    { id: "quotas",    label: "Limity miejsca",      icon: "users" },
     { id: "downloads", label: "Download Center",     icon: "download" },
   ]},
   { group: "Aplikacje", items: [

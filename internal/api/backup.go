@@ -471,6 +471,7 @@ func (s *Server) startDataProtection() {
 		backupTick()
 		recycleTick()
 		dockerAutoTick()
+		quotaTick(time.Now().Unix())
 		<-t.C
 	}
 }

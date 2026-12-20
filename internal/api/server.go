@@ -553,6 +553,7 @@ func (s *Server) routes() {
 	a("/api/iscsi/disks/", s.handleISCSIDiskItem)
 	a("/api/zfs/auto", s.handleZFSAuto)
 	a("/api/zfs/scrub", s.handleZFSScrub)
+	a("/api/quotas", s.handleQuotas)
 	a("/api/backup/jobs", s.handleBackupJobs)
 	a("/api/backup/jobs/", s.handleBackupJobItem)
 	a("/api/backup/sshkey", s.handleBackupSSHKey)
