@@ -221,6 +221,7 @@ const SCREENS = {
   dashboard: { title: 'Pulpit',           sub: 'Przegląd całego systemu', comp: () => <Dashboard/>, crumbs: ['nimbus','Pulpit'] },
   encryption: { title: 'Szyfrowane foldery', sub: 'Foldery szyfrowane hasłem (ZFS, AES-256)', comp: () => <window.EncryptedFolders/>, crumbs: ['nimbus','Magazyn','Szyfrowane foldery'] },
   maintenance: { title: 'Konserwacja dysków', sub: 'Dyski w pulach, wymiana dysku, testy SMART i scrub', comp: () => <window.DiskMaintenance/>, crumbs: ['nimbus','Magazyn','Konserwacja dysków'] },
+  panelusers: { title: 'Konta ograniczone', sub: 'Dostęp do panelu dla zwykłych użytkowników: tylko pliki i linki', comp: () => <window.PanelUsers/>, crumbs: ['nimbus','System','Konta ograniczone'] },
   audit: { title: 'Dziennik zdarzeń', sub: 'Kto, kiedy i co zmienił w panelu', comp: () => <window.AuditLog/>, crumbs: ['nimbus','System','Dziennik zdarzeń'] },
   weeklyreport: { title: 'Raport tygodniowy', sub: 'Podsumowanie stanu serwera raz w tygodniu', comp: () => <window.WeeklyReport/>, crumbs: ['nimbus','System','Raport tygodniowy'] },
   configbackup: { title: 'Eksport / import konfiguracji', sub: 'Ustawienia panelu i usług w jednym pliku', comp: () => <window.ConfigBackup/>, crumbs: ['nimbus','System','Eksport / import konfiguracji'] },
@@ -268,7 +269,12 @@ const SCREENS = {
   webmail:   { title: 'Webmail',          sub: 'Klient pocztowy w przeglądarce · IMAP',            comp: () => <Webmail/>,          crumbs: ['nimbus','Aplikacje','Webmail'] },
 };
 
-const AppInner = ({user,onLogout}) => <window.NimbusDesktop screens={SCREENS} user={user} onLogout={onLogout}/>;
+// Konto ograniczone widzi tylko pliki i swoje konto (serwer i tak blokuje resztę).
+const USER_SCREENS = {
+  files:     SCREENS.files,
+  myaccount: { title: 'Moje konto', sub: 'Twoje foldery, miejsce i udostępnione linki', comp: () => <window.MyAccount/>, crumbs: ['nimbus','Konto','Moje konto'] },
+};
+const AppInner = ({user,onLogout,role}) => <window.NimbusDesktop screens={role==='user'?USER_SCREENS:SCREENS} user={user} onLogout={onLogout}/>;
 
 // ── Root ──────────────────────────────────────────────────────────────────────
 
@@ -276,6 +282,7 @@ const AppInner = ({user,onLogout}) => <window.NimbusDesktop screens={SCREENS} us
 const App = () => {
   const [authed,     setAuthed]     = React.useState(null); // null=sprawdzanie
   const [loggedUser, setLoggedUser] = React.useState('—');
+  const [role,       setRole]       = React.useState('admin');
 
   React.useEffect(() => {
     fetch('/api/check-auth', { credentials:'include' })
@@ -284,7 +291,16 @@ const App = () => {
           const d = await r.json();
           const u = d.username || 'admin';
           setLoggedUser(u);
-          storeSet('LOGGED_USER', { username: u });
+          storeSet('LOGGED_USER', { username: u, role: d.role || 'admin' });
+          if (d.role === 'user') {
+            window.NIMBUS_ROLE = 'user';
+            const me = await fetch('/api/me', { credentials:'include' }).then(r => r.json()).catch(() => ({}));
+            window.NIMBUS_ME = { folders: [], ...me };
+            setRole('user');
+            if (!USER_SCREENS[location.hash.slice(1)]) history.replaceState(null, '', '#files');
+            setAuthed(true);
+            return; // bez synchronizacji danych administracyjnych
+          }
           setAuthed(true);
           // Naprawiony bug: initial jest w AppInner — oblicz tu
           const startScreen = (location.hash && SCREENS[location.hash.slice(1)])
@@ -310,7 +326,7 @@ const App = () => {
   };
 
   if (authed === null) return <CheckingAuth/>;
-  return <AppInner user={loggedUser} onLogout={handleLogout}/>;
+  return <AppInner user={loggedUser} onLogout={handleLogout} role={role}/>;
 };
 
 ReactDOM.createRoot(document.getElementById('root')).render(<App/>);

@@ -11,6 +11,7 @@ const MODULE_META = {
   disks:     { icon:'💾', desc:'ZFS pools, SMART, I/O stats' },
   encryption: { icon:'🔒', desc:'Foldery szyfrowane hasłem' },
   maintenance: { icon:'🩺', desc:'Testy SMART i scrub według harmonogramu' },
+  panelusers: { icon:'👤', desc:'Dostęp do plików w panelu dla zwykłych użytkowników' },
   audit: { icon:'🧾', desc:'Kto, kiedy i co zmienił w panelu' },
   weeklyreport: { icon:'📊', desc:'Cotygodniowe podsumowanie stanu serwera' },
   configbackup: { icon:'📦', desc:'Eksport i import ustawień panelu i usług' },

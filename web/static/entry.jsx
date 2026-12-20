@@ -33,6 +33,7 @@ import './screens-maintenance.jsx';
 import './screens-replication.jsx';
 import './screens-encryption.jsx';
 import './screens-audit.jsx';
+import './screens-panelusers.jsx';
 import './screens-vpn.jsx';
 import './screens-remote-access.jsx';
 import './screens-nfs.jsx';

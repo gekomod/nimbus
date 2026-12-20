@@ -87,12 +87,17 @@ window.NAV = [
     { id: "notif",   label: "Powiadomienia",      icon: "bell",   badgeAlert: "1" },
     { id: "weeklyreport", label: "Raport tygodniowy", icon: "log" },
     { id: "audit", label: "Dziennik zdarzeń", icon: "clock" },
+    { id: "panelusers", label: "Konta ograniczone", icon: "users" },
     { id: "users",   label: "Użytkownicy",        icon: "users" },
     { id: "updates", label: "Aktualizacje systemu", icon: "download", badgeAlert: "12" },
     { id: "packages", label: "Pakiety APT", icon: "terminal" },
     { id: "optional_apps", label: "Aplikacje opcjonalne", icon: "package" },
     { id: "settings",label: "Ustawienia",          icon: "settings" },
     { id: "configbackup", label: "Eksport / import konfiguracji", icon: "upload" },
+  ]},
+  // tylko dla kont ograniczonych (administrator nie ma tego ekranu w SCREENS)
+  { group: "Konto", items: [
+    { id: "myaccount", label: "Moje konto", icon: "users" },
   ]},
 ];
 

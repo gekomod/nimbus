@@ -50,6 +50,7 @@ type ShareLink struct {
 	MaxDownloads int       `json:"max_downloads"` // 0 = bez limitu
 	Downloads    int       `json:"downloads"`
 	LastAccess   time.Time `json:"last_access"`
+	Owner        string    `json:"owner,omitempty"` // konto ograniczone, które utworzyło link
 }
 
 var (
@@ -230,12 +231,13 @@ type shareLinkView struct {
 	LastAccess   time.Time `json:"last_access"`
 	State        string    `json:"state"` // active | expired | exhausted | missing
 	URL          string    `json:"url"`
+	Owner        string    `json:"owner,omitempty"`
 }
 
 func viewShareLink(l ShareLink, now time.Time) shareLinkView {
 	v := shareLinkView{ID: l.ID, Path: l.Path, Name: path.Base(l.Path), IsDir: l.IsDir, Created: l.Created, Expires: l.Expires,
 		HasPassword: l.PasswordHash != "", MaxDownloads: l.MaxDownloads, Downloads: l.Downloads, LastAccess: l.LastAccess,
-		State: "active", URL: "/s/" + l.ID}
+		State: "active", URL: "/s/" + l.ID, Owner: l.Owner}
 	switch {
 	case l.expired(now):
 		v.State = "expired"
@@ -262,8 +264,9 @@ func (s *Server) handleShareLinks(w http.ResponseWriter, r *http.Request) {
 		links := readShareLinks()
 		out := links[:0]
 		found := false
+		sc := scopeFrom(r)
 		for _, l := range links {
-			if l.ID == id {
+			if l.ID == id && (sc == nil || l.Owner == sc.User) {
 				found = true
 				continue
 			}
@@ -285,8 +288,12 @@ func (s *Server) handleShareLinks(w http.ResponseWriter, r *http.Request) {
 		now := shareNow()
 		filter := r.URL.Query().Get("path")
 		views := []shareLinkView{}
+		sc := scopeFrom(r)
 		for _, l := range readShareLinks() {
 			if filter != "" && l.Path != filter {
+				continue
+			}
+			if sc != nil && l.Owner != sc.User {
 				continue
 			}
 			views = append(views, viewShareLink(l, now))
@@ -317,8 +324,20 @@ func (s *Server) handleShareLinks(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		owner := ""
+		if sc := scopeFrom(r); sc != nil {
+			if !sc.Conf.ShareLinks {
+				jsonErr(w, "administrator nie pozwolił temu kontu tworzyć linków", http.StatusForbidden)
+				return
+			}
+			if err := sc.check(filepath.FromSlash(real), false, false); err != nil {
+				jsonErr(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			owner = sc.User
+		}
 		now := shareNow()
-		l := ShareLink{ID: newShareID(), Path: real, IsDir: fi.IsDir(), Created: now, MaxDownloads: req.MaxDownloads}
+		l := ShareLink{ID: newShareID(), Path: real, IsDir: fi.IsDir(), Created: now, MaxDownloads: req.MaxDownloads, Owner: owner}
 		if req.ExpiresDays > 0 {
 			l.Expires = now.Add(time.Duration(req.ExpiresDays) * 24 * time.Hour)
 		}

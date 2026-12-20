@@ -32,6 +32,7 @@ type Server struct {
 
 func NewServer(cfg Config) *Server {
 	s := &Server{cfg: cfg, auth: auth.NewManager(cfg.FallbackUser, cfg.FallbackPass), mux: http.NewServeMux()}
+	s.auth.UserAllowed = panelUserAllowed
 	// Utwórz wymagane katalogi przy starcie
 	for _, dir := range []string{"/opt/stacks", "/etc/nas-panel"} {
 		os.MkdirAll(dir, 0755)
@@ -607,6 +608,8 @@ func (s *Server) routes() {
 	a("/api/replication", s.handleReplication)
 	a("/api/encryption", s.handleEncryption)
 	a("/api/audit", s.handleAudit)
+	a("/api/panel-users", s.handlePanelUsers)
+	a("/api/me", s.handleMe)
 	a("/api/audit/", s.handleAudit)
 	a("/api/encryption/", s.handleEncryption)
 	a("/api/replication/", s.handleReplication)
@@ -812,7 +815,13 @@ func (s *Server) auth_(next http.HandlerFunc) http.HandlerFunc {
 			jsonErr(w, "cross-site request blocked", http.StatusForbidden)
 			return
 		}
-		auditWrap(s.auth.SessionUser(c.Value), next)(w, r)
+		user := s.auth.SessionUser(c.Value)
+		if s.auth.SessionRole(c.Value) != auth.RoleAdmin {
+			// konto ograniczone: tylko lista dozwolonych ścieżek, każda ze sprawdzeniem zakresu
+			s.userGate(w, r, c.Value, user)
+			return
+		}
+		auditWrap(user, next)(w, r)
 	}
 }
 
@@ -842,8 +851,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	token, userInfo, err := s.auth.Login(req.Username, req.Password)
 	if errors.Is(err, auth.ErrNotAdmin) {
-		auditLogin(r, req.Username, "Odmowa logowania", false, "konto bez uprawnień administratora")
-		jsonErr(w, "Konto nie ma uprawnień administratora (wymagana grupa sudo, wheel, admin lub nimbus).", http.StatusForbidden)
+		auditLogin(r, req.Username, "Odmowa logowania", false, "konto bez dostępu do panelu")
+		jsonErr(w, "To konto nie ma dostępu do panelu. Administrator może je włączyć w System → Konta ograniczone (albo dodać do grupy sudo, wheel, admin lub nimbus).", http.StatusForbidden)
 		return
 	}
 	if err != nil {
@@ -966,9 +975,16 @@ func (s *Server) handleCheckAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := s.auth.SessionUser(c.Value)
+	role := s.auth.SessionRole(c.Value)
+	if role == auth.RoleUser && !panelUserAllowed(username) {
+		s.auth.LogoutUser(username)
+		jsonErr(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	jsonOK(w, map[string]any{
 		"authenticated": true,
 		"username":      username,
+		"role":          role,
 	})
 }
 

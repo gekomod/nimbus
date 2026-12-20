@@ -90,11 +90,13 @@ type UserInfo struct {
 	Username string   `json:"username"`
 	UID      int      `json:"uid"`
 	Groups   []string `json:"groups"`
+	Role     string   `json:"role"` // admin | user
 }
 
 type session struct {
 	token    string
 	username string
+	role     string
 	expires  time.Time
 }
 
@@ -113,6 +115,10 @@ type Manager struct {
 	fallbackHash string // sha256(fallbackPassword)
 	sessions     map[string]session
 	sessionFile  string // ścieżka do pliku persystencji
+
+	// UserAllowed — czy konto bez uprawnień administratora ma ograniczony
+	// dostęp do panelu (ustawia pakiet api). nil = tylko administratorzy.
+	UserAllowed func(username string) bool
 }
 
 // NewManager tworzy Manager z persystencją sesji w /var/lib/nimbus/sessions.json
@@ -147,6 +153,7 @@ func findSessionFile() string {
 type sessionDisk struct {
 	Token    string    `json:"token"`
 	Username string    `json:"username"`
+	Role     string    `json:"role,omitempty"`
 	Expires  time.Time `json:"expires"`
 }
 
@@ -162,9 +169,14 @@ func (m *Manager) loadSessions() {
 	now := time.Now()
 	for _, s := range list {
 		if now.Before(s.Expires) { // pomiń wygasłe
+			role := s.Role
+			if role == "" {
+				role = RoleAdmin // sesje sprzed ról: logować mogli się tylko administratorzy
+			}
 			m.sessions[s.Token] = session{
 				token:    s.Token,
 				username: s.Username,
+				role:     role,
 				expires:  s.Expires,
 			}
 		}
@@ -174,7 +186,7 @@ func (m *Manager) loadSessions() {
 func (m *Manager) saveSessions() {
 	list := make([]sessionDisk, 0, len(m.sessions))
 	for _, s := range m.sessions {
-		list = append(list, sessionDisk{Token: s.token, Username: s.username, Expires: s.expires})
+		list = append(list, sessionDisk{Token: s.token, Username: s.username, Role: s.role, Expires: s.expires})
 	}
 	data, err := json.Marshal(list)
 	if err != nil { return }
@@ -203,7 +215,9 @@ func (m *Manager) Login(username, password string) (string, UserInfo, error) {
 		Groups:   resolveGroups(username),
 	}
 	// Panel działa jako root — poprawne hasło PAM nie wystarcza (np. konta FTP/Samba).
-	if !m.isAdmin(username, info.Groups) {
+	// Konto bez uprawnień administratora wejdzie tylko z ograniczonym dostępem, jeśli je włączono.
+	info.Role = m.roleFor(username, info.Groups)
+	if info.Role == "" {
 		return "", UserInfo{}, ErrNotAdmin
 	}
 
@@ -216,6 +230,7 @@ func (m *Manager) Login(username, password string) (string, UserInfo, error) {
 	m.sessions[token] = session{
 		token:    token,
 		username: username,
+		role:     info.Role,
 		expires:  time.Now().Add(sessionTTL),
 	}
 	m.saveSessions()
@@ -253,7 +268,8 @@ func (m *Manager) LoginDirect(username string) (string, UserInfo, error) {
 		UID:      resolveUID(username),
 		Groups:   resolveGroups(username),
 	}
-	if !m.isAdmin(username, info.Groups) {
+	info.Role = m.roleFor(username, info.Groups)
+	if info.Role == "" {
 		return "", UserInfo{}, ErrNotAdmin
 	}
 	token, err := genToken()
@@ -263,6 +279,7 @@ func (m *Manager) LoginDirect(username string) (string, UserInfo, error) {
 	m.sessions[token] = session{
 		token:    token,
 		username: username,
+		role:     info.Role,
 		expires:  time.Now().Add(sessionTTL),
 	}
 	m.saveSessions()
