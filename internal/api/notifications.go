@@ -7,11 +7,12 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
-const notifConfigPath = "/etc/nas-panel/notifications.json"
+var notifConfigPath = "/etc/nas-panel/notifications.json"
 
 // ─── Typy ────────────────────────────────────────────────────────────────────
 
@@ -34,6 +35,56 @@ type NotifChannel struct {
 
 	Enabled  bool   `json:"enabled"`
 	LastTest string `json:"lastTest"`
+}
+
+// ─── Sekrety kanałów ─────────────────────────────────────────────────────────
+// Tokeny i adresy webhooków (zawierają token w ścieżce) nie wychodzą do
+// przeglądarki. Zamaskowana albo pusta wartość w PUT oznacza „bez zmian”.
+const notifSecretMask = "••••••"
+
+func maskNotifSecret(v string) string {
+	if v == "" { return "" }
+	if len(v) > 12 { return v[:4] + notifSecretMask }
+	return notifSecretMask
+}
+
+// notifTargetIsSecret — typy, w których cały URL jest poświadczeniem.
+func notifTargetIsSecret(typ string) bool {
+	switch typ {
+	case "discord", "slack", "webhook":
+		return true
+	}
+	return false
+}
+
+func maskNotifTarget(typ, target string) string {
+	if target == "" || !notifTargetIsSecret(typ) { return target }
+	if u, err := url.Parse(target); err == nil && u.Scheme != "" && u.Host != "" {
+		return u.Scheme + "://" + u.Host + "/" + notifSecretMask
+	}
+	return notifSecretMask
+}
+
+func (ch NotifChannel) redacted() NotifChannel {
+	ch.BotToken = maskNotifSecret(ch.BotToken)
+	ch.APIToken = maskNotifSecret(ch.APIToken)
+	ch.Target = maskNotifTarget(ch.Type, ch.Target)
+	return ch
+}
+
+// keepSecretsFrom przywraca zapisane sekrety, gdy klient odesłał maskę albo pustkę.
+func (ch *NotifChannel) keepSecretsFrom(old NotifChannel) {
+	if ch.BotToken == "" || ch.BotToken == maskNotifSecret(old.BotToken) { ch.BotToken = old.BotToken }
+	if ch.APIToken == "" || ch.APIToken == maskNotifSecret(old.APIToken) { ch.APIToken = old.APIToken }
+	if notifTargetIsSecret(old.Type) && (ch.Target == "" || ch.Target == maskNotifTarget(old.Type, old.Target)) {
+		ch.Target = old.Target
+	}
+}
+
+func redactedChannels(list []NotifChannel) []NotifChannel {
+	out := make([]NotifChannel, len(list))
+	for i, ch := range list { out[i] = ch.redacted() }
+	return out
 }
 
 // displayTarget zwraca czytelny opis dla UI
@@ -111,14 +162,23 @@ func loadNotifConfig() NotifConfig {
 }
 
 func saveNotifConfig(cfg NotifConfig) error {
-	if err := os.MkdirAll("/etc/nas-panel", 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(notifConfigPath), 0755); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(notifConfigPath, b, 0644)
+	// Plik zawiera tokeny botów i adresy webhooków — tylko dla roota.
+	tmp := notifConfigPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, notifConfigPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Chmod(notifConfigPath, 0600)
 }
 
 // ─── Channels ────────────────────────────────────────────────────────────────
@@ -196,7 +256,7 @@ func (s *Server) handleNotifChannels(w http.ResponseWriter, r *http.Request) {
 	cfg := loadNotifConfig()
 	switch r.Method {
 	case http.MethodGet:
-		jsonOK(w, cfg.Channels)
+		jsonOK(w, redactedChannels(cfg.Channels))
 
 	case http.MethodPost:
 		var ch NotifChannel
@@ -215,7 +275,7 @@ func (s *Server) handleNotifChannels(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		jsonOK(w, ch)
+		jsonOK(w, ch.redacted())
 
 	default:
 		jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -241,7 +301,7 @@ func (s *Server) handleNotifChannelItem(w http.ResponseWriter, r *http.Request) 
 	case http.MethodGet:
 		for _, ch := range cfg.Channels {
 			if ch.ID == id {
-				jsonOK(w, ch)
+				jsonOK(w, ch.redacted())
 				return
 			}
 		}
@@ -257,6 +317,7 @@ func (s *Server) handleNotifChannelItem(w http.ResponseWriter, r *http.Request) 
 		found := false
 		for i, ch := range cfg.Channels {
 			if ch.ID == id {
+				upd.keepSecretsFrom(ch)
 				cfg.Channels[i] = upd
 				found = true
 				break
@@ -270,7 +331,7 @@ func (s *Server) handleNotifChannelItem(w http.ResponseWriter, r *http.Request) 
 			jsonErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		jsonOK(w, upd)
+		jsonOK(w, upd.redacted())
 
 	case http.MethodDelete:
 		newList := cfg.Channels[:0]

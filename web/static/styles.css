@@ -329,6 +329,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn.primary:hover {
   background: oklch(from var(--accent) calc(l + 0.05) c h);
 }
+/* Zablokowany przycisk musi wyglądać na zablokowany (wcześniej .btn.primary
+   wyglądał identycznie w obu stanach). */
+.btn:disabled,
+.btn.primary:disabled,
+.btn.primary:disabled:hover {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.btn.primary:disabled:hover { background: var(--accent); }
 .btn.ghost {
   background: transparent;
   border-color: transparent;
