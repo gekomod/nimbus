@@ -2,6 +2,8 @@
 
 > Panel administracyjny dla domowego serwera NAS / home lab.  
 > Backend w **Go 1.22** (zero zewnętrznych zależności*), frontend w **React 18 + JSX**.
+>
+> Strona projektu: **https://gekomod.github.io/nimbus/** · Licencja: [MIT](LICENSE)
 
 ```
 ╔══════════════════════════════════════════════════════════════╗

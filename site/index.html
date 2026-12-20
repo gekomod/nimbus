@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nimbus — panel administracyjny do Twojego serwera NAS</title>
+<meta name="description" content="Nimbus to otwarty panel w przeglądarce do serwera NAS na Debianie i Ubuntu: dyski ZFS, Docker, maszyny wirtualne, udziały SMB/NFS, Time Machine, rsync, WebDAV, reverse proxy z Let's Encrypt.">
+<link rel="alternate" hreflang="pl" href="./">
+<link rel="alternate" hreflang="en" href="en/">
+<meta property="og:title" content="Nimbus — panel administracyjny do Twojego serwera NAS">
+<meta property="og:description" content="Nimbus to otwarty panel w przeglądarce do serwera NAS na Debianie i Ubuntu: dyski ZFS, Docker, maszyny wirtualne, udziały SMB/NFS, Time Machine, rsync, WebDAV, reverse proxy z Let's Encrypt.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="assets/panel-pulpit.webp">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/../styles.css">
+<script>(function(){var t;try{t=localStorage.getItem('nimbus-site-theme')}catch(e){}if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t})();</script>
+</head>
+<body>
+<a class="skip" href="#main">Przejdź do treści</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="oklch(0.55 0.18 245)"/><path d="M9 23V9h2.6l7.8 9.6V9H22v14h-2.6l-7.8-9.6V23z" fill="#fff"/></svg><span>Nimbus</span></a>
+  <nav class="nav" aria-label="Główna">
+    <a class="hide-sm" href="#funkcje">Funkcje</a><a class="hide-sm" href="#instalacja">Instalacja</a>
+    <a href="https://github.com/gekomod/nimbus">GitHub</a>
+    <a class="lang" href="en/" hreflang="en" lang="en" aria-label="English">EN</a>
+    <button class="theme-btn" type="button" aria-label="Przełącz ciemny motyw" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg></button>
+  </nav>
+</div></header>
+
+<main id="main">
+<div class="wrap hero">
+  <p class="eyebrow">Otwarty panel NAS · licencja MIT</p>
+  <h1>Twój serwer NAS w jednym panelu</h1>
+  <p class="lead">Nimbus zarządza dyskami ZFS, kontenerami Docker, maszynami wirtualnymi, udziałami sieciowymi i kopiami zapasowymi — z przeglądarki, na zwykłym Debianie lub Ubuntu, które już znasz.</p>
+  <div class="cta">
+    <a class="btn primary" href="#instalacja">Zainstaluj</a>
+    <a class="btn" href="https://github.com/gekomod/nimbus"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 00-3.6 22.4c.6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 015.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.5 11.5 0 0012 .5z"/></svg>Kod na GitHubie</a>
+  </div>
+  <figure class="hero-shot">
+    <img class="shot" src="assets/panel-pulpit.webp" width="1366" height="430" alt="Pulpit panelu Nimbus: model serwera z zatokami dysków, stan zasilania i UPS" fetchpriority="high">
+    <figcaption>Pulpit Nimbusa · dane przykładowe</figcaption>
+  </figure>
+</div>
+
+<section id="funkcje" aria-labelledby="funkcje-h"><div class="wrap">
+  <h2 id="funkcje-h">Wszystko, czego potrzebuje domowy serwer</h2>
+  <p class="section-lead">Moduły włączasz według potrzeb — instalator pyta, które pakiety doinstalować, a w panelu ukryjesz to, czego nie używasz.</p>
+  <div class="grid"><div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div><h3>Magazyn</h3><p>Pule ZFS z migawkami, RAID mdadm, LVM, punkty montowania i S.M.A.R.T. dla każdego dysku.</p></div><div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h13l-3-3M21 17H8l3 3"/></svg></div><h3>Usługi plików</h3><p>Samba (SMB), NFS, FTP/FTPS, SFTP, Time Machine dla Maców, serwer rsync i wbudowany WebDAV.</p></div><div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg></div><h3>Aplikacje</h3><p>Kontenery i projekty Docker Compose, maszyny wirtualne KVM z konsolą noVNC, serwery mediów Jellyfin, Plex, Emby i Navidrome.</p></div><div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg></div><h3>Sieć</h3><p>Reverse proxy z certyfikatami Let's Encrypt, domena panelu z SSL, WireGuard, firewall UFW, dnsmasq, Tailscale i Cloudflare Tunnel.</p></div><div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Bezpieczeństwo</h3><p>Logowanie kontem systemowym (PAM) z 2FA, blokada zgadywania haseł, fail2ban i antywirus ClamAV.</p></div><div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div><h3>Monitoring</h3><p>UPS przez NUT, temperatury i IPMI, logi, procesy, terminal w przeglądarce i powiadomienia: e-mail, Telegram, Discord, Slack.</p></div></div>
+</div></section>
+
+<section aria-labelledby="shots-h"><div class="wrap">
+  <h2 id="shots-h">Zobacz, jak wygląda w praktyce</h2>
+  <div style="margin-top:36px"><div class="feature"><div class="feature-text"><h3>Docker bez wiersza poleceń</h3><ul><li>Kontenery i projekty Compose w jednym widoku</li><li>Obrazy z pobieraniem jednym kliknięciem</li><li>Sieci, wolumeny, szablony i topologia</li></ul></div><figure><a href="assets/panel-docker.webp"><img class="shot" src="assets/panel-docker.webp" width="1366" height="545" alt="Ekran Kontenery Docker w panelu Nimbus: lista aplikacji z ich stanem, portami i przyciskami Restart oraz Stop" loading="lazy" decoding="async"></a><figcaption>Dane przykładowe</figcaption></figure></div><div class="feature rev"><div class="feature-text"><h3>Udostępnianie plików na każde urządzenie</h3><ul><li>Windows i macOS przez SMB, Linux przez NFS</li><li>Kopie Time Machine z limitem na użytkownika</li><li>WebDAV i rsync z kontami NAS</li></ul></div><figure><a href="assets/panel-uslugi-plikow.webp"><img class="shot" src="assets/panel-uslugi-plikow.webp" width="1366" height="583" alt="Ekran Usługi plików w panelu Nimbus: kafelki SMB, NFS, FTP, SSH, Time Machine, rsync i WebDAV z przełącznikami" loading="lazy" decoding="async"></a><figcaption>Dane przykładowe</figcaption></figure></div></div>
+</div></section>
+
+<section id="instalacja" aria-labelledby="instalacja-h"><div class="wrap">
+  <h2 id="instalacja-h">Instalacja jedną komendą</h2>
+  <p class="section-lead">Instalator sam doinstaluje Go i brakujące pakiety, zbuduje panel i uruchomi go jako usługę systemd.</p>
+  <div class="install">
+    <div>
+      <div class="code"><button class="copy" type="button" data-copy="git clone https://github.com/gekomod/nimbus &amp;&amp; cd nimbus
+sudo bash install.sh" data-done="Skopiowano">Kopiuj</button><pre><span class="prompt">$ </span>git clone https://github.com/gekomod/nimbus &amp;&amp; cd nimbus
+<span class="prompt">$ </span>sudo bash install.sh</pre></div>
+      <p class="req">Wymagania: Linux — Ubuntu 22.04+ lub Debian 12+, procesor x86_64 lub arm64.</p>
+    </div>
+    <ol class="steps"><li><strong>Sklonuj repozytorium i uruchom instalator</strong><span>Jako root lub przez sudo.</span></li><li><strong>Wybierz magazyn i usługi</strong><span>ZFS, bcache, RAID, LVM, Docker, KVM, Samba, NFS i inne — tylko to, czego potrzebujesz.</span></li><li><strong>Zaloguj się w przeglądarce</strong><span>Kontem systemowym z grupy sudo lub nimbus. Aktualizacja: <code>sudo bash install.sh --update</code>.</span></li></ol>
+  </div>
+</div></section>
+
+<section aria-labelledby="how-h"><div class="wrap">
+  <h2 id="how-h">Jak to działa</h2>
+  <div class="points" style="margin-top:28px"><div class="point"><h3>Jeden program</h3><p>Backend w Go i interfejs w przeglądarce. Żadnej osobnej dystrybucji — Nimbus działa na Twoim systemie.</p></div><div class="point"><h3>Twoje konta</h3><p>Logujesz się kontem Linuksa. Te same konta mają dostęp do udziałów SMB, WebDAV i Time Machine.</p></div><div class="point"><h3>Zwykłe narzędzia</h3><p>Panel steruje standardowymi usługami: ZFS, Samba, Docker, libvirt. Możesz zawsze wrócić do terminala.</p></div><div class="point"><h3>Otwarty kod</h3><p>Licencja MIT. Kod, zgłoszenia i zmiany są publiczne na GitHubie.</p></div></div>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <span class="grow">Nimbus to niezależny projekt open source.</span>
+  <a href="https://github.com/gekomod/nimbus/blob/master/LICENSE">Licencja MIT</a>
+  <a href="https://github.com/gekomod/nimbus">GitHub</a>
+  <a href="en/" hreflang="en">English</a>
+</div></footer>
+<script src="assets/../main.js" defer></script>
+</body>
+</html>
