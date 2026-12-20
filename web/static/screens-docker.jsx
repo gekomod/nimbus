@@ -53,7 +53,7 @@ function DockerWorkspace(){
   const filtered=containers.filter(c=>`${c.name} ${c.image} ${c.project||''}`.toLowerCase().includes(query.toLowerCase())&&(filter==='all'||filter==='problem'&&problem(c)||filter==='running'&&c.state==='running'||filter==='stopped'&&!['running','restarting','paused'].includes(c.state)));
   const groups=useMemo(()=>{const result={};for(const c of filtered){const key=group==='project'?(c.project||'Samodzielne kontenery'):group==='category'?category(c):'Wszystkie aplikacje';(result[key]??=[]).push(c);}return Object.entries(result).sort(([a,ac],[b,bc])=>Number(bc.some(problem))-Number(ac.some(problem))||a.localeCompare(b)).map(([name,items])=>[name,items.sort((a,b)=>Number(problem(b))-Number(problem(a))||a.name.localeCompare(b.name))]);},[poll.data,query,filter,group]);
   const changeTab=t=>{setTab(t);setSelected(null);setActionError('');};
-  const tabs=[['containers','Aplikacje'],['compose','Projekty Compose'],['images','Obrazy'],['volumes','Wolumeny'],['networks','Sieci'],['templates','Szablony'],['topology','Topologia']];
+  const tabs=[['containers','Aplikacje'],['compose','Projekty Compose'],['images','Obrazy'],['volumes','Wolumeny'],['networks','Sieci'],['templates','Szablony'],['autoupdate','Aktualizacje'],['topology','Topologia']];
   const Legacy=window.DockerLegacyTabs?.[tab];
   return <div className="dc-workspace">
     <header className="dc-heading"><div><div className="dc-eyebrow"><DI name="docker" size={17}/> DOCKER WORKSPACE</div><h1>{selected?'Szczegóły aplikacji':'Twoje aplikacje'}</h1><p>Kontenery, projekty i ich dane — w jednym miejscu.</p></div><div className="dc-actions"><DCButton icon="refresh" disabled={poll.loading} onClick={poll.refresh}>Odśwież</DCButton><button className="btn primary" onClick={()=>setNewContainer(true)}><DI name="plus" size={16}/> Dodaj kontener</button></div></header>
@@ -71,6 +71,7 @@ function DockerWorkspace(){
     {tab==='compose'&&<DockerProjects onChanged={poll.refresh}/>}
     {Legacy&&<Legacy onInstalled={()=>changeTab('compose')}/>}
     {tab==='topology'&&window.DockerTopology&&<window.DockerTopology/>}
+    {tab==='autoupdate'&&<DockerAutoUpdate/>}
   </div>;
 }
 function DockerDetail({c,history,busy,onBack,onAction,onRemove,onCompose,onRefresh}){
@@ -130,5 +131,59 @@ function DockerComposeEditor({initial,onBack,onSaved}){
   const [name,setName]=useState(initial.name),[file,setFile]=useState(initial.file),[content,setContent]=useState(initial.content),[original,setOriginal]=useState(initial.original),[diff,setDiff]=useState(false),[phase,setPhase]=useState(''),[error,setError]=useState(''),[result,setResult]=useState('');
   const run=async(action)=>{setError('');setResult('');setPhase('Walidacja konfiguracji…');const body={name,file,content};try{await dockerAPI('/api/docker/workspace/compose',{method:'POST',body:JSON.stringify({...body,action:'validate'})});if(action==='validate'){setResult('Konfiguracja jest poprawna.');return;}setPhase(action==='deploy'?'Zapisywanie i wdrażanie projektu…':'Zapisywanie konfiguracji…');const d=await dockerAPI('/api/docker/workspace/compose',{method:'POST',body:JSON.stringify({...body,action})});setFile(d.file);setOriginal(content);setResult(d.output||(action==='save'?'Zapisano konfigurację.':'Docker Compose potwierdził wdrożenie.'));onSaved();}catch(e){if(e.data?.saved){setFile(e.data.file);setOriginal(content);onSaved();}setError(e.data?.saved?'Plik zapisano, ale wdrożenie nie powiodło się. '+e.message:e.message);}finally{setPhase('');}};
   return <div className="dc-compose-editor"><button className="dc-back" disabled={!!phase} onClick={onBack}>← Projekty Compose</button><div className="dc-section-heading"><h2>{initial.file?'Edycja projektu':'Nowy projekt'}</h2><DCButton disabled={!!phase} onClick={()=>setDiff(!diff)}>{diff?'Edytor YAML':'Podgląd zmian'}</DCButton></div><label className="dc-project-name">Nazwa projektu<input value={name} disabled={!!file||!!phase} onChange={e=>setName(e.target.value)} placeholder="np. media" pattern="[a-z0-9][a-z0-9_.-]*"/></label>{file&&<p className="dc-project-path">{file}</p>}<DCError>{error}</DCError>{diff?<div className="dc-diff"><section><h3>Przed zmianą</h3><pre>{original||'Nowy plik'}</pre></section><section><h3>Po zmianie</h3><pre>{content}</pre></section></div>:<textarea className="dc-yaml" aria-label="Konfiguracja Compose YAML" spellCheck="false" value={content} disabled={!!phase} onChange={e=>{setContent(e.target.value);setResult('');}}/>}<div className="dc-editor-footer"><span className="dc-muted">{content===original?'Brak niezapisanych zmian':'Niezapisane zmiany'} · plik YAML</span><div className="dc-actions"><DCButton disabled={!!phase||!name} onClick={()=>run('validate')}>Sprawdź YAML</DCButton><DCButton disabled={!!phase||!name} onClick={()=>run('save')}>Zapisz</DCButton><button className="btn primary" disabled={!!phase||!name} onClick={()=>run('deploy')}>Zapisz i wdróż</button></div></div>{phase&&<div className="dc-progress" role="status"><span className="dc-spinner"/>{phase}<small>Oczekiwanie na wynik Docker Compose</small></div>}{result&&<pre className="dc-command-output" role="status">{result}</pre>}</div>;
+}
+
+// ── Automatyczne aktualizacje kontenerów ─────────────────────────────────────
+const AU_DAYS=['poniedziałek','wtorek','środa','czwartek','piątek','sobota','niedziela'];
+const AU_STATUS={updated:['ok','zaktualizowany'],current:['','aktualny'],skipped:['','pominięty'],failed:['err','błąd']};
+function DockerAutoUpdate(){
+  const [data,setData]=useState(null),[cfg,setCfg]=useState(null),[dirty,setDirty]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState(''),[starting,setStarting]=useState(false);
+  const load=useCallback(async()=>{try{const d=await dockerAPI('/services/docker/autoupdate');setData(d);setCfg(c=>dirtyRef.current&&c?c:d.config);setError('');}catch(e){setError(e.message);}},[]);
+  const dirtyRef=useRef(false);dirtyRef.current=dirty;
+  const running=!!data?.state?.running;
+  useEffect(()=>{load();const id=setInterval(load,running?3000:30000);return()=>clearInterval(id);},[load,running]);
+  const up=p=>{setCfg(c=>({...c,...p}));setDirty(true);};
+  const covered=n=>cfg.all?!cfg.exclude.includes(n):cfg.include.includes(n);
+  const toggleOne=n=>{if(cfg.all)up({exclude:covered(n)?[...cfg.exclude,n]:cfg.exclude.filter(x=>x!==n)});else up({include:covered(n)?cfg.include.filter(x=>x!==n):[...cfg.include,n]});};
+  const setAll=all=>{const names=(data.containers||[]).map(c=>c.name);const cur=names.filter(covered);up(all?{all:true,exclude:names.filter(n=>!cur.includes(n))}:{all:false,include:cur});};
+  const save=async()=>{setSaving(true);setError('');try{await dockerAPI('/services/docker/autoupdate',{method:'POST',body:JSON.stringify({...cfg,weekday:Number(cfg.weekday)})});setDirty(false);window.toast?.success(cfg.enabled?'Automatyczne aktualizacje zapisane':'Automatyczne aktualizacje wyłączone');await load();}catch(e){setError(e.message);}finally{setSaving(false);}};
+  const runNow=async()=>{setStarting(true);setError('');try{await dockerAPI('/services/docker/autoupdate/run',{method:'POST'});await load();}catch(e){setError(e.message);}finally{setStarting(false);}};
+  if(!data||!cfg)return error?<DCError>{error}</DCError>:<DCEmpty title="Wczytywanie…"/>;
+  const st=data.state||{};const res=st.results||[];const conts=data.containers||[];
+  const when=t=>t&&!t.startsWith('0001')?new Date(t).toLocaleString('pl-PL',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
+  const counts=res.reduce((m,r)=>(m[r.status]=(m[r.status]||0)+1,m),{});
+  return <div className="col" style={{gap:'var(--gutter)'}}>
+    <DCError>{error||data.docker_error}</DCError>
+    <section className="card"><div className="card-head"><div><div className="card-title">Automatyczne aktualizacje</div><div className="card-sub">O wybranej porze panel pobiera nowsze wersje obrazów i przełącza na nie kontenery — tak jak przycisk „Pull”, z powrotem do starej wersji, gdy nowa nie wystartuje.</div></div>
+      <div className="card-actions"><div className={'toggle'+(cfg.enabled?' on':'')} role="switch" aria-checked={cfg.enabled} aria-label="Automatyczne aktualizacje" tabIndex={0} style={{cursor:'pointer'}} onClick={()=>up({enabled:!cfg.enabled})} onKeyDown={e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();up({enabled:!cfg.enabled});}}}/></div></div>
+      <div className="card-body col" style={{gap:12}}>
+        <div className="row" style={{gap:10,flexWrap:'wrap',alignItems:'center'}}>
+          <select aria-label="Jak często" value={cfg.schedule} onChange={e=>up({schedule:e.target.value})}><option value="daily">Codziennie</option><option value="weekly">Co tydzień</option></select>
+          {cfg.schedule==='weekly'&&<select aria-label="Dzień tygodnia" value={cfg.weekday} onChange={e=>up({weekday:Number(e.target.value)})}>{AU_DAYS.map((d,i)=><option key={d} value={i}>{d}</option>)}</select>}
+          <label className="row" style={{gap:6,alignItems:'center'}}>o <input type="time" aria-label="Godzina" value={cfg.time} onChange={e=>up({time:e.target.value})}/></label>
+        </div>
+        <label className="row" style={{gap:8,cursor:'pointer'}}><input type="checkbox" checked={cfg.prune} onChange={e=>up({prune:e.target.checked})}/> Usuwaj nieużywane stare obrazy po aktualizacji (zwalnia miejsce)</label>
+        <label className="row" style={{gap:8,cursor:'pointer'}}><input type="checkbox" checked={cfg.notify} onChange={e=>up({notify:e.target.checked})}/> Powiadom, gdy coś zaktualizowano albo się nie udało (kanały z modułu Powiadomienia)</label>
+        <div className="row" style={{gap:8,justifyContent:'flex-end',flexWrap:'wrap'}}>
+          {dirty&&<DCButton disabled={saving} onClick={()=>{setCfg(data.config);setDirty(false);}}>Odrzuć</DCButton>}
+          <DCButton icon="refresh" disabled={running||starting||dirty} title={dirty?'Najpierw zapisz zmiany':undefined} onClick={runNow}>{running?'Sprawdzanie…':'Sprawdź teraz'}</DCButton>
+          <button className="btn primary" disabled={!dirty||saving} onClick={save}>{saving?'Zapisywanie…':'Zapisz'}</button>
+        </div>
+      </div></section>
+    <section className="card"><div className="card-head"><div><div className="card-title">Które kontenery</div><div className="card-sub">{cfg.all?'Wszystkie, także dodane w przyszłości — odznacz te, których nie chcesz ruszać (np. bazy danych).':'Tylko zaznaczone.'}</div></div>
+      <div className="card-actions"><label className="row" style={{gap:6,cursor:'pointer',fontSize:'var(--fs-sm)'}}><input type="checkbox" checked={cfg.all} onChange={e=>setAll(e.target.checked)}/> Obejmij nowe kontenery</label></div></div>
+      {!conts.length?<div className="card-body dim">Brak kontenerów.</div>:<table className="table"><thead><tr><th style={{width:40}}></th><th>Kontener</th><th>Obraz</th><th>Ostatni wynik</th></tr></thead><tbody>
+        {conts.map(c=>{const r=res.find(x=>x.name===c.name);const b=r&&AU_STATUS[r.status];return <tr key={c.name} style={{opacity:covered(c.name)?1:.6}}>
+          <td><input type="checkbox" aria-label={'Aktualizuj '+c.name} checked={covered(c.name)} onChange={()=>toggleOne(c.name)}/></td>
+          <td style={{fontWeight:500}}>{c.name}{c.state!=='running'&&<span className="dim" style={{fontSize:'var(--fs-xs)'}}> · {c.state}</span>}</td>
+          <td className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{c.image}{c.note&&<div style={{color:'var(--warn)'}}>{c.note} — nie będzie aktualizowany</div>}</td>
+          <td style={{fontSize:'var(--fs-xs)'}}>{b?<><span className={'badge '+b[0]}>{b[1]}</span>{r.note&&<div className="dim" style={{marginTop:3,maxWidth:340}}>{r.note}</div>}</>:<span className="dim">—</span>}</td></tr>;})}
+      </tbody></table>}
+    </section>
+    <section className="card"><div className="card-head"><div><div className="card-title">Ostatnie sprawdzenie</div><div className="card-sub">{running?'Trwa — pobieranie obrazów może potrwać kilka minut.':st.finished&&!st.finished.startsWith('0001')?`${when(st.finished)} · ${st.trigger||''}`:'Jeszcze nie sprawdzano.'}</div></div></div>
+      {!running&&res.length>0&&<div className="card-body row" style={{gap:8,flexWrap:'wrap'}}>{['updated','current','skipped','failed'].filter(k=>counts[k]).map(k=><span key={k} className={'badge '+AU_STATUS[k][0]}>{AU_STATUS[k][1]}: {counts[k]}</span>)}</div>}
+      {st.error&&<div className="card-body"><DCError>{st.error}</DCError></div>}
+    </section>
+  </div>;
 }
 window.Docker=DockerWorkspace;

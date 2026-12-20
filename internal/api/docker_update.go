@@ -240,6 +240,12 @@ func recreateContainer(id, newImageRef string) error {
 // updateContainersForImage odtwarza kontenery używające obrazu ref, które działają
 // na innej (starszej) wersji niż świeżo pobrana.
 func updateContainersForImage(ref string) []dockerContainerUpdate {
+	return updateContainersForImageFiltered(ref, nil)
+}
+
+// updateContainersForImageFiltered jak wyżej, ale tylko dla kontenerów, które
+// przepuszcza allow (nil = wszystkie).
+func updateContainersForImageFiltered(ref string, allow func(name string) bool) []dockerContainerUpdate {
 	res := []dockerContainerUpdate{}
 	b, err := dockerAPIDo("GET", "/images/"+url.PathEscape(ref)+"/json", nil, 200)
 	if err != nil { return res }
@@ -262,6 +268,7 @@ func updateContainersForImage(ref string) []dockerContainerUpdate {
 		name := c.ID
 		if len(c.Names) > 0 { name = strings.TrimPrefix(c.Names[0], "/") }
 		if strings.HasSuffix(name, "-nimbus-old") { continue }
+		if allow != nil && !allow(name) { continue }
 		u := dockerContainerUpdate{Name: name, Status: "updated", Method: "recreate"}
 		project, service := c.Labels["com.docker.compose.project"], c.Labels["com.docker.compose.service"]
 		files, wd := c.Labels["com.docker.compose.project.config_files"], c.Labels["com.docker.compose.project.working_dir"]

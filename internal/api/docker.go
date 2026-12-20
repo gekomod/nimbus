@@ -705,17 +705,7 @@ func (s *Server) handleDockerStatsContainer(w http.ResponseWriter, r *http.Reque
 	jsonOK(w, json.RawMessage(safeJSON(out)))
 }
 
-func (s *Server) handleDockerAutoUpdate(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:  jsonOK(w, map[string]any{"enabled": false})
-	case http.MethodPost: jsonErr(w, "funkcja nie jest jeszcze zaimplementowana", http.StatusNotImplemented)
-	default: jsonErr(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (s *Server) handleDockerAutoUpdateCheck(w http.ResponseWriter, r *http.Request) {
-	jsonOK(w, map[string]any{"updates": []any{}})
-}
+// Automatyczne aktualizacje kontenerów — patrz docker_autoupdate.go
 
 func (s *Server) handleDockerRegistryList(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{"registries": []any{}})

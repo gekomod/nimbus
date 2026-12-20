@@ -462,11 +462,15 @@ func (s *Server) startDataProtection() {
 	if changed { writeBackupStates(st) }
 	backupMu.Unlock()
 	cleanupLegacyAutoSnapCron()
+	if readDockerAutoState().Running {
+		updateDockerAutoState(func(s *DockerAutoUpdateState) { s.Running, s.Error = false, "Przerwane przez restart panelu" })
+	}
 	t := time.NewTicker(time.Minute)
 	for {
 		zfsAutoTick()
 		backupTick()
 		recycleTick()
+		dockerAutoTick()
 		<-t.C
 	}
 }
