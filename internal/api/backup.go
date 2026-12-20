@@ -462,6 +462,7 @@ func (s *Server) startDataProtection() {
 	if changed { writeBackupStates(st) }
 	backupMu.Unlock()
 	cleanupLegacyAutoSnapCron()
+	startPowerSaving()
 	if readDockerAutoState().Running {
 		updateDockerAutoState(func(s *DockerAutoUpdateState) { s.Running, s.Error = false, "Przerwane przez restart panelu" })
 	}
@@ -472,6 +473,7 @@ func (s *Server) startDataProtection() {
 		recycleTick()
 		dockerAutoTick()
 		quotaTick(time.Now().Unix())
+		powerTick()
 		<-t.C
 	}
 }

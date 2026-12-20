@@ -26,6 +26,7 @@ import './screens-netsvcs.jsx';
 import './screens-fileproto.jsx';
 import './screens-protect.jsx';
 import './screens-quotas.jsx';
+import './screens-power.jsx';
 import './screens-vpn.jsx';
 import './screens-remote-access.jsx';
 import './screens-nfs.jsx';

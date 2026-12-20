@@ -78,6 +78,7 @@ window.NAV = [
     { id: "terminal",  label: "Terminal",         icon: "terminal" },
     { id: "hardware",  label: "Sprzęt",           icon: "cpu"      },
     { id: "ups",       label: "UPS",              icon: "thermometer" },
+    { id: "power",     label: "Oszczędzanie energii", icon: "bolt" },
   ]},
   { group: "Administracja", items: [
     { id: "cron",    label: "Harmonogram",        icon: "clock",  badge: "8" },
