@@ -16,7 +16,9 @@ ICONS = {
     "pulse": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
 }
 GITHUB_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 00-3.6 22.4c.6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 015.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.5 11.5 0 0012 .5z"/></svg>'
-LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="oklch(0.55 0.18 245)"/><path d="M9 23V9h2.6l7.8 9.6V9H22v14h-2.6l-7.8-9.6V23z" fill="#fff"/></svg>'
+LOGO = '<svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="ng" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#4f46e5"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#ng)"/><path d="M19 45V19h5l15 18V19h6v26h-5L25 27v18z" fill="#fff"/></svg>'
+RACKLINE_LOGO = '<svg class="rl-logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#4f46e5"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#rg)"/><rect x="22" y="22" width="20" height="20" rx="5" fill="none" stroke="#fff" stroke-width="4"/></svg>'
+RACKLINE = "https://rackline.pl/"
 MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>'
 
 T = {
@@ -26,8 +28,15 @@ T = {
         "desc": "Nimbus to otwarty panel w przeglądarce do serwera NAS na Debianie i Ubuntu: dyski ZFS, Docker, maszyny wirtualne, udziały SMB/NFS, Time Machine, rsync, WebDAV, reverse proxy z Let's Encrypt.",
         "skip": "Przejdź do treści", "theme": "Przełącz ciemny motyw",
         "nav": [("#funkcje", "Funkcje"), ("#instalacja", "Instalacja")],
-        "eyebrow": "Otwarty panel NAS · licencja MIT",
-        "h1": "Twój serwer NAS w jednym panelu",
+        "eyebrow": ("MIT", "Otwarty panel NAS dla Debiana i Ubuntu"),
+        "note": "Bezpłatny i otwarty · Ubuntu 22.04+ / Debian 12+",
+        "promo": ("Od twórcy Nimbusa:", "Rackline", "— serwery, switche i routery klientów w jednym oknie", "Sprawdź"),
+        "rl_kicker": "Od twórcy Nimbusa",
+        "rl_h": "Rackline — sieć wszystkich klientów w jednym oknie",
+        "rl_p": "Aplikacja na Windows dla firm MSP i administratorów: monitoring, konsola SSH, topologia sieci i automatyczne kopie konfiguracji serwerów, switchy i routerów wielu producentów.",
+        "rl_meta": "Windows 10 / 11 · bezpłatnie do 50 urządzeń · własny serwer albo chmura",
+        "rl_btn": "Poznaj Rackline",
+        "h1": "Twój serwer NAS w&nbsp;jednym panelu",
         "lead": "Nimbus zarządza dyskami ZFS, kontenerami Docker, maszynami wirtualnymi, udziałami sieciowymi i kopiami zapasowymi — z przeglądarki, na zwykłym Debianie lub Ubuntu, które już znasz.",
         "cta1": "Zainstaluj", "cta2": "Kod na GitHubie",
         "hero_alt": "Pulpit panelu Nimbus: model serwera z zatokami dysków, stan zasilania i UPS",
@@ -77,8 +86,15 @@ T = {
         "desc": "Nimbus is an open-source web panel for NAS servers on Debian and Ubuntu: ZFS storage, Docker, virtual machines, SMB/NFS shares, Time Machine, rsync, WebDAV and a reverse proxy with Let's Encrypt.",
         "skip": "Skip to content", "theme": "Toggle dark theme",
         "nav": [("#features", "Features"), ("#install", "Install")],
-        "eyebrow": "Open-source NAS panel · MIT license",
-        "h1": "Your NAS server in one panel",
+        "eyebrow": ("MIT", "Open-source NAS panel for Debian and Ubuntu"),
+        "note": "Free and open source · Ubuntu 22.04+ / Debian 12+",
+        "promo": ("From the maker of Nimbus:", "Rackline", "— your clients' servers, switches and routers in one window", "Take a look"),
+        "rl_kicker": "From the maker of Nimbus",
+        "rl_h": "Rackline — every client's network in one window",
+        "rl_p": "A Windows app for MSPs and administrators: monitoring, an SSH console, network topology and automatic configuration backups for servers, switches and routers from many vendors.",
+        "rl_meta": "Windows 10 / 11 · free for up to 50 devices · self-hosted or cloud",
+        "rl_btn": "Discover Rackline",
+        "h1": "Your NAS server in&nbsp;one&nbsp;panel",
         "lead": "Nimbus manages ZFS storage, Docker containers, virtual machines, network shares and backups — from your browser, on the plain Debian or Ubuntu you already know.",
         "cta1": "Install", "cta2": "Code on GitHub",
         "hero_alt": "Nimbus dashboard: server model with drive bays, power supply and UPS status",
@@ -166,6 +182,7 @@ def page(t):
 </head>
 <body>
 <a class="skip" href="#main">{t['skip']}</a>
+<a class="promo" href="{RACKLINE}">{t['promo'][0]} <b>{t['promo'][1]}</b> {t['promo'][2]} · <span>{t['promo'][3]} →</span></a>
 <header class="top"><div class="wrap">
   <a class="brand" href="./">{LOGO}<span>Nimbus</span></a>
   <nav class="nav" aria-label="{'Główna' if t['html_lang']=='pl' else 'Main'}">
@@ -178,13 +195,14 @@ def page(t):
 
 <main id="main">
 <div class="wrap hero">
-  <p class="eyebrow">{t['eyebrow']}</p>
+  <p class="eyebrow"><b>{t['eyebrow'][0]}</b>{t['eyebrow'][1]}</p>
   <h1>{t['h1']}</h1>
   <p class="lead">{t['lead']}</p>
   <div class="cta">
     <a class="btn primary" href="#{iid}">{t['cta1']}</a>
     <a class="btn" href="{REPO}">{GITHUB_ICON}{t['cta2']}</a>
   </div>
+  <p class="note">{t['note']}</p>
   <figure class="hero-shot">
     <img class="shot" src="{a}panel-pulpit.webp" width="1366" height="430" alt="{esc(t['hero_alt'])}" fetchpriority="high">
     <figcaption>{t['hero_cap']}</figcaption>
@@ -218,12 +236,26 @@ def page(t):
   <h2 id="how-h">{t['h_h']}</h2>
   <div class="points" style="margin-top:28px">{points}</div>
 </div></section>
+
+<section aria-labelledby="rl-h"><div class="wrap">
+  <div class="rackline">
+    {RACKLINE_LOGO}
+    <div>
+      <p class="kicker">{t['rl_kicker']}</p>
+      <h2 id="rl-h">{t['rl_h']}</h2>
+      <p>{t['rl_p']}</p>
+      <p class="meta">{t['rl_meta']}</p>
+    </div>
+    <a class="btn primary" href="{RACKLINE}">{t['rl_btn']} →</a>
+  </div>
+</div></section>
 </main>
 
 <footer><div class="wrap">
   <span class="grow">{t['foot_note']}</span>
   <a href="{REPO}/blob/master/LICENSE">{t['foot_license']}</a>
   <a href="{REPO}">GitHub</a>
+  <a href="{RACKLINE}">Rackline</a>
   <a href="{t['other']}" hreflang="{'en' if t['html_lang']=='pl' else 'pl'}">{t['other_name']}</a>
 </div></footer>
 <script src="{a}../main.js" defer></script>
