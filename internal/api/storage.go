@@ -1650,33 +1650,19 @@ func (s *Server) handleStorageSMARTTestStatus(w http.ResponseWriter, r *http.Req
 		jsonErr(w, "dev required", http.StatusBadRequest)
 		return
 	}
-	args, resolveErr := resolveSmartArgs(dev, []string{"-a", "-j"})
+	args, resolveErr := resolveSmartArgs(dev, []string{"-c", "-l", "selftest", "-j"})
 	if resolveErr != nil { jsonErr(w, resolveErr.Error(), http.StatusUnprocessableEntity); return }
 	out, _ := storageReadCommand("smartctl", args...)
 
-	var data struct {
-		ATASelfTest struct {
-			Status struct {
-				Value     int    `json:"value"`
-				String    string `json:"string"`
-				Remaining int    `json:"remaining_percent"`
-			} `json:"status"`
-		} `json:"ata_smart_data"`
-	}
-
-	running := false
-	progress := 0
-	desc := "idle"
-
-	if err := json.Unmarshal([]byte(safeJSON(out)), &data); err == nil {
-		v := data.ATASelfTest.Status.Value
-		desc = data.ATASelfTest.Status.String
-		rem := data.ATASelfTest.Status.Remaining
-		// value & 0xF: 0=completed, 15=in progress (inne wartości to błędy)
-		if (v & 0xF) == 15 {
-			running = true
-			progress = 100 - rem
-		}
+	// Stan jest w ata_smart_data.self_test.status (0xF0–0xFF = w toku) albo
+	// w nvme_self_test_log — wcześniej czytany był nieistniejący klucz, więc
+	// postęp nigdy się nie pokazywał.
+	t := parseSmartSelfTest(out)
+	running, progress, desc := t.Running, t.Progress, "idle"
+	if running {
+		desc = fmt.Sprintf("w toku, %d%%", progress)
+	} else if t.Has {
+		desc = t.Result
 	}
 
 	jsonOK(w, map[string]any{

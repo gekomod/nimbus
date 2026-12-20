@@ -420,7 +420,7 @@ const SnapshotsTab = () => {
         </div>
       </div>
       <div className="card">
-        <div className="card-head"><div><div className="card-title">Sprawdzanie pul (scrub)</div><div className="card-sub">Odczytuje wszystkie dane i naprawia błędy z kopii nadmiarowej. System robi to sam raz w miesiącu (druga niedziela).</div></div></div>
+        <div className="card-head"><div><div className="card-title">Sprawdzanie pul (scrub)</div><div className="card-sub">Odczytuje wszystkie dane i naprawia błędy z kopii nadmiarowej. Harmonogram i powiadomienia: Magazyn → Konserwacja dysków.</div></div></div>
         {pools.length === 0 ? <div className="card-body dim">Brak pul ZFS.</div> : (
           <table className="table">
             <thead><tr><th>Pula</th><th>Stan</th><th>Ostatnie sprawdzenie</th><th></th></tr></thead>

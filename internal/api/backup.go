@@ -475,6 +475,7 @@ func (s *Server) startDataProtection() {
 		quotaTick(time.Now().Unix())
 		powerTick()
 		weeklyReportTick()
+		maintenanceTick()
 		<-t.C
 	}
 }

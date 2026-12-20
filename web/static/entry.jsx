@@ -29,6 +29,7 @@ import './screens-quotas.jsx';
 import './screens-power.jsx';
 import './screens-configbackup.jsx';
 import './screens-report.jsx';
+import './screens-maintenance.jsx';
 import './screens-vpn.jsx';
 import './screens-remote-access.jsx';
 import './screens-nfs.jsx';

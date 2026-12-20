@@ -602,6 +602,8 @@ func (s *Server) routes() {
 	a("/api/power-saving", s.handlePowerSaving)
 	a("/api/config-backup", s.handleConfigBackup)
 	a("/api/weekly-report", s.handleWeeklyReport)
+	a("/api/maintenance", s.handleMaintenance)
+	a("/api/maintenance/", s.handleMaintenance)
 	a("/api/weekly-report/", s.handleWeeklyReport)
 	a("/api/config-backup/", s.handleConfigBackup)
 	a("/power/history", s.handlePowerHistory)
