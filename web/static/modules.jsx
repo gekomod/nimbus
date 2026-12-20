@@ -22,6 +22,7 @@ const MODULE_META = {
   ftp_svc:   { icon:'📤', desc:'vsftpd, TLS, tryb pasywny', enabled:false },
   webdav:    { icon:'☁', desc:'Wbudowany serwer WebDAV, HTTPS, logowanie PAM', enabled:false },
   timemachine: { icon:'⏱', desc:'Kopie zapasowe Maców przez SMB', enabled:false },
+  iscsi:     { icon:'💽', desc:'Dyski blokowe przez sieć (LIO / targetcli)', enabled:false },
   rsync_svc: { icon:'🔁', desc:'Serwer rsync, moduły, użytkownicy', enabled:false },
   mail:      { icon:'✉', desc:'Postfix + Dovecot, kolejka, konta', enabled:false },
   webmail:   { icon:'📬', desc:'Klient IMAP w przeglądarce', enabled:false },

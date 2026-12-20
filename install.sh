@@ -150,7 +150,7 @@ must() { local desc="$1"; run "$@" || die "$desc — nie powiodło się"; }
 # Pakiety rozdzielone spacją; "a|b" = pierwszy dostępny w repozytorium.
 # Dwa ekrany wyboru: najpierw magazyn i systemy plików, potem usługi.
 STORAGE_COMPONENTS=(zfs bcache mdadm lvm btrfs xfs luks cifs ntfs exfat)
-SERVICE_COMPONENTS=(docker kvm samba nfs ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq sensors ipmi downloads)
+SERVICE_COMPONENTS=(docker kvm samba nfs iscsi ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq sensors ipmi downloads)
 COMPONENTS=("${STORAGE_COMPONENTS[@]}" "${SERVICE_COMPONENTS[@]}")
 declare -A C_LABEL C_PKGS C_CHECK C_DEF
 # ── Magazyn i systemy plików ──
@@ -169,6 +169,7 @@ C_LABEL[docker]="Docker + Compose";                  C_PKGS[docker]="docker.io d
 C_LABEL[kvm]="Maszyny wirtualne KVM + noVNC";        C_PKGS[kvm]="qemu-kvm|qemu-system-x86|qemu-system-arm qemu-utils libvirt-daemon-system libvirt-clients virtinst novnc websockify"; C_CHECK[kvm]=virsh; C_DEF[kvm]=off
 C_LABEL[samba]="Udziały SMB + Time Machine (Samba)"; C_PKGS[samba]="samba smbclient avahi-daemon"; C_CHECK[samba]=smbd;         C_DEF[samba]=on
 C_LABEL[nfs]="Udziały NFS";                          C_PKGS[nfs]="nfs-kernel-server nfs-common";     C_CHECK[nfs]=exportfs;       C_DEF[nfs]=on
+C_LABEL[iscsi]="Dyski iSCSI (LIO / targetcli)";       C_PKGS[iscsi]="targetcli-fb";                   C_CHECK[iscsi]=targetcli;    C_DEF[iscsi]=off
 C_LABEL[ftp]="Serwer FTP (vsftpd)";                  C_PKGS[ftp]="vsftpd";                           C_CHECK[ftp]=vsftpd;         C_DEF[ftp]=off
 C_LABEL[ups]="Zasilacz UPS (NUT)";                   C_PKGS[ups]="nut";                              C_CHECK[ups]=upsc;           C_DEF[ups]=off
 C_LABEL[clamav]="Antywirus ClamAV";                  C_PKGS[clamav]="clamav clamav-daemon clamav-freshclam"; C_CHECK[clamav]=clamscan; C_DEF[clamav]=off

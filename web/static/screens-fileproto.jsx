@@ -474,6 +474,189 @@ const WebDavService = () => {
   );
 };
 
+// ═══════════════════════════════════════════════════════════════════════════
+// iSCSI (LIO / targetcli)
+// ═══════════════════════════════════════════════════════════════════════════
+
+const fmtBytes = b => {
+  if (!b) return '—';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; let v = b;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + u[i];
+};
+
+const IscsiService = () => {
+  const [confirmEl, confirmFn] = useConfirm();
+  const [status, setStatus] = React.useState(null);
+  const [data, setData] = React.useState(null);
+  const [devs, setDevs] = React.useState(null);
+  const [err, setErr] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [form, setForm] = React.useState(null);
+  const [formErr, setFormErr] = React.useState('');
+
+  const load = async () => {
+    try {
+      const [st, d] = await Promise.all([fpFetch('/api/iscsi/status'), fpFetch('/api/iscsi/disks')]);
+      setStatus(st); setData(d); setErr('');
+    } catch (e) { setErr(e.message); }
+  };
+  React.useEffect(() => { load(); }, []);
+
+  const openForm = async () => {
+    setFormErr('');
+    setForm({ name: '', source: 'zvol', pool: '', size_gb: 100, device: '', file: '/mnt/', initiators: '', chap: false, chap_user: '', chap_password: '' });
+    try {
+      const d = await fpFetch('/api/iscsi/devices'); setDevs(d);
+      setForm(f => f && ({ ...f, pool: f.pool || d.pools?.[0] || '', source: d.pools?.length ? f.source : (d.devices?.length ? 'block' : 'file') }));
+    } catch (e) { setDevs({ devices: [], pools: [] }); }
+  };
+
+  const toggle = async () => {
+    setBusy(true);
+    try { await fpPost('/api/iscsi/toggle', { enable: !status.active }); window.toast?.success(status.active ? 'iSCSI wyłączone' : 'iSCSI włączone'); }
+    catch (e) { window.toast?.error(e.message); }
+    finally { setBusy(false); load(); }
+  };
+
+  const create = async () => {
+    setBusy(true); setFormErr('');
+    const body = {
+      name: form.name, source: form.source, pool: form.pool, size_gb: Number(form.size_gb),
+      device: form.device, file: form.file,
+      initiators: form.initiators.split(/[\s,]+/).filter(Boolean),
+      chap_user: form.chap ? form.chap_user : '', chap_password: form.chap ? form.chap_password : '',
+    };
+    try { const d = await fpPost('/api/iscsi/disks', body); window.toast?.success('Dysk iSCSI utworzony: ' + d.iqn); setForm(null); load(); }
+    catch (e) { setFormErr(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const remove = async d => {
+    const kept = d.backend === 'fileio' ? 'Plik obrazu ' + d.device + ' zostanie na dysku.' : 'Urządzenie ' + d.device + ' i jego dane zostaną.';
+    if (!await confirmFn(`Przestać udostępniać ${d.name}?`, 'Podłączone komputery stracą dostęp do dysku. ' + kept, true)) return;
+    try { await fpFetch('/api/iscsi/disks/' + encodeURIComponent(d.name), { method: 'DELETE' }); window.toast?.success('Udostępnienie usunięte'); load(); }
+    catch (e) { window.toast?.error(e.message); }
+  };
+
+  const copy = t => navigator.clipboard?.writeText(t).then(() => window.toast?.success('Skopiowano'), () => {});
+
+  if (err && !data) return <FpNote kind="err">Nie udało się wczytać iSCSI: {err} <button className="btn sm" onClick={load}>Spróbuj ponownie</button></FpNote>;
+  if (!data || !status) return <div className="dim" style={{ padding: 40, textAlign: 'center' }}>Wczytywanie…</div>;
+
+  const disks = data.disks || [];
+  const freeDevs = (devs?.devices || []).filter(d => !d.used_by);
+  const canSave = form && form.name && form.initiators.trim() && (
+    form.source === 'zvol' ? form.pool && form.size_gb >= 1 :
+    form.source === 'block' ? form.device : form.file && form.size_gb >= 1) &&
+    (!form.chap || (form.chap_user && [...form.chap_password].length >= 12 && [...form.chap_password].length <= 16));
+
+  return (
+    <div className="col" style={{ gap: 'var(--gutter)' }}>
+      {confirmEl}
+      <FpStatusCard title="iSCSI" sub="Dyski blokowe przez sieć · LIO (targetcli) · port 3260"
+        running={status.active} busy={busy} onToggle={status.installed ? toggle : null}
+        extra={<>
+          {!status.installed && <FpNote kind="err">targetcli nie jest zainstalowany. Doinstaluj komponent iSCSI instalatorem: <span className="mono">sudo bash install.sh --update --packages iscsi</span></FpNote>}
+          {status.installed && !status.active && disks.length > 0 && <FpNote kind="warn">Usługa jest wyłączona — dyski nie są widoczne w sieci. Konfiguracja wróci po włączeniu.</FpNote>}
+          <div className="dim" style={{ fontSize: 'var(--fs-sm)' }}>iSCSI daje komputerowi cały dysk (jak lokalny) — formatuje go system klienta. Jeden dysk podłączaj do jednego komputera naraz, chyba że używasz systemu plików klastrowego.</div>
+        </>}
+      />
+      <div className="card">
+        <div className="card-head">
+          <div><div className="card-title">Dyski iSCSI</div><div className="card-sub">{disks.length} udostępnione · IQN serwera: <span className="mono">{data.base_iqn}:…</span></div></div>
+          <div className="card-actions">
+            <button className="btn sm primary" disabled={!status.installed || !status.active} title={!status.active ? 'Najpierw włącz usługę iSCSI' : undefined} onClick={openForm}><Icon name="plus" size={12} /> Nowy dysk iSCSI</button>
+          </div>
+        </div>
+        {disks.length === 0 ? (
+          <div className="card-body dim" style={{ fontSize: 'var(--fs-sm)' }}>Brak dysków. Utwórz pierwszy — najprościej jako nowy zvol w puli ZFS.</div>
+        ) : (
+          <table className="table">
+            <thead><tr><th>Dysk</th><th>Źródło</th><th>Rozmiar</th><th>Dozwolone komputery</th><th>CHAP</th><th></th></tr></thead>
+            <tbody>
+              {disks.map(d => (
+                <tr key={d.iqn}>
+                  <td><div style={{ fontWeight: 500 }}>{d.name}</div>
+                    <button className="mono dim" style={{ fontSize: 'var(--fs-xs)', background: 'none', border: 0, padding: 0, cursor: 'copy', color: 'inherit' }} title="Kopiuj IQN" onClick={() => copy(d.iqn)}>{d.iqn}</button></td>
+                  <td className="mono dim">{d.device || '—'}<div style={{ fontSize: 'var(--fs-xs)' }}>{d.backend === 'fileio' ? 'plik obrazu' : 'urządzenie blokowe'}</div></td>
+                  <td className="mono">{fmtBytes(d.size_bytes)}</td>
+                  <td className="mono" style={{ fontSize: 'var(--fs-xs)' }}>{d.initiators.map(i => <div key={i}>{i}</div>)}</td>
+                  <td>{d.chap ? <span className="badge ok">{d.chap_user || 'tak'}</span> : <span className="badge">brak</span>}</td>
+                  <td><button className="icon-btn" aria-label={'Przestań udostępniać ' + d.name} onClick={() => remove(d)}><Icon name="trash" size={14} /></button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+      <div className="card">
+        <div className="card-head"><div className="card-title">Jak podłączyć</div></div>
+        <div className="card-body col" style={{ gap: 8 }}>
+          {[
+            ['Windows', 'Inicjator iSCSI → Odnajdywanie → Odnajdź portal → adres NAS, port 3260 → Obiekty docelowe → Połącz. IQN komputera: zakładka Konfiguracja.'],
+            ['Linux', 'iscsiadm -m discovery -t st -p adres-nas · iscsiadm -m node -T <IQN> -l · IQN komputera: /etc/iscsi/initiatorname.iscsi'],
+            ['Proxmox / VMware', 'Dodaj magazyn iSCSI z adresem NAS i wybierz target z listy.'],
+          ].map(([l, c]) => (
+            <div key={l} style={{ background: 'var(--bg-2)', border: '1px solid var(--line)', borderRadius: 6, padding: '8px 12px' }}>
+              <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-dim)', marginBottom: 3 }}>{l}</div>
+              <div className="mono" style={{ fontSize: 'var(--fs-xs)', wordBreak: 'break-word' }}>{c}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      {form && (
+        <Modal title="Nowy dysk iSCSI" onClose={() => !busy && setForm(null)} width={580}
+          footer={<><button className="btn" disabled={busy} onClick={() => setForm(null)}>Anuluj</button><button className="btn primary" disabled={busy || !canSave} onClick={create}>{busy ? 'Tworzenie…' : 'Utwórz'}</button></>}>
+          <FpField label="Nazwa" hint="Małe litery, cyfry, - i _. Stanie się końcówką IQN.">
+            <input style={fpInput} value={form.name} onChange={e => setForm({ ...form, name: e.target.value.toLowerCase() })} placeholder="dane-pc" />
+          </FpField>
+          <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-dim)', marginBottom: 6 }}>Źródło danych</div>
+          <div className="segmented" role="radiogroup" aria-label="Źródło danych" style={{ marginBottom: 12 }}>
+            {[['zvol', 'Nowy zvol'], ['block', 'Istniejący zvol / LVM'], ['file', 'Plik obrazu']].map(([v, l]) => (
+              <button key={v} type="button" role="radio" aria-checked={form.source === v} className={form.source === v ? 'active' : ''} onClick={() => setForm({ ...form, source: v })}>{l}</button>
+            ))}
+          </div>
+          {form.source === 'zvol' && (devs === null ? <div className="dim">Wczytywanie pul…</div> : devs.pools?.length ? (
+            <div className="row" style={{ gap: 12 }}>
+              <div style={{ flex: 1 }}><FpField label="Pula ZFS"><select style={fpInput} value={form.pool} onChange={e => setForm({ ...form, pool: e.target.value })}>{devs.pools.map(p => <option key={p} value={p}>{p}</option>)}</select></FpField></div>
+              <div style={{ width: 150 }}><FpField label="Rozmiar (GB)" hint="Rezerwowany w miarę zapisu (sparse)."><input style={fpInput} type="number" min="1" value={form.size_gb} onChange={e => setForm({ ...form, size_gb: e.target.value })} /></FpField></div>
+            </div>
+          ) : <FpNote kind="warn">Brak pul ZFS — wybierz istniejące urządzenie albo plik obrazu.</FpNote>)}
+          {form.source === 'block' && (devs === null ? <div className="dim">Wczytywanie urządzeń…</div> : freeDevs.length ? (
+            <FpField label="Urządzenie" hint="Dane na urządzeniu zobaczy komputer klienta — nie wybieraj woluminu używanego przez NAS.">
+              <select style={fpInput} value={form.device} onChange={e => setForm({ ...form, device: e.target.value })}>
+                <option value="">— wybierz —</option>
+                {freeDevs.map(d => <option key={d.path} value={d.path}>{d.kind === 'zvol' ? 'zvol' : 'LVM'} · {d.label} · {fmtBytes(d.size_bytes)}</option>)}
+              </select>
+            </FpField>
+          ) : <FpNote kind="warn">Brak wolnych zvoli i woluminów LVM.</FpNote>)}
+          {form.source === 'file' && (
+            <div className="row" style={{ gap: 12 }}>
+              <div style={{ flex: 1 }}><FpField label="Plik obrazu" hint="Ścieżka z rozszerzeniem .img, bez spacji."><input style={fpInput} value={form.file} onChange={e => setForm({ ...form, file: e.target.value })} placeholder="/mnt/tank/iscsi/dane.img" /></FpField></div>
+              <div style={{ width: 150 }}><FpField label="Rozmiar (GB)"><input style={fpInput} type="number" min="1" value={form.size_gb} onChange={e => setForm({ ...form, size_gb: e.target.value })} /></FpField></div>
+            </div>
+          )}
+          <FpField label="IQN komputerów, które mogą się podłączyć" hint="Jeden na linię. Windows: Inicjator iSCSI → Konfiguracja. Linux: /etc/iscsi/initiatorname.iscsi.">
+            <textarea style={{ ...fpInput, minHeight: 64, resize: 'vertical' }} value={form.initiators} onChange={e => setForm({ ...form, initiators: e.target.value })} placeholder="iqn.1991-05.com.microsoft:moj-komputer" />
+          </FpField>
+          <label className="row" style={{ gap: 8, marginBottom: 12, cursor: 'pointer' }}>
+            <input type="checkbox" checked={form.chap} onChange={e => setForm({ ...form, chap: e.target.checked })} /> Wymagaj hasła (CHAP)
+          </label>
+          {form.chap && (
+            <div className="row" style={{ gap: 12 }}>
+              <div style={{ flex: 1 }}><FpField label="Użytkownik CHAP"><input style={fpInput} value={form.chap_user} onChange={e => setForm({ ...form, chap_user: e.target.value })} autoComplete="off" /></FpField></div>
+              <div style={{ flex: 1 }}><FpField label="Hasło CHAP" hint="12–16 znaków (wymóg Windows)."><input style={fpInput} type="password" value={form.chap_password} onChange={e => setForm({ ...form, chap_password: e.target.value })} autoComplete="new-password" /></FpField></div>
+            </div>
+          )}
+          {formErr && <FpNote kind="err">{formErr}</FpNote>}
+        </Modal>
+      )}
+    </div>
+  );
+};
+
 window.TimeMachineService = TimeMachineService;
+window.IscsiService = IscsiService;
 window.RsyncService = RsyncService;
 window.WebDavService = WebDavService;

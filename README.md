@@ -25,7 +25,7 @@
 | **Docker** | Kontenery, obrazy, sieci, wolumeny, live CPU/RAM, stosy Compose |
 | **KVM / Wirtualizacja** | Maszyny wirtualne libvirt, noVNC console, zdalny VNC, snapshoty |
 | **NFS** | Serwer (eksporty, klienci) + klient (skan sieci, mount, auto-start) |
-| **Usługi plików** | Samba, SSH, FTP/SFTP, WebDAV — toggle + konfiguracja |
+| **Usługi plików** | Samba, NFS, FTP/SFTP, SSH, Time Machine, serwer rsync, WebDAV, iSCSI — toggle + konfiguracja |
 | **Sieć** | Interfejsy, WireGuard VPN, DHCP, DNS, Firewall (UFW), Reverse Proxy |
 | **Serwery** | Zarządzanie zdalnymi hostami SSH — CPU/RAM/dyski/procesy na żywo |
 | **Reverse Proxy** | Wbudowany proxy — domena → IP:port, bez nginx |

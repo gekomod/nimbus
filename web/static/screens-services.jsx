@@ -3018,6 +3018,7 @@ const FileServices = () => {
       tm:    '/services/timemachine/status',
       rsync: '/services/rsync/status',
       webdav:'/services/webdav/status',
+      iscsi: '/api/iscsi/status',
     };
     const fetchStatuses = async () => {
       const results = await Promise.all(
@@ -3062,6 +3063,7 @@ const FileServices = () => {
       ssh:   '/services/ssh/toggle',
       rsync: '/services/rsync/toggle',
       webdav:'/services/webdav/toggle',
+      iscsi: '/api/iscsi/toggle',
       tm:    null,
     };
     
@@ -3132,6 +3134,7 @@ const FileServices = () => {
     tm:    'timemachine',
     rsync: 'rsync_svc',
     webdav:'webdav',
+    iscsi: 'iscsi',
   };
 
   return (

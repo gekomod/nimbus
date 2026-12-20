@@ -544,6 +544,11 @@ func (s *Server) routes() {
 	a("/services/rsync/toggle", s.handleRsyncToggle)
 	a("/services/rsync/config", s.handleRsyncConfig)
 	a("/services/rsync/users", s.handleRsyncUsers)
+	a("/api/iscsi/status", s.handleISCSIStatus)
+	a("/api/iscsi/toggle", s.handleISCSIToggle)
+	a("/api/iscsi/devices", s.handleISCSIDevices)
+	a("/api/iscsi/disks", s.handleISCSIDisks)
+	a("/api/iscsi/disks/", s.handleISCSIDiskItem)
 
 	// loadbalancer
 	a("/services/loadbalancer/status", s.handleLBStatus)

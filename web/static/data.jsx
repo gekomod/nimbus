@@ -22,6 +22,7 @@ storeSet('SERVICES',   [
   { id:'ssh',   name:'SSH',                port:'22',        status:'unknown', desc:'Dostęp powłoki i SFTP'                       },
   { id:'tm',    name:'Time Machine',       port:'445 (SMB)', status:'unknown', desc:'Kopie zapasowe Maców przez Sambę', toggle:false },
   { id:'rsync', name:'Serwer rsync',       port:'873',       status:'unknown', desc:'Synchronizacja przyrostowa (rsync://)'       },
+  { id:'iscsi', name:'iSCSI',              port:'3260',      status:'unknown', desc:'Dyski blokowe przez sieć (zvol, LVM)'        },
   { id:'webdav',name:'WebDAV',             port:'8443',      status:'unknown', desc:'Pliki przez HTTP(S) · logowanie kontem NAS'  },
 ]);
 storeSet('MEDIA_SRV',  []);
@@ -50,6 +51,7 @@ window.NAV = [
     { id: "webdav",   label: "WebDAV",           icon: "globe"  },
     { id: "timemachine", label: "Time Machine",  icon: "disk"   },
     { id: "rsync_svc", label: "Serwer rsync",    icon: "refresh" },
+    { id: "iscsi",    label: "iSCSI",            icon: "disk"   },
     { id: "mail",     label: "Serwer poczty",    icon: "bell"     },
     { id: "webmail",  label: "Webmail",          icon: "bell"     },
     { id: "clamav",   label: "Antywirus ClamAV", icon: "shield"   },
