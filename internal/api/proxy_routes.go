@@ -64,11 +64,12 @@ func init() {
 func initACME() {
 	acmeStartOnce.Do(func() {
 		_ = os.MkdirAll(acmeCacheDir, 0700)
+		acmeActiveEmail = configuredACMEEmail()
 		acmeManager = &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
 			Cache:      autocert.DirCache(acmeCacheDir),
 			HostPolicy: acmeHostPolicy,
-			Email:      strings.TrimSpace(os.Getenv("NIMBUS_ACME_EMAIL")),
+			Email:      configuredACMEEmail(),
 		}
 	})
 }
@@ -77,6 +78,9 @@ func acmeHostPolicy(_ context.Context, host string) error {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if !domainPattern.MatchString(host) {
 		return fmt.Errorf("nieprawidłowa domena ACME: %s", host)
+	}
+	if pd, ok := isPanelHost(host); ok && pd.TLSMode == "acme" {
+		return nil
 	}
 	proxyRoutesMu.RLock()
 	defer proxyRoutesMu.RUnlock()
@@ -104,6 +108,7 @@ func startExistingACMECertificates() {
 	domains := make([]string, 0)
 	for _, route := range proxyRoutes { if route.Active && route.SSL && route.TLSMode != "custom" { domains = append(domains, route.Domain) } }
 	proxyRoutesMu.RUnlock()
+	if pd := currentPanelDomain(); pd.Domain != "" && pd.TLSMode == "acme" { domains = append(domains, pd.Domain) }
 	for _, domain := range domains { requestACMECertificate(domain) }
 }
 
@@ -284,6 +289,10 @@ func (s *Server) proxyHTTPHandler() http.Handler {
 			http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
 			return
 		}
+		if !ok && panelHTTPSRedirect(r.Host) {
+			http.Redirect(w, r, "https://"+hostWithoutPort(r.Host)+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
 		s.ProxyHandler(s.mux).ServeHTTP(w, r)
 	}))
 	return challengeHandler
@@ -296,6 +305,9 @@ func (s *Server) acmeTLSConfig() *tls.Config {
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			if route, ok := proxyRouteForHost(hello.ServerName); ok && route.SSL && route.TLSMode == "custom" {
 				return loadCustomProxyCertificate(route)
+			}
+			if pd, ok := isPanelHost(hello.ServerName); ok && pd.TLSMode == "custom" {
+				return loadPanelCustomCertificate(pd)
 			}
 			cert, err := acmeManager.GetCertificate(hello)
 			if err != nil {
@@ -342,6 +354,9 @@ func (s *Server) handleProxyRoutes(w http.ResponseWriter, r *http.Request) {
 		if route.SSL && route.TLSMode == "custom" { if route.CertFile == "" || route.KeyFile == "" { jsonErr(w, "certyfikat i klucz prywatny są wymagane", http.StatusBadRequest); return }; if _, err := loadCustomProxyCertificate(route); err != nil { jsonErr(w, "Nieprawidłowy certyfikat: "+err.Error(), http.StatusBadRequest); return } }
 		if !domainPattern.MatchString(route.Domain) {
 			jsonErr(w, "Podaj poprawną publiczną domenę DNS", http.StatusBadRequest); return
+		}
+		if _, isPanel := isPanelHost(route.Domain); isPanel {
+			jsonErr(w, "Domena "+route.Domain+" jest domeną panelu Nimbus (Ustawienia → Domena i SSL) — wybierz inną", http.StatusBadRequest); return
 		}
 		if err := validateProxyRouteTLS(route); err != nil {
 			jsonErr(w, "Błąd konfiguracji TLS backendu: "+err.Error(), http.StatusBadRequest); return

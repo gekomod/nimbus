@@ -647,6 +647,8 @@ func (s *Server) routes() {
 	a("/api/proxy/routes/", s.handleProxyRouteItem)
 	a("/api/proxy/status", s.handleProxyStatus)
 	a("/api/proxy/certificates", s.handleProxyCertificates)
+	a("/api/settings/panel-domain", s.handlePanelDomain)
+	a("/api/settings/panel-domain/issue", s.handlePanelDomainIssue)
 	a("/api/proxy/preview", s.handleProxyPreview)
 
 	// startup tasks

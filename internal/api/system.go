@@ -167,7 +167,14 @@ func (s *Server) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		tz, _ := runCmd("timedatectl", "show", "--property=Timezone", "--value")
-		jsonOK(w, map[string]any{"hostname": sys.Hostname(), "timezone": strings.TrimSpace(tz)})
+		resp := map[string]any{"hostname": sys.Hostname(), "timezone": strings.TrimSpace(tz)}
+		if out, err := runCmd("timedatectl", "show", "--property=NTP", "--property=NTPSynchronized"); err == nil {
+			ntp := parseTimedatectlNTP(out)
+			resp["ntp_enabled"], resp["ntp_synchronized"] = ntp["NTP"] == "yes", ntp["NTPSynchronized"] == "yes"
+		} else {
+			resp["ntp_error"] = strings.TrimSpace(out)
+		}
+		jsonOK(w, resp)
 	case http.MethodPost:
 		var req struct { Hostname string `json:"hostname"`; Timezone string `json:"timezone"` }
 		if json.NewDecoder(r.Body).Decode(&req) != nil { jsonErr(w,"nieprawidłowe dane",400);return }
@@ -410,4 +417,13 @@ func (s *Server) handleCronDDNS(w http.ResponseWriter, r *http.Request) {
 		jobs = append(jobs, map[string]any{"id": "ddns", "line": ddnsScheduleLine(cfg.Interval), "name": "DDNS Update", "enabled": true, "source": "nimbus"})
 	}
 	jsonOK(w, map[string]any{"jobs": jobs})
+}
+
+// parseTimedatectlNTP czyta wynik "timedatectl show --property=..." (linie KLUCZ=wartość).
+func parseTimedatectlNTP(out string) map[string]string {
+	m := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok { m[k] = v }
+	}
+	return m
 }
