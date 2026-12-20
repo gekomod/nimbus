@@ -40,6 +40,7 @@ window.NAV = [
     { id: "files",     label: "Menedżer plików",     icon: "folder" },
     { id: "protect",   label: "Kopie i snapshoty",   icon: "shield" },
     { id: "quotas",    label: "Limity miejsca",      icon: "users" },
+    { id: "space",     label: "Co zajmuje miejsce",  icon: "hdd" },
     { id: "encryption", label: "Szyfrowane foldery", icon: "lock" },
     { id: "maintenance", label: "Konserwacja dysków", icon: "hdd" },
     { id: "downloads", label: "Download Center",     icon: "download" },

@@ -479,6 +479,7 @@ func (s *Server) startDataProtection() {
 		replicationTick()
 		encryptionTick()
 		selfUpdateTick()
+		spaceTick()
 		<-t.C
 	}
 }

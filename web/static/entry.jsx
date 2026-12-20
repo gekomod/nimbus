@@ -36,6 +36,7 @@ import './screens-audit.jsx';
 import './screens-panelusers.jsx';
 import './screens-selfupdate.jsx';
 import './screens-history.jsx';
+import './screens-space.jsx';
 import './screens-vpn.jsx';
 import './screens-remote-access.jsx';
 import './screens-nfs.jsx';

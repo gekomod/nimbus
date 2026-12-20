@@ -274,9 +274,26 @@ const FileManager = () => {
     setLoading(false);
     if (res.error) { setError(res.error); setEntries([]); return; }
     setEntries(res.entries || []);
+    if (pendingSelect.current) { setSelected([pendingSelect.current]); pendingSelect.current = null; }
   }, []);
 
   React.useEffect(() => { loadFiles(path); }, [path]);
+
+  // Otwarcie wskazanego miejsca z innego ekranu (np. „Co zajmuje miejsce”):
+  // sessionStorage przy pierwszym otwarciu, zdarzenie gdy okno już jest otwarte.
+  const pendingSelect = React.useRef(null);
+  React.useEffect(() => {
+    const go = ({ dir, select }) => {
+      if (!dir || (ME && !myFolders.some(f => within(dir, f.path)))) return;
+      pendingSelect.current = select || null;
+      setSearch('');
+      setPath(p => { if (p === dir) loadFiles(dir); return dir; });
+    };
+    try { const q = JSON.parse(sessionStorage.getItem('nimbus_fm_open') || 'null'); sessionStorage.removeItem('nimbus_fm_open'); if (q) go(q); } catch {}
+    const h = e => { sessionStorage.removeItem('nimbus_fm_open'); go(e.detail || {}); };
+    window.addEventListener('nimbus-fm-open', h);
+    return () => window.removeEventListener('nimbus-fm-open', h);
+  }, []);
 
   // ── Navigation ────────────────────────────────────────────────────────
   const navigateTo = (newPath, pool) => {
