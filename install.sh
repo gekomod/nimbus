@@ -714,6 +714,23 @@ if [ "$HAS_APT" = "1" ]; then
     fi
 fi
 
+# Wtyczka "docker compose" (v2) z oficjalnych wydań, gdy dystrybucja jej nie ma.
+install_compose_plugin() {
+    local arch dir=/usr/local/lib/docker/cli-plugins tmp url
+    case "$(uname -m)" in x86_64) arch=x86_64 ;; aarch64) arch=aarch64 ;; *) warn "Docker Compose v2: brak wydania dla $(uname -m)"; return 1 ;; esac
+    url="https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$arch"
+    tmp=$(mktemp -d) || return 1
+    if run "Docker Compose v2 (oficjalne wydanie)" curl -fsSL -o "$tmp/docker-compose" "$url" &&
+       curl -fsSL -o "$tmp/docker-compose.sha256" "$url.sha256" &&
+       (cd "$tmp" && sed 's/ .*/  docker-compose/; s/\*//' docker-compose.sha256 | sha256sum -c --status); then
+        mkdir -p "$dir" && install -m 755 "$tmp/docker-compose" "$dir/docker-compose"
+        docker compose version >/dev/null 2>&1 && ok "Docker Compose v2 zainstalowany" || warn "Docker Compose v2: wtyczka nie działa"
+    else
+        warn "Docker Compose v2 nie został zainstalowany (pobieranie lub suma kontrolna) — stosy Compose nie będą działać"
+    fi
+    rm -rf "$tmp"
+}
+
 # ══ Moduły ══════════════════════════════════════════════════════════════════════
 FAILED_COMPONENTS=()
 if [ ${#TO_INSTALL[@]} -gt 0 ]; then
@@ -733,6 +750,12 @@ if [ ${#TO_INSTALL[@]} -gt 0 ]; then
                 spec="linux-headers-$(uname -r)|linux-headers-$(dpkg --print-architecture 2>/dev/null || echo amd64) zfs-dkms zfsutils-linux"
             fi
             pkgs=$(resolve_pkgs "$spec")
+            if [ "$c" = "docker" ] && [[ " $pkgs " == *" docker-compose "* ]] &&
+               apt-cache policy docker-compose 2>/dev/null | grep -q 'Candidate: 1\.'; then
+                # Debian 12: docker-compose 1.x (Python) nie daje "docker compose",
+                # którego używa panel — wtyczkę v2 doinstalujemy niżej.
+                pkgs=$(echo " $pkgs " | sed 's/ docker-compose / /; s/^ *//; s/ *$//')
+            fi
             if [ -z "$pkgs" ]; then
                 echo -e "  ${RED}✗${NC}  [$n/${#TO_INSTALL[@]}] ${C_LABEL[$c]} — brak pakietów w repozytorium"
                 if [ "$c" = "zfs" ] && [ "${ID:-}" = "debian" ]; then
@@ -887,7 +910,8 @@ if [ ${#TO_INSTALL[@]} -gt 0 ]; then
     for c in "${TO_INSTALL[@]}"; do
         is_installed "$c" || continue
         case $c in
-            docker)  run "Docker: uruchamianie usługi" systemctl enable --now docker || warn "Docker nie wystartował" ;;
+            docker)  run "Docker: uruchamianie usługi" systemctl enable --now docker || warn "Docker nie wystartował"
+                     docker compose version >/dev/null 2>&1 || install_compose_plugin ;;
             kvm)     run "KVM: uruchamianie libvirtd" systemctl enable --now libvirtd || warn "libvirtd nie wystartował" ;;
             clamav)  mkdir -p /var/lib/clamav/quarantine
                      chown -R clamav:clamav /var/lib/clamav/quarantine 2>/dev/null || true
