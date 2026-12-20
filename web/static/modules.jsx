@@ -9,6 +9,7 @@ const CORE_MODULES = new Set(['dashboard', 'settings']);
 const MODULE_META = {
   // Magazyn
   disks:     { icon:'💾', desc:'ZFS pools, SMART, I/O stats' },
+  encryption: { icon:'🔒', desc:'Foldery szyfrowane hasłem' },
   maintenance: { icon:'🩺', desc:'Testy SMART i scrub według harmonogramu' },
   weeklyreport: { icon:'📊', desc:'Cotygodniowe podsumowanie stanu serwera' },
   configbackup: { icon:'📦', desc:'Eksport i import ustawień panelu i usług' },

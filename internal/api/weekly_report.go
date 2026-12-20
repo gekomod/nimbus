@@ -236,6 +236,13 @@ func (r *healthReport) storage(prev map[string]smartCounters) reportSection {
 			}
 			r.add(&sec, level, text)
 		}
+		if out, err := reportRun("zfs", "list", "-H", "-t", "filesystem", "-o", "name,encryptionroot,keystatus"); err == nil {
+			for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+				if f := strings.Split(l, "\t"); len(f) == 3 && f[0] == f[1] && f[2] == "unavailable" {
+					r.add(&sec, "warn", "Szyfrowany folder "+f[0]+" jest zablokowany — dane niedostępne, dopóki go nie odblokujesz")
+				}
+			}
+		}
 	}
 	skip := map[string]bool{"zfs": true, "tmpfs": true, "devtmpfs": true, "overlay": true, "squashfs": true, "iso9660": true, "nfs": true, "nfs4": true, "cifs": true, "fuse.sshfs": true}
 	for _, m := range reportMounts() {

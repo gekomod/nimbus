@@ -219,6 +219,7 @@ const SettingsWithModules = () => {
 const SCREENS = {
   downloads: { title: 'Download Center',    sub: 'Pobieranie plików z internetu · HTTP · Torrent · YouTube', comp: () => <DownloadCenter/>, crumbs: ['nimbus','Magazyn','Download Center'] },
   dashboard: { title: 'Pulpit',           sub: 'Przegląd całego systemu', comp: () => <Dashboard/>, crumbs: ['nimbus','Pulpit'] },
+  encryption: { title: 'Szyfrowane foldery', sub: 'Foldery szyfrowane hasłem (ZFS, AES-256)', comp: () => <window.EncryptedFolders/>, crumbs: ['nimbus','Magazyn','Szyfrowane foldery'] },
   maintenance: { title: 'Konserwacja dysków', sub: 'Dyski w pulach, wymiana dysku, testy SMART i scrub', comp: () => <window.DiskMaintenance/>, crumbs: ['nimbus','Magazyn','Konserwacja dysków'] },
   weeklyreport: { title: 'Raport tygodniowy', sub: 'Podsumowanie stanu serwera raz w tygodniu', comp: () => <window.WeeklyReport/>, crumbs: ['nimbus','System','Raport tygodniowy'] },
   configbackup: { title: 'Eksport / import konfiguracji', sub: 'Ustawienia panelu i usług w jednym pliku', comp: () => <window.ConfigBackup/>, crumbs: ['nimbus','System','Eksport / import konfiguracji'] },

@@ -477,6 +477,7 @@ func (s *Server) startDataProtection() {
 		weeklyReportTick()
 		maintenanceTick()
 		replicationTick()
+		encryptionTick()
 		<-t.C
 	}
 }

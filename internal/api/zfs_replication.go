@@ -341,7 +341,13 @@ func runReplication(ctx context.Context, j ReplJob) error {
 			return fmt.Errorf("zbiór %s na celu już istnieje, ale nie ma wspólnej migawki ze źródłem — wybierz inny cel albo usuń ten zbiór na serwerze docelowym, żeby wysłać wszystko od nowa", j.Target)
 		}
 	}
+	// zaszyfrowany zbiór idzie w postaci zaszyfrowanej (-w): cel nie potrzebuje i nie zna hasła
 	send := []string{"send", "-L", "-c", "-e"}
+	if enc, err := replZFS("get", "-H", "-o", "value", "encryption", j.Source); err == nil {
+		if v := strings.TrimSpace(enc); v != "" && v != "off" && v != "-" {
+			send = []string{"send", "-w"}
+		}
+	}
 	if j.Recursive {
 		send = append(send, "-R")
 	}

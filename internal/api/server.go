@@ -605,6 +605,8 @@ func (s *Server) routes() {
 	a("/api/maintenance", s.handleMaintenance)
 	a("/api/pool-disks", s.handlePoolDisks)
 	a("/api/replication", s.handleReplication)
+	a("/api/encryption", s.handleEncryption)
+	a("/api/encryption/", s.handleEncryption)
 	a("/api/replication/", s.handleReplication)
 	a("/api/pool-disks/", s.handlePoolDisks)
 	a("/api/maintenance/", s.handleMaintenance)
