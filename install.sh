@@ -674,7 +674,11 @@ apt_update() {
     run "Odświeżanie listy pakietów (apt update)" apt-get update -q || return 1
     APT_UPDATED=1
 }
-pkg_candidate() { LC_ALL=C apt-cache policy "$1" 2>/dev/null | grep -q 'Candidate: [^(]'; }   # LC_ALL=C: apt tłumaczy "Candidate"
+# Wynik najpierw do zmiennej: przy "set -o pipefail" "apt-cache … | grep -q" zwraca 141
+# (grep kończy po pierwszym trafieniu, apt-cache dostaje SIGPIPE) i pakiet uchodzi za brakujący.
+# LC_ALL=C, bo apt tłumaczy nazwę pola "Candidate".
+pkg_policy()    { LC_ALL=C apt-cache policy "$1" 2>/dev/null || true; }
+pkg_candidate() { [[ "$(pkg_policy "$1")" =~ Candidate:\ [^\(] ]]; }
 resolve_pkgs() {   # rozwija "a|b" do pierwszego dostępnego pakietu
     local spec alt found out=()
     for spec in $1; do
@@ -697,7 +701,7 @@ if [ "$HAS_APT" = "1" ]; then
         bind9-dnsutils|dnsutils rsync cron at openssh-client sshpass wakeonlan|etherwake"
     [ "$SKIP_BUILD" = "0" ] && BASE_PKGS+=" build-essential libpam0g-dev make"
     MISSING=()
-    pkg_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
+    pkg_installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *"install ok installed"* ]]; }
     for spec in $BASE_PKGS; do
         have=0; IFS='|' read -ra alts <<<"$spec"
         for alt in "${alts[@]}"; do pkg_installed "$alt" && { have=1; break; }; done
@@ -753,7 +757,7 @@ if [ ${#TO_INSTALL[@]} -gt 0 ]; then
             fi
             pkgs=$(resolve_pkgs "$spec")
             if [ "$c" = "docker" ] && [[ " $pkgs " == *" docker-compose "* ]] &&
-               LC_ALL=C apt-cache policy docker-compose 2>/dev/null | grep -q 'Candidate: 1\.'; then
+               [[ "$(pkg_policy docker-compose)" =~ Candidate:\ 1\. ]]; then
                 # Debian 12: docker-compose 1.x (Python) nie daje "docker compose",
                 # którego używa panel — wtyczkę v2 doinstalujemy niżej.
                 pkgs=$(echo " $pkgs " | sed 's/ docker-compose / /; s/^ *//; s/ *$//')
