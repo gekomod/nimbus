@@ -105,7 +105,7 @@ var auditAreas = map[string]string{
 	"services": "Usługi", "settings": "Ustawienia panelu", "share-links": "Linki do udostępniania", "startup": "Autostart",
 	"storage": "Dyski i pule", "mounts": "Dyski i pule", "zfs": "ZFS", "sync": "Synchronizacja", "system": "System",
 	"system-restart": "System", "system-shutdown": "System", "totp": "Logowanie", "ups": "UPS", "vpn": "VPN",
-	"weekly-report": "Raport tygodniowy", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
+	"weekly-report": "Raport tygodniowy", "self-update": "Aktualizacja panelu", "panel-users": "Konta ograniczone", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
 }
 
 var auditPaths = map[string]string{
@@ -118,6 +118,7 @@ var auditPaths = map[string]string{
 	"/api/config-backup/export": "Eksport konfiguracji", "/api/pool-disks/replace": "Wymiana dysku w puli",
 	"/api/totp/setup": "Włączenie logowania dwuetapowego", "/api/totp/disable": "Wyłączenie logowania dwuetapowego",
 	"/api/weekly-report/send": "Wysłanie raportu", "/api/notifications/fire": "Powiadomienie testowe",
+	"/api/bays/locate": "Mruganie diodą dysku", "/api/bays/locate/stop": "Zatrzymanie mrugania diodą", "/api/bays/map": "Mapa kieszeni",
 }
 
 var auditVerbs = map[string]string{
