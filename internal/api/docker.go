@@ -214,13 +214,19 @@ func (s *Server) handleDockerImages(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockerImagePull(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	var req struct{ Image string `json:"image"` }
+	var req struct {
+		Image  string `json:"image"`
+		Update *bool  `json:"update_containers"` // domyślnie true
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { jsonErr(w, "invalid request", http.StatusBadRequest); return }
 	req.Image = strings.TrimSpace(req.Image)
 	if !dockerImageRef.MatchString(req.Image) { jsonErr(w, "nieprawidłowa nazwa obrazu", http.StatusBadRequest); return }
 	out, err := runCmd("docker", "pull", req.Image)
 	if err != nil { jsonErr(w, dockerCommandError(out, err), http.StatusBadGateway); return }
-	jsonOK(w, map[string]string{"status": "ok", "output": out})
+	// Kontenery z tego obrazu dalej działają na starej wersji — odtwórz je z nową.
+	updates := []dockerContainerUpdate{}
+	if req.Update == nil || *req.Update { updates = updateContainersForImage(req.Image) }
+	jsonOK(w, map[string]any{"status": "ok", "output": out, "containers": updates})
 }
 
 func (s *Server) handleDockerImageRemove(w http.ResponseWriter, r *http.Request) {

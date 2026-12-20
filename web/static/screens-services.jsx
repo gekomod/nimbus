@@ -1103,7 +1103,7 @@ const DockerImages = () => {
     setPulling(true);
     pullOpen.current = true;
     const started = Date.now();
-    setPullJob({ image: name, status: 'running', output: '', started });
+    setPullJob({ image: name, status: 'running', output: '', containers: [], started });
     let job;
     try {
       const r = await fetch('/services/docker/images/pull', {
@@ -1113,7 +1113,7 @@ const DockerImages = () => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-      job = { image: name, status: 'ok', output: d.output || '', started, finished: Date.now() };
+      job = { image: name, status: 'ok', output: d.output || '', containers: d.containers || [], started, finished: Date.now() };
       if (name === pullImg.trim()) setPullImg('');
     } catch (e) {
       job = { image: name, status: 'error', output: e.message, started, finished: Date.now() };
@@ -1121,7 +1121,10 @@ const DockerImages = () => {
     setPulling(false);
     setPullJob(pullOpen.current ? job : null);
     if (!pullOpen.current) {
-      if (job.status === 'ok') window.toast?.success('Pobrano obraz: ' + name);
+      const failed = (job.containers || []).filter(c => c.status === 'failed');
+      const upd = (job.containers || []).filter(c => c.status === 'updated');
+      if (job.status === 'ok' && failed.length) window.toast?.error(`Pobrano ${name}, ale nie zaktualizowano: ${failed.map(c => c.name).join(', ')}`);
+      else if (job.status === 'ok') window.toast?.success('Pobrano obraz: ' + name + (upd.length ? ` · zaktualizowano ${upd.map(c => c.name).join(', ')}` : ''));
       else window.toast?.error('Błąd pobierania obrazu ' + name + ': ' + job.output);
     }
     loadImages();
@@ -1192,10 +1195,24 @@ const DockerImages = () => {
               {pullJob.status === 'running' ? 'Zamknij — pobieraj w tle' : 'Zamknij'}</button>}>
             <div role="status" style={{display:'flex',alignItems:'center',gap:10,marginBottom:12,fontWeight:500,
               color: pullJob.status === 'error' ? 'var(--err)' : pullJob.status === 'ok' ? 'var(--ok)' : 'var(--fg)'}}>
-              {pullJob.status === 'running' && <><span className="dot pulse" style={{display:'inline-block'}}/> Docker pobiera warstwy obrazu z rejestru…</>}
+              {pullJob.status === 'running' && <><span className="dot pulse" style={{display:'inline-block'}}/> Docker pobiera obraz, a potem odtwarza kontenery, które go używają…</>}
               {pullJob.status === 'ok' && <>✓ Obraz {pullJob.image} jest aktualny na serwerze</>}
               {pullJob.status === 'error' && <>✗ Nie udało się pobrać obrazu</>}
             </div>
+            {pullJob.status === 'ok' && (
+              <div style={{marginBottom:12}}>
+                <div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:6}}>Kontenery z tego obrazu</div>
+                {(pullJob.containers || []).length === 0
+                  ? <div className="dim" style={{fontSize:'var(--fs-sm)'}}>Żaden kontener nie wymagał aktualizacji (brak kontenerów z tego obrazu albo już działają na najnowszej wersji).</div>
+                  : pullJob.containers.map(c => (
+                    <div key={c.name} className="row" style={{gap:8,alignItems:'center',flexWrap:'wrap',padding:'4px 0',fontSize:'var(--fs-sm)'}}>
+                      <span className={'badge ' + (c.status === 'updated' ? 'ok' : 'err')}>{c.status === 'updated' ? 'zaktualizowany' : 'błąd'}</span>
+                      <span className="mono" style={{fontWeight:500,whiteSpace:'nowrap'}}>{c.name}</span>
+                      <span className="dim">{c.method === 'compose' ? 'stos Compose' : 'odtworzony z tymi samymi ustawieniami'}</span>
+                      {c.error && <div role="alert" style={{color:'var(--err)',flexBasis:'100%'}}>{c.error}</div>}
+                    </div>))}
+              </div>
+            )}
             {pullJob.output && (
               <pre className="mono" style={{margin:0,padding:'10px 12px',maxHeight:320,overflow:'auto',whiteSpace:'pre-wrap',overflowWrap:'anywhere',
                 fontSize:'var(--fs-xs)',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6}}>{pullJob.output}</pre>
