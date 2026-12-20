@@ -50,6 +50,7 @@ type BackupJob struct {
 	KeepWeekly  int  `json:"keep_weekly"`
 	KeepMonthly int  `json:"keep_monthly"`
 	Notify      bool `json:"notify"`
+	RestoreTest string `json:"restore_test"` // weekly | monthly | off ("" = weekly)
 
 	HasPassword  bool `json:"has_password"`
 	HasSecretKey bool `json:"has_secret_key"`
@@ -238,6 +239,13 @@ func validateBackupJob(j *BackupJob, existing []BackupJob) error {
 	}
 	for _, k := range []int{j.KeepDaily, j.KeepWeekly, j.KeepMonthly} {
 		if k < 0 || k > 1000 { return fmt.Errorf("liczba przechowywanych kopii: od 0 do 1000") }
+	}
+	switch j.RestoreTest {
+	case "":
+		j.RestoreTest = "weekly"
+	case "weekly", "monthly", "off":
+	default:
+		return fmt.Errorf("test odtwarzania: co tydzień, co miesiąc albo wyłączony")
 	}
 	return nil
 }
@@ -480,6 +488,7 @@ func (s *Server) startDataProtection() {
 		encryptionTick()
 		selfUpdateTick()
 		spaceTick()
+		restoreTestTick()
 		<-t.C
 	}
 }
@@ -503,7 +512,7 @@ func (s *Server) handleBackupJobs(w http.ResponseWriter, r *http.Request) {
 		st := readBackupStates()
 		backupMu.Unlock()
 		pub, _ := os.ReadFile(backupKeyFile + ".pub")
-		jsonOK(w, map[string]any{"jobs": out, "state": st, "installed": isInstalled("restic"), "ssh_key": strings.TrimSpace(string(pub))})
+		jsonOK(w, map[string]any{"jobs": out, "state": st, "restore_tests": readRestoreTestStates(), "installed": isInstalled("restic"), "ssh_key": strings.TrimSpace(string(pub))})
 	case http.MethodPost:
 		var j BackupJob
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&j); err != nil {
@@ -553,12 +562,14 @@ func (s *Server) handleBackupJobItem(w http.ResponseWriter, r *http.Request) {
 	j, ok := findBackupJob(id)
 	if !ok { jsonErr(w, "nie ma takiego zadania", http.StatusNotFound); return }
 	method := map[string]string{"": http.MethodDelete, "run": http.MethodPost, "cancel": http.MethodPost, "restore": http.MethodPost,
-		"check": http.MethodPost, "snapshots": http.MethodGet, "log": http.MethodGet}
+		"check": http.MethodPost, "snapshots": http.MethodGet, "log": http.MethodGet,
+		"restore-test": http.MethodPost, "restore-test-cancel": http.MethodPost, "restore-test-log": http.MethodGet}
 	if m, known := method[action]; !known || m != r.Method { jsonErr(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	switch action {
 	case "":
 		backupMu.Lock()
 		if _, busy := backupRunning[id]; busy { backupMu.Unlock(); jsonErr(w, "kopia trwa — najpierw ją przerwij", http.StatusConflict); return }
+		if _, busy := restoreTestRunning[id]; busy { backupMu.Unlock(); jsonErr(w, "trwa test odtwarzania — najpierw go przerwij", http.StatusConflict); return }
 		jobs := readBackupJobs()
 		kept := []BackupJob{}
 		for _, x := range jobs {
@@ -570,7 +581,24 @@ func (s *Server) handleBackupJobItem(w http.ResponseWriter, r *http.Request) {
 		writeBackupStates(st)
 		backupMu.Unlock()
 		if err != nil { jsonErr(w, err.Error(), http.StatusInternalServerError); return }
+		deleteRestoreTestState(id)
 		jsonOK(w, map[string]string{"status": "ok"})
+	case "restore-test":
+		if !isInstalled("restic") { jsonErr(w, "restic nie jest zainstalowany", http.StatusConflict); return }
+		if !startRestoreTest(j, "ręcznie") { jsonErr(w, "test odtwarzania już trwa", http.StatusConflict); return }
+		jsonOK(w, map[string]string{"status": "started"})
+	case "restore-test-cancel":
+		backupMu.Lock()
+		cancel, busy := restoreTestRunning[id]
+		backupMu.Unlock()
+		if !busy { jsonErr(w, "test nie trwa", http.StatusConflict); return }
+		cancel()
+		jsonOK(w, map[string]string{"status": "ok"})
+	case "restore-test-log":
+		b, err := os.ReadFile(filepath.Join(backupLogDir, "backup-"+id+"-restore-test.log"))
+		if err != nil { jsonOK(w, map[string]string{"log": ""}); return }
+		if len(b) > 256<<10 { b = b[len(b)-256<<10:] }
+		jsonOK(w, map[string]string{"log": string(b)})
 	case "run":
 		if !isInstalled("restic") { jsonErr(w, "restic nie jest zainstalowany", http.StatusConflict); return }
 		if !startBackupRun(j, "ręcznie") { jsonErr(w, "ta kopia już trwa", http.StatusConflict); return }

@@ -133,7 +133,7 @@ var auditVerbs = map[string]string{
 	"service": "Sterowanie usługą", "service-control": "Sterowanie usługą", "autoremove": "Usunięcie zbędnych pakietów",
 	"quarantine": "Kwarantanna", "realtime": "Ochrona w czasie rzeczywistym", "rules": "Reguły", "channels": "Kanały",
 	"jobs": "Zadania", "sshkey": "Klucz SSH", "test": "Test", "freshclam": "Aktualizacja sygnatur", "snapshots": "Migawki",
-	"scrub": "Scrub", "auto": "Automatyzacja", "firewall": "Zapora", "dhcp": "DHCP", "dns": "DNS", "peers": "Klienci",
+	"scrub": "Scrub", "restore-test": "Test odtwarzania kopii", "restore-test-cancel": "Przerwanie testu odtwarzania", "auto": "Automatyzacja", "firewall": "Zapora", "dhcp": "DHCP", "dns": "DNS", "peers": "Klienci",
 	"exports": "Eksporty", "routes": "Trasy", "certificates": "Certyfikaty", "simulate": "Symulacja", "isos": "Obrazy ISO",
 	"iso-download": "Pobranie ISO", "template-deploy": "Wdrożenie szablonu", "compose": "Compose", "compose-file": "Plik compose",
 	"networks": "Sieci", "workspace": "Projekt", "accounts": "Konta", "aliases": "Aliasy", "domains": "Domeny", "queue": "Kolejka",

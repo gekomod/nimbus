@@ -400,7 +400,7 @@ func (r *healthReport) storage(prev map[string]smartCounters) reportSection {
 func (r *healthReport) protection() reportSection {
 	sec := reportSection{Title: "Kopie zapasowe i migawki", Icon: "🗄️"}
 	now := reportNow()
-	states := readBackupStates()
+	states, tstates := readBackupStates(), readRestoreTestStates()
 	for _, j := range readBackupJobs() {
 		if !j.Enabled {
 			continue
@@ -430,6 +430,25 @@ func (r *healthReport) protection() reportSection {
 			r.add(&sec, "warn", name+": ostatnia udana "+plAgo(now.Sub(st.LastOK))+" — harmonogram się nie wykonuje?")
 		case !st.LastOK.IsZero():
 			r.add(&sec, "ok", name+": OK, ostatnia "+st.LastOK.In(now.Location()).Format("02.01 15:04"))
+		}
+		// test odtwarzania (tylko gdy kopia kiedykolwiek się udała — inaczej nie ma czego testować)
+		if period := restoreTestPeriod(j); period > 0 && !st.LastOK.IsZero() {
+			t := tstates[j.ID]
+			tname := "Test odtwarzania „" + j.Name + "”"
+			switch {
+			case t.Status == "error":
+				r.add(&sec, "crit", tname+": "+t.Message)
+			case t.Status == "warn" && now.Sub(t.Finished) < 2*period:
+				r.add(&sec, "warn", tname+": "+t.Message)
+			case !t.LastOK.IsZero() && now.Sub(t.LastOK) <= period+2*24*time.Hour:
+				r.add(&sec, "ok", tname+": "+t.Message)
+			case now.Sub(st.LastOK) > 2*24*time.Hour && now.Sub(t.Started) > period+2*24*time.Hour:
+				last := "jeszcze ani razu"
+				if !t.LastOK.IsZero() {
+					last = "ostatni udany " + plAgo(now.Sub(t.LastOK))
+				}
+				r.add(&sec, "warn", tname+": "+last+" — panel testuje w nocy między 4:00 a 6:00, gdy serwer jest włączony")
+			}
 		}
 	}
 	rstates := readReplStates()
