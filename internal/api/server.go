@@ -680,6 +680,7 @@ func (s *Server) routes() {
 
 	// Metryki historyczne
 	a("/api/metrics", s.handleMetrics)
+	a("/api/history", s.handleHistory)
 
 	// Alert fire (dla startup.go)
 	a("/api/notifications/fire", s.handleNotifFire)

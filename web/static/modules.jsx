@@ -12,6 +12,7 @@ const MODULE_META = {
   encryption: { icon:'🔒', desc:'Foldery szyfrowane hasłem' },
   maintenance: { icon:'🩺', desc:'Testy SMART i scrub według harmonogramu' },
   panelusers: { icon:'👤', desc:'Dostęp do plików w panelu dla zwykłych użytkowników' },
+  history: { icon:'📈', desc:'Wykresy z 30 dni i prognoza zapełnienia pul' },
   selfupdate: { icon:'🔄', desc:'Aktualizacja panelu z GitHuba z powrotem do poprzedniej wersji' },
   audit: { icon:'🧾', desc:'Kto, kiedy i co zmienił w panelu' },
   weeklyreport: { icon:'📊', desc:'Cotygodniowe podsumowanie stanu serwera' },

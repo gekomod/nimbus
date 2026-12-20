@@ -79,7 +79,7 @@ const SelfUpdate = () => {
   };
 
   if (error) return <div className="card"><div className="card-body" style={{ color: 'var(--err)' }}>Nie udało się wczytać: {error}</div></div>;
-  if (!d) return <div className="card"><div className="card-body" style={{ color: 'var(--fg-3)' }}>Wczytywanie…</div></div>;
+  if (!d) return <div className="card"><div className="card-body" style={{ color: 'var(--fg-dim)' }}>Wczytywanie…</div></div>;
 
   const info = d.info, st = d.state;
   const stageIdx = st ? SU_STAGES.findIndex(([k]) => k === st.stage) : -1;
@@ -100,7 +100,7 @@ const SelfUpdate = () => {
               })}
               {st?.stage === 'rollback' && <span className="badge err">↩ Przywracanie poprzedniej wersji</span>}
             </div>
-            <div style={{ fontSize: 'var(--fs-sm)', color: 'var(--fg-3)', marginTop: 10 }}>{st?.from && st?.to ? `${st.from} → ${st.to}` : ''} Możesz zamknąć tę kartę — aktualizacja działa na serwerze niezależnie od przeglądarki.</div>
+            <div style={{ fontSize: 'var(--fs-sm)', color: 'var(--fg-dim)', marginTop: 10 }}>{st?.from && st?.to ? `${st.from} → ${st.to}` : ''} Możesz zamknąć tę kartę — aktualizacja działa na serwerze niezależnie od przeglądarki.</div>
           </div>
         </div>
       )}
@@ -145,12 +145,12 @@ const SelfUpdate = () => {
           )}
           {d.source_dir && info && (<>
             <table className="table" style={{ fontSize: 'var(--fs-sm)' }}><tbody>
-              <tr><td style={{ width: 180, color: 'var(--fg-3)' }}>Zainstalowana</td><td>{info.current ? <><code>{info.current.hash}</code> {info.current.subject} <span style={{ color: 'var(--fg-3)' }}>· {suDate(info.current.date)}</span></> : '—'}{d.version && d.version !== 'dev' ? <span style={{ color: 'var(--fg-3)' }}> · {d.version}</span> : ''}</td></tr>
-              <tr><td style={{ color: 'var(--fg-3)' }}>Na GitHubie ({info.branch})</td><td>{info.remote ? <><code>{info.remote.hash}</code> {info.remote.subject} <span style={{ color: 'var(--fg-3)' }}>· {suDate(info.remote.date)}</span></> : '—'}</td></tr>
-              <tr><td style={{ color: 'var(--fg-3)' }}>Źródła</td><td><code>{d.source_dir}</code></td></tr>
+              <tr><td style={{ width: 180, color: 'var(--fg-dim)' }}>Zainstalowana</td><td>{info.current ? <><code>{info.current.hash}</code> {info.current.subject} <span style={{ color: 'var(--fg-dim)' }}>· {suDate(info.current.date)}</span></> : '—'}{d.version && d.version !== 'dev' ? <span style={{ color: 'var(--fg-dim)' }}> · {d.version}</span> : ''}</td></tr>
+              <tr><td style={{ color: 'var(--fg-dim)' }}>Na GitHubie ({info.branch})</td><td>{info.remote ? <><code>{info.remote.hash}</code> {info.remote.subject} <span style={{ color: 'var(--fg-dim)' }}>· {suDate(info.remote.date)}</span></> : '—'}</td></tr>
+              <tr><td style={{ color: 'var(--fg-dim)' }}>Źródła</td><td><code>{d.source_dir}</code></td></tr>
             </tbody></table>
             {info.git_error && <div style={{ color: 'var(--err)', fontSize: 'var(--fs-sm)' }}>{info.git_error}</div>}
-            {!info.git_error && info.behind === 0 && info.ahead === 0 && <div><span className="badge ok">✓ Masz najnowszą wersję</span> <span style={{ fontSize: 'var(--fs-sm)', color: 'var(--fg-3)' }}>{d.settings?.last_check && !d.settings.last_check.startsWith('0001') ? `sprawdzono ${suDate(d.settings.last_check)}` : 'kliknij „Sprawdź teraz”, żeby pobrać informacje z GitHuba'}</span></div>}
+            {!info.git_error && info.behind === 0 && info.ahead === 0 && <div><span className="badge ok">✓ Masz najnowszą wersję</span> <span style={{ fontSize: 'var(--fs-sm)', color: 'var(--fg-dim)' }}>{d.settings?.last_check && !d.settings.last_check.startsWith('0001') ? `sprawdzono ${suDate(d.settings.last_check)}` : 'kliknij „Sprawdź teraz”, żeby pobrać informacje z GitHuba'}</span></div>}
             {info.dirty.length > 0 && <div style={{ color: 'var(--warn, #b7791f)', fontSize: 'var(--fs-sm)' }}>W źródłach są lokalne zmiany ({info.dirty.length} plików) — aktualizacja z panelu jest wyłączona, żeby ich nie nadpisać. Zatwierdź je albo cofnij: <code>git -C {d.source_dir} stash</code></div>}
             {info.ahead > 0 && <div style={{ color: 'var(--warn, #b7791f)', fontSize: 'var(--fs-sm)' }}>Źródła mają {info.ahead} lokalnych commitów, których nie ma na GitHubie — aktualizuj ręcznie.</div>}
             {!d.systemd_run && <div style={{ color: 'var(--err)', fontSize: 'var(--fs-sm)' }}>Brak systemd-run — aktualizacja z panelu niedostępna; użyj <code>sudo bash update.sh</code>.</div>}
@@ -160,14 +160,14 @@ const SelfUpdate = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 280, overflow: 'auto' }}>
                   {info.commits.map(c => (
                     <div key={c.hash} style={{ display: 'flex', gap: 10, fontSize: 'var(--fs-sm)' }}>
-                      <code style={{ color: 'var(--fg-3)' }}>{c.hash}</code><span style={{ flex: 1 }}>{c.subject}</span><span style={{ color: 'var(--fg-3)', whiteSpace: 'nowrap' }}>{suDate(c.date)}</span>
+                      <code style={{ color: 'var(--fg-dim)' }}>{c.hash}</code><span style={{ flex: 1 }}>{c.subject}</span><span style={{ color: 'var(--fg-dim)', whiteSpace: 'nowrap' }}>{suDate(c.date)}</span>
                     </div>
                   ))}
                 </div>
               </div>
             )}
           </>)}
-          {d.source_dir && !info && <div style={{ color: 'var(--fg-3)' }}>{running || waitingRestart ? 'Informacje o wersji pojawią się po zakończeniu aktualizacji.' : 'Wczytywanie informacji o wersji…'}</div>}
+          {d.source_dir && !info && <div style={{ color: 'var(--fg-dim)' }}>{running || waitingRestart ? 'Informacje o wersji pojawią się po zakończeniu aktualizacji.' : 'Wczytywanie informacji o wersji…'}</div>}
         </div>
       </div>
 
@@ -178,7 +178,7 @@ const SelfUpdate = () => {
             <input type="checkbox" checked={!!d.settings?.auto_check} disabled={!!busy} onChange={e => toggleAuto(e.target.checked)} />
             Sprawdzaj raz dziennie i powiadamiaj o nowej wersji (panel nie aktualizuje się sam)
           </label>
-          <div style={{ color: 'var(--fg-3)' }}>
+          <div style={{ color: 'var(--fg-dim)' }}>
             Jak to działa: przed aktualizacją panel robi kopię obecnych plików, potem wczytuje nowe źródła, kompiluje je i uruchamia.
             Jeśli kompilacja się nie uda albo nowa wersja nie wstanie w ciągu minuty, wraca poprzednia wersja i dostaniesz powiadomienie.
             Konfiguracja i dane nie są ruszane (instalator i tak robi ich kopię w /var/backups).

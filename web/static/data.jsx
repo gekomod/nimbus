@@ -76,6 +76,7 @@ window.NAV = [
     { id: "processes", label: "Procesy",          icon: "process" },
     { id: "smart",     label: "S.M.A.R.T.",       icon: "thermometer", badgeAlert: "2" },
     { id: "temps",     label: "Temperatury",      icon: "thermometer" },
+    { id: "history",   label: "Historia (30 dni)", icon: "dashboard" },
     { id: "ipmi",      label: "IPMI / Czujniki",  icon: "cpu" },
     { id: "terminal",  label: "Terminal",         icon: "terminal" },
     { id: "hardware",  label: "Sprzęt",           icon: "cpu"      },

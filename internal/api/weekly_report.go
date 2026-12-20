@@ -205,6 +205,12 @@ func (r *healthReport) storage(prev map[string]smartCounters) reportSection {
 				level = "warn"
 				notes = append(notes, "zajętość powyżej 80% — ZFS zwalnia przy zapełnieniu")
 			}
+			if fc, ok := histForecastFor("zfs:" + f[0]); ok && fc.DaysLeft != nil && !fc.Uncertain {
+				notes = append(notes, "przy obecnym tempie zapełni się za "+plTimeLeft(*fc.DaysLeft))
+				if *fc.DaysLeft < 60 && level == "ok" {
+					level = "warn"
+				}
+			}
 			st, _ := reportRun("zpool", "status", f[0])
 			scan := parseZpoolScan(st)
 			scrub := "scrub: " + scan

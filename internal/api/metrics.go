@@ -75,6 +75,8 @@ func collectMetricSample() {
 		DiskPcts: diskPcts,
 	}
 
+	histAddMinute(cpuPct, memPct, load[0]) // historia 30 dni (history.go)
+
 	metricsMu.Lock()
 	metricsData = append(metricsData, sample)
 	// Ogranicz do maxSamples
