@@ -148,10 +148,25 @@ must() { local desc="$1"; run "$@" || die "$desc — nie powiodło się"; }
 
 # ── Moduły do wyboru ───────────────────────────────────────────────────────────
 # Pakiety rozdzielone spacją; "a|b" = pierwszy dostępny w repozytorium.
-COMPONENTS=(docker kvm samba nfs ftp ups clamav mail wireguard openvpn firewall dnsmasq zfs sensors downloads)
+# Dwa ekrany wyboru: najpierw magazyn i systemy plików, potem usługi.
+STORAGE_COMPONENTS=(zfs bcache mdadm lvm btrfs xfs luks cifs ntfs exfat)
+SERVICE_COMPONENTS=(docker kvm samba nfs ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq sensors ipmi downloads)
+COMPONENTS=("${STORAGE_COMPONENTS[@]}" "${SERVICE_COMPONENTS[@]}")
 declare -A C_LABEL C_PKGS C_CHECK C_DEF
+# ── Magazyn i systemy plików ──
+C_LABEL[zfs]="ZFS — pule, snapshoty, RAID-Z";        C_PKGS[zfs]="zfsutils-linux";                   C_CHECK[zfs]=zfs;            C_DEF[zfs]=off
+C_LABEL[bcache]="bcache — cache SSD dla dysków HDD"; C_PKGS[bcache]="bcache-tools";                  C_CHECK[bcache]=make-bcache; C_DEF[bcache]=off
+C_LABEL[mdadm]="RAID programowy (mdadm)";            C_PKGS[mdadm]="mdadm";                          C_CHECK[mdadm]=mdadm;        C_DEF[mdadm]=off
+C_LABEL[lvm]="LVM — woluminy logiczne";              C_PKGS[lvm]="lvm2";                             C_CHECK[lvm]=lvm;            C_DEF[lvm]=off
+C_LABEL[btrfs]="Btrfs";                              C_PKGS[btrfs]="btrfs-progs";                    C_CHECK[btrfs]=mkfs.btrfs;   C_DEF[btrfs]=off
+C_LABEL[xfs]="XFS";                                  C_PKGS[xfs]="xfsprogs";                         C_CHECK[xfs]=mkfs.xfs;       C_DEF[xfs]=off
+C_LABEL[luks]="Szyfrowanie dysków LUKS (cryptsetup)"; C_PKGS[luks]="cryptsetup";                     C_CHECK[luks]=cryptsetup;    C_DEF[luks]=off
+C_LABEL[cifs]="Montowanie udziałów SMB/CIFS";        C_PKGS[cifs]="cifs-utils";                      C_CHECK[cifs]=mount.cifs;    C_DEF[cifs]=on
+C_LABEL[ntfs]="Dyski NTFS (Windows)";                C_PKGS[ntfs]="ntfs-3g";                         C_CHECK[ntfs]=ntfs-3g;       C_DEF[ntfs]=on
+C_LABEL[exfat]="Dyski exFAT (pendrive, karty)";      C_PKGS[exfat]="exfatprogs|exfat-utils";         C_CHECK[exfat]=mkfs.exfat;   C_DEF[exfat]=on
+# ── Usługi ──
 C_LABEL[docker]="Docker + Compose";                  C_PKGS[docker]="docker.io docker-compose-v2|docker-compose";   C_CHECK[docker]=docker;      C_DEF[docker]=on
-C_LABEL[kvm]="Maszyny wirtualne KVM + noVNC";        C_PKGS[kvm]="qemu-kvm|qemu-system-x86|qemu-system-arm libvirt-daemon-system libvirt-clients virtinst novnc websockify"; C_CHECK[kvm]=virsh; C_DEF[kvm]=off
+C_LABEL[kvm]="Maszyny wirtualne KVM + noVNC";        C_PKGS[kvm]="qemu-kvm|qemu-system-x86|qemu-system-arm qemu-utils libvirt-daemon-system libvirt-clients virtinst novnc websockify"; C_CHECK[kvm]=virsh; C_DEF[kvm]=off
 C_LABEL[samba]="Udziały Windows (Samba)";            C_PKGS[samba]="samba smbclient";                C_CHECK[samba]=smbd;         C_DEF[samba]=on
 C_LABEL[nfs]="Udziały NFS";                          C_PKGS[nfs]="nfs-kernel-server nfs-common";     C_CHECK[nfs]=exportfs;       C_DEF[nfs]=on
 C_LABEL[ftp]="Serwer FTP (vsftpd)";                  C_PKGS[ftp]="vsftpd";                           C_CHECK[ftp]=vsftpd;         C_DEF[ftp]=off
@@ -161,12 +176,13 @@ C_LABEL[mail]="Poczta (Postfix + Dovecot)";          C_PKGS[mail]="postfix dovec
 C_LABEL[wireguard]="VPN WireGuard";                  C_PKGS[wireguard]="wireguard-tools qrencode";   C_CHECK[wireguard]=wg;       C_DEF[wireguard]=off
 C_LABEL[openvpn]="VPN OpenVPN";                      C_PKGS[openvpn]="openvpn easy-rsa";             C_CHECK[openvpn]=openvpn;    C_DEF[openvpn]=off
 C_LABEL[firewall]="Zapora UFW";                      C_PKGS[firewall]="ufw";                         C_CHECK[firewall]=ufw;       C_DEF[firewall]=off
+C_LABEL[fail2ban]="Fail2ban — blokada ataków na hasła"; C_PKGS[fail2ban]="fail2ban";               C_CHECK[fail2ban]=fail2ban-client; C_DEF[fail2ban]=on
 C_LABEL[dnsmasq]="DHCP/DNS (dnsmasq)";               C_PKGS[dnsmasq]="dnsmasq";                      C_CHECK[dnsmasq]=dnsmasq;    C_DEF[dnsmasq]=off
-C_LABEL[zfs]="System plików ZFS";                    C_PKGS[zfs]="zfsutils-linux";                   C_CHECK[zfs]=zfs;            C_DEF[zfs]=off
 C_LABEL[sensors]="Czujniki temperatur (lm-sensors)"; C_PKGS[sensors]="lm-sensors";                   C_CHECK[sensors]=sensors;    C_DEF[sensors]=on
+C_LABEL[ipmi]="IPMI / BMC serwera (ipmitool)";       C_PKGS[ipmi]="ipmitool";                        C_CHECK[ipmi]=ipmitool;      C_DEF[ipmi]=off
 C_LABEL[downloads]="Download Center (ffmpeg, aria2, yt-dlp)"; C_PKGS[downloads]="ffmpeg wget aria2"; C_CHECK[downloads]=aria2c; C_DEF[downloads]=off
 
-is_installed() { command -v "${C_CHECK[$1]}" &>/dev/null || [ -x "/usr/sbin/${C_CHECK[$1]}" ]; }
+is_installed() { command -v "${C_CHECK[$1]}" &>/dev/null || [ -x "/usr/sbin/${C_CHECK[$1]}" ] || [ -x "/sbin/${C_CHECK[$1]}" ]; }
 
 # ── Argumenty ──────────────────────────────────────────────────────────────────
 MODE=""            # install | update | quick
@@ -198,9 +214,13 @@ Log instalacji: $LOG
 EOF
 }
 list_packages() {
-    echo "Dostępne moduły:"
     local c
-    for c in "${COMPONENTS[@]}"; do
+    echo "Magazyn i systemy plików:"
+    for c in "${STORAGE_COMPONENTS[@]}"; do
+        printf "  %-10s %-42s %s\n" "$c" "${C_LABEL[$c]}" "$(is_installed "$c" && echo '(zainstalowany)' || true)"
+    done
+    echo "Usługi:"
+    for c in "${SERVICE_COMPONENTS[@]}"; do
         printf "  %-10s %-42s %s\n" "$c" "${C_LABEL[$c]}" "$(is_installed "$c" && echo '(zainstalowany)' || true)"
     done
 }
@@ -292,6 +312,47 @@ choose_mode() {
 }
 
 SELECTED=()
+# pick_components TYTUŁ OPIS id… — jeden ekran wyboru; zmienia tablicę "on"
+# funkcji choose_packages (bash: zasięg dynamiczny).
+pick_components() {
+    local title="$1" desc="$2"; shift 2
+    local ids=("$@") c
+    if [ "$HAS_WHIPTAIL" = "1" ]; then
+        local items=() lbl out hint
+        for c in "${ids[@]}"; do
+            lbl="${C_LABEL[$c]}"; is_installed "$c" && lbl+="  [zainstalowany]"
+            items+=("$c" "$lbl" "$([ -n "${on[$c]:-}" ] && echo ON || echo OFF)")
+        done
+        if [ "$MODE" = "install" ]; then hint="$desc"
+        else hint="$desc Zainstalowane są już zaznaczone."; fi
+        out=$(whiptail --title "$title" --separate-output --ok-button "Dalej" --cancel-button "Anuluj" \
+            --checklist "$hint\nSpacja — zaznacz/odznacz, Tab — przyciski, Enter — dalej.\nOdznaczenie zainstalowanego modułu go nie usuwa." \
+            25 78 15 "${items[@]}" 3>&1 1>&2 2>&3 </dev/tty) || { clear; echo "Anulowano."; exit 0; }
+        for c in "${ids[@]}"; do unset "on[$c]"; done
+        while IFS= read -r c; do [ -n "$c" ] && on[$c]=1; done <<<"$out"
+    else
+        # Menu tekstowe: numery przełączają moduły, Enter kończy wybór.
+        local ans n i mark
+        while true; do
+            echo ""; echo "  $title — wpisz numery (np. 1 4 7), aby zaznaczyć/odznaczyć; Enter — dalej:"
+            i=1
+            for c in "${ids[@]}"; do
+                mark=" "; [ -n "${on[$c]:-}" ] && mark="x"
+                printf "   %2d) [%s] %-42s %s\n" "$i" "$mark" "${C_LABEL[$c]}" "$(is_installed "$c" && echo '✓ zainstalowany' || true)"
+                i=$((i + 1))
+            done
+            read -r -p "  > " ans </dev/tty || ans=""
+            [ -z "$ans" ] && break
+            for n in $ans; do
+                if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#ids[@]}" ]; then
+                    c="${ids[$((n - 1))]}"
+                    if [ -n "${on[$c]:-}" ]; then unset "on[$c]"; else on[$c]=1; fi
+                fi
+            done
+        done
+    fi
+}
+
 choose_packages() {
     SELECTED=()
     local c p
@@ -315,45 +376,10 @@ choose_packages() {
         elif [ "$MODE" = "install" ] && [ "${C_DEF[$c]}" = on ]; then on[$c]=1; fi
     done
     if [ "$INTERACTIVE" = "1" ]; then
-        if [ "$HAS_WHIPTAIL" = "1" ]; then
-            local items=() lbl out title hint
-            for c in "${COMPONENTS[@]}"; do
-                lbl="${C_LABEL[$c]}"; is_installed "$c" && lbl+="  [zainstalowany]"
-                items+=("$c" "$lbl" "$([ -n "${on[$c]:-}" ] && echo ON || echo OFF)")
-            done
-            if [ "$MODE" = "install" ]; then
-                title="Moduły do zainstalowania"
-                hint="Zaznacz moduły, które chcesz zainstalować."
-            else
-                title="Moduły — co doinstalować"
-                hint="Zainstalowane moduły są już zaznaczone. Zaznacz to, co chcesz doinstalować."
-            fi
-            out=$(whiptail --title "$title" --separate-output --ok-button "Dalej" --cancel-button "Anuluj" \
-                --checklist "$hint\nSpacja — zaznacz/odznacz, Tab — przyciski, Enter — dalej.\nOdznaczenie zainstalowanego modułu go nie usuwa." \
-                25 78 15 "${items[@]}" 3>&1 1>&2 2>&3 </dev/tty) || { clear; echo "Anulowano."; exit 0; }
-            on=()
-            while IFS= read -r c; do [ -n "$c" ] && on[$c]=1; done <<<"$out"
-        else
-            # Menu tekstowe: numery przełączają moduły, Enter kończy wybór.
-            local ans n i mark
-            while true; do
-                echo ""; echo "  Moduły — wpisz numery (np. 1 4 7), aby zaznaczyć/odznaczyć; Enter — dalej:"
-                i=1
-                for c in "${COMPONENTS[@]}"; do
-                    mark=" "; [ -n "${on[$c]:-}" ] && mark="x"
-                    printf "   %2d) [%s] %-42s %s\n" "$i" "$mark" "${C_LABEL[$c]}" "$(is_installed "$c" && echo '✓ zainstalowany' || true)"
-                    i=$((i + 1))
-                done
-                read -r -p "  > " ans </dev/tty || ans=""
-                [ -z "$ans" ] && break
-                for n in $ans; do
-                    if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#COMPONENTS[@]}" ]; then
-                        c="${COMPONENTS[$((n - 1))]}"
-                        if [ -n "${on[$c]:-}" ]; then unset "on[$c]"; else on[$c]=1; fi
-                    fi
-                done
-            done
-        fi
+        pick_components "Magazyn i systemy plików" \
+            "Wybierz, z jakich technologii dyskowych chcesz korzystać." "${STORAGE_COMPONENTS[@]}"
+        pick_components "Usługi" \
+            "Wybierz usługi i moduły panelu." "${SERVICE_COMPONENTS[@]}"
     fi
     for c in "${COMPONENTS[@]}"; do
         if [ -n "${on[$c]:-}" ]; then SELECTED+=("$c"); fi
@@ -502,13 +528,29 @@ resolve_pkgs() {   # rozwija "a|b" do pierwszego dostępnego pakietu
     echo "${out[@]}"
 }
 if [ "$HAS_APT" = "1" ]; then
-    BASE_PKGS="python3 libpam0g smartmontools hdparm util-linux curl gzip ca-certificates iproute2"
+    # Programy, które panel wywołuje bez względu na wybrane moduły
+    # (logowanie PAM, inwentarz sprzętu, dyski, sieć, harmonogram, zdalne serwery).
+    # "a|b" = pierwszy dostępny w repozytorium.
+    BASE_PKGS="python3 libpam0g whiptail curl gzip ca-certificates openssl iproute2 util-linux
+        smartmontools hdparm nvme-cli sysstat sg3-utils lsscsi ledmon
+        dmidecode pciutils usbutils ethtool mokutil
+        bind9-dnsutils|dnsutils rsync cron at openssh-client sshpass wakeonlan|etherwake"
     [ "$SKIP_BUILD" = "0" ] && BASE_PKGS+=" build-essential libpam0g-dev make"
     MISSING=()
-    for p in $BASE_PKGS; do dpkg -s "$p" &>/dev/null || MISSING+=("$p"); done
+    pkg_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
+    for spec in $BASE_PKGS; do
+        have=0; IFS='|' read -ra alts <<<"$spec"
+        for alt in "${alts[@]}"; do pkg_installed "$alt" && { have=1; break; }; done
+        [ "$have" = "1" ] || MISSING+=("$spec")
+    done
     if [ ${#MISSING[@]} -gt 0 ]; then
         apt_update || warn "apt update nie powiodło się — próbuję z lokalnej listy pakietów"
-        must "Instalacja: ${MISSING[*]}" apt-get install -y -q "${MISSING[@]}"
+        # shellcheck disable=SC2207  # resolve_pkgs zwraca listę rozdzieloną spacjami
+        RESOLVED=($(resolve_pkgs "${MISSING[*]}"))
+        [ ${#RESOLVED[@]} -eq ${#MISSING[@]} ] || warn "Część pakietów bazowych nie jest dostępna w repozytorium — szczegóły w $LOG"
+        if [ ${#RESOLVED[@]} -gt 0 ]; then
+            must "Instalacja: ${RESOLVED[*]}" apt-get install -y -q "${RESOLVED[@]}"
+        fi
     else
         ok "Wszystkie zależności podstawowe są już zainstalowane"
     fi
@@ -530,10 +572,21 @@ if [ ${#TO_INSTALL[@]} -gt 0 ]; then
             pkgs=$(resolve_pkgs "${C_PKGS[$c]}")
             if [ -z "$pkgs" ]; then
                 echo -e "  ${RED}✗${NC}  [$n/${#TO_INSTALL[@]}] ${C_LABEL[$c]} — brak pakietów w repozytorium"
+                if [ "$c" = "zfs" ] && [ "${ID:-}" = "debian" ]; then
+                    warn "ZFS na Debianie wymaga repozytorium 'contrib' (dodaj je w /etc/apt/sources.list i uruchom instalator ponownie)"
+                fi
                 FAILED_COMPONENTS+=("$c"); continue
             fi
             # shellcheck disable=SC2086  # lista pakietów ma się rozdzielić
             if run "[$n/${#TO_INSTALL[@]}] ${C_LABEL[$c]}" apt-get install -y -q $pkgs; then
+                case "$c" in
+                    zfs|bcache)
+                        if modprobe "$c" >>"$LOG" 2>&1; then
+                            echo "$c" > "/etc/modules-load.d/nimbus-$c.conf"
+                        else
+                            warn "${C_LABEL[$c]}: pakiet zainstalowany, ale moduł jądra '$c' się nie załadował (sprawdź Secure Boot / nagłówki jądra)"
+                        fi ;;
+                esac
                 if [ "$c" = "downloads" ] && ! command -v yt-dlp &>/dev/null; then
                     if run "      yt-dlp (oficjalne wydanie)" curl -fsSL -o /usr/local/bin/yt-dlp \
                         https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp; then
