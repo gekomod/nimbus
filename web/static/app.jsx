@@ -230,6 +230,7 @@ const SCREENS = {
   power:     { title: 'Oszczędzanie energii', sub: 'Usypianie dysków · tryb procesora · wyłączanie na noc', comp: () => <window.PowerSaving/>, crumbs: ['nimbus','System','Oszczędzanie energii'] },
   wol:       { title: 'Wake-on-LAN', sub: 'Włączanie komputerów w sieci jednym kliknięciem', comp: () => <window.WakeOnLan/>, crumbs: ['nimbus','Sieć','Wake-on-LAN'] },
   monitor:   { title: 'Monitor dostępności', sub: 'Strony, porty i urządzenia w sieci · alarm, gdy przestaną odpowiadać', comp: () => <window.AvailabilityMonitor/>, crumbs: ['nimbus','Sieć','Monitor dostępności'] },
+  dupes:     { title: 'Duplikaty plików', sub: 'Pliki o identycznej zawartości w kilku miejscach · kopie do kosza', comp: () => <window.DupeFinder/>, crumbs: ['nimbus','Magazyn','Duplikaty plików'] },
   space:     { title: 'Co zajmuje miejsce', sub: 'Foldery i pliki według rozmiaru · co rośnie · kosz', comp: () => <window.SpaceAnalyzer/>, crumbs: ['nimbus','Magazyn','Co zajmuje miejsce'] },
   quotas:    { title: 'Limity miejsca', sub: 'Ile miejsca może zająć użytkownik lub grupa · ZFS', comp: () => <window.Quotas/>, crumbs: ['nimbus','Magazyn','Limity miejsca'] },
   protect:   { title: 'Kopie i snapshoty', sub: 'Kopie zapasowe poza serwer · automatyczne snapshoty ZFS · replikacja', comp: () => <window.DataProtection/>, crumbs: ['nimbus','Magazyn','Kopie i snapshoty'] },

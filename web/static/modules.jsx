@@ -20,6 +20,7 @@ const MODULE_META = {
   power:     { icon:'🔋', desc:'Usypianie dysków, tryb procesora, wyłączanie na noc' },
   wol:       { icon:'⚡', desc:'Wake-on-LAN: budzenie komputerów w sieci' },
   monitor:   { icon:'📡', desc:'Monitor dostępności: strony, porty i ping z alarmem i historią' },
+  dupes:     { icon:'🗂️', desc:'Duplikaty plików: identyczna zawartość w kilku miejscach' },
   space:     { icon:'📦', desc:'Co zajmuje miejsce: rozmiary folderów, największe pliki, co rośnie' },
   quotas:    { icon:'📏', desc:'Limity miejsca dla użytkowników i grup (ZFS)' },
   protect:   { icon:'🛟', desc:'Kopie zapasowe (restic) i automatyczne snapshoty ZFS' },

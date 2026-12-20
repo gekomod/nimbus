@@ -681,6 +681,8 @@ func (s *Server) routes() {
 	a("/api/files/search", s.handleFileSearch)
 	a("/api/monitor", s.handleMonitor)
 	a("/api/wol", s.handleWoL)
+	a("/api/dupes", s.handleDupes)
+	a("/api/dupes/", s.handleDupes)
 	a("/api/wol/", s.handleWoL)
 	a("/api/monitor/", s.handleMonitor)
 	a("/api/files/search/rebuild", s.handleFileSearch)
