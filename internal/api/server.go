@@ -603,6 +603,8 @@ func (s *Server) routes() {
 	a("/api/config-backup", s.handleConfigBackup)
 	a("/api/weekly-report", s.handleWeeklyReport)
 	a("/api/maintenance", s.handleMaintenance)
+	a("/api/pool-disks", s.handlePoolDisks)
+	a("/api/pool-disks/", s.handlePoolDisks)
 	a("/api/maintenance/", s.handleMaintenance)
 	a("/api/weekly-report/", s.handleWeeklyReport)
 	a("/api/config-backup/", s.handleConfigBackup)

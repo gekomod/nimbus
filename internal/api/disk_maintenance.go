@@ -323,7 +323,22 @@ func maintWatchScrubs() {
 		scan := parseZpoolScan(status)
 		prev, seen := st.Scans[pool]
 		st.Scans[pool] = scan
-		if !seen || prev == scan || !strings.HasPrefix(scan, "scrub repaired") {
+		if !seen || prev == scan {
+			continue
+		}
+		if strings.HasPrefix(scan, "resilvered") && strings.Contains(prev, "resilver in progress") {
+			n := 0
+			if m := reportScrubRe.FindStringSubmatch(scan); m != nil {
+				n, _ = strconv.Atoi(m[1])
+			}
+			if n > 0 {
+				maintNotify("Odbudowa puli "+pool+" zakończona z błędami", fmt.Sprintf("Odbudowa (resilver) puli %s skończyła się, ale %d bloków nie dało się odtworzyć. Uszkodzone pliki: zpool status -v %s.", pool, n, pool), "crit")
+			} else {
+				maintNotify("Odbudowa puli "+pool+" zakończona", "Nowy dysk ma już komplet danych — pula znów ma pełną nadmiarowość.", "info")
+			}
+			continue
+		}
+		if !strings.HasPrefix(scan, "scrub repaired") {
 			continue
 		}
 		errorsN := 0

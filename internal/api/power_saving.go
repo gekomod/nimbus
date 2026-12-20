@@ -129,7 +129,7 @@ func listPowerDisks(cfg PowerConfig) []powerDisk {
 		if d.Type != "disk" || !(rota == "true" || rota == "1") || !powerSerialRe.MatchString(d.Serial) {
 			continue // tylko talerzowe HDD; SSD/NVMe nie trzeba usypiać
 		}
-		size, _ := strconv.ParseInt(fmt.Sprint(d.Size), 10, 64)
+		size := anyInt64(d.Size)
 		pd := powerDisk{Name: d.Name, Model: strings.TrimSpace(d.Model), Serial: d.Serial, Size: size, Tran: d.Tran, State: "unknown", Minutes: cfg.Disks[d.Serial]}
 		// hdparm -C nie budzi dysku
 		if s, err := powerRunCmd("hdparm", "-C", "/dev/"+d.Name); err == nil {

@@ -32,6 +32,127 @@ const MtTestCell = ({ t }) => {
     </div>);
 };
 
+
+// ── Dyski w pulach i wymiana dysku ──────────────────────────────────────────
+const mtSize = b => { if (!b) return ''; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1000 && i < 4) { b /= 1000; i++; } return (b >= 10 ? b.toFixed(0) : b.toFixed(1)).replace('.', ',') + ' ' + u[i]; };
+const MT_STATE = { ONLINE: 'ok', AVAIL: 'ok', INUSE: '', DEGRADED: 'err', FAULTED: 'err', UNAVAIL: 'err', REMOVED: 'err', OFFLINE: '' };
+const mtErrs = d => ['read', 'write', 'cksum'].reduce((a, k) => a + (parseInt(d[k], 10) || 0), 0);
+
+const ReplaceDialog = ({ pool, dev, free, onClose, onDone }) => {
+  const [sel, setSel] = React.useState('');
+  const [confirm, setConfirm] = React.useState('');
+  const [overwrite, setOverwrite] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const nd = free.find(f => f.name === sel);
+  const tooSmall = f => dev.size > 0 && f.size < dev.size;
+  const ok = nd && !tooSmall(nd) && confirm === nd.name && (!nd.has_data || overwrite);
+  const go = async () => {
+    setBusy(true); setErr('');
+    try {
+      await mtJSON('/api/pool-disks/replace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pool: pool.name, old: dev.name, new: nd.name, confirm, overwrite }) });
+      window.toast?.success('Wymiana rozpoczęta — trwa odbudowa puli');
+      onDone();
+    } catch (e) { setErr(e.message); setBusy(false); }
+  };
+  const missing = !dev.disk;
+  return (
+    <window.Modal title={`Wymiana dysku w puli ${pool.name}`} sub={dev.label} onClose={busy ? () => {} : onClose} width={620}
+      footer={<><button className="btn sm" disabled={busy} onClick={onClose}>Anuluj</button><button className="btn sm danger" disabled={!ok || busy} onClick={go}>{busy ? 'Uruchamianie…' : 'Wymień dysk'}</button></>}>
+      <div className="col" style={{ gap: 14, fontSize: 'var(--fs-sm)' }}>
+        <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line-strong)', background: 'var(--bg-2)' }}>
+          <div style={{ fontWeight: 500 }}>Wymieniany: {dev.disk ? `/dev/${dev.disk}` : 'dysk niedostępny'} <span className={'badge ' + (MT_STATE[dev.state] || '')}>{dev.state}</span></div>
+          <div className="dim" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>{[dev.model, dev.serial && 'nr seryjny ' + dev.serial, dev.size && (dev.size_guess ? 'ok. ' : '') + mtSize(dev.size)].filter(Boolean).join(' · ') || dev.label}</div>
+          {missing && <div style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>System już nie widzi tego dysku. Wyjmij go (numer seryjny jest w nazwie: <span className="mono">{dev.label}</span>), włóż nowy i wybierz go poniżej.</div>}
+        </div>
+        {dev.no_redundancy && <div style={{ color: 'var(--warn)' }}>⚠️ Ten dysk nie ma kopii nadmiarowej w puli — stary dysk musi działać do końca kopiowania, a jeśli padnie w trakcie, dane z puli przepadną. Najpierw upewnij się, że masz kopię zapasową.</div>}
+        {!missing && !dev.no_redundancy && <div className="dim" style={{ fontSize: 'var(--fs-xs)' }}>Jeśli masz wolne miejsce na nowy dysk, nie wyjmuj starego przed końcem odbudowy — pula zachowa pełną ochronę w trakcie. Stary dysk zostanie odłączony z puli automatycznie.</div>}
+        <div>
+          <div style={{ fontWeight: 500, marginBottom: 6 }}>Nowy dysk</div>
+          {free.length === 0
+            ? <div className="dim">Brak wolnego dysku. Podłącz nowy dysk i odśwież — pokazuję tylko dyski spoza pul, niezamontowane i niebędące dyskiem systemowym.</div>
+            : <div className="col" style={{ gap: 4 }} role="radiogroup" aria-label="Nowy dysk">
+                {free.map(f => (
+                  <label key={f.name} className="row" style={{ gap: 10, alignItems: 'flex-start', padding: '6px 8px', borderRadius: 6, border: '1px solid ' + (sel === f.name ? 'var(--accent)' : 'var(--line)'), cursor: tooSmall(f) ? 'not-allowed' : 'pointer', opacity: tooSmall(f) ? .5 : 1 }}>
+                    <input type="radio" name="newdisk" disabled={tooSmall(f)} checked={sel === f.name} onChange={() => { setSel(f.name); setConfirm(''); setOverwrite(false); }} style={{ marginTop: 3 }} />
+                    <span style={{ flex: 1 }}>
+                      <span className="mono" style={{ fontWeight: 500 }}>/dev/{f.name}</span> · {mtSize(f.size)} · {f.model || '—'}{f.tran === 'usb' ? ' · USB' : ''}
+                      <span className="dim mono" style={{ display: 'block', fontSize: 'var(--fs-xs)' }}>{f.serial}{tooSmall(f) ? ' — za mały' : f.has_data ? ' — zawiera dane: ' + f.detail : ''}</span>
+                    </span>
+                  </label>))}
+              </div>}
+        </div>
+        {nd && <>
+          {nd.has_data && <label className="row" style={{ gap: 8, alignItems: 'flex-start', color: 'var(--warn)', cursor: 'pointer' }}>
+            <input type="checkbox" checked={overwrite} onChange={e => setOverwrite(e.target.checked)} style={{ marginTop: 3 }} />
+            <span>Dysk /dev/{nd.name} zawiera dane ({nd.detail}). Rozumiem, że zostaną bezpowrotnie skasowane.</span></label>}
+          <label className="col" style={{ gap: 4 }}>
+            <span>Żeby potwierdzić, wpisz nazwę nowego dysku: <b className="mono">{nd.name}</b></span>
+            <input value={confirm} onChange={e => setConfirm(e.target.value.trim())} aria-label="Potwierdź nazwę nowego dysku" autoComplete="off"
+              style={{ background: 'var(--bg-2)', border: '1px solid var(--line-strong)', borderRadius: 5, padding: '6px 9px', color: 'var(--fg)', fontFamily: 'var(--font-mono)', width: 200 }} />
+          </label>
+        </>}
+        {err && <div role="alert" style={{ color: 'var(--err)' }}>{err}</div>}
+      </div>
+    </window.Modal>
+  );
+};
+
+const PoolDisks = () => {
+  const [data, setData] = React.useState(null);
+  const [error, setError] = React.useState('');
+  const [repl, setRepl] = React.useState(null);
+  const load = React.useCallback(async () => {
+    try { setData(await mtJSON('/api/pool-disks')); setError(''); } catch (e) { setError(e.message); }
+  }, []);
+  const resilvering = !!data?.pools?.some(p => p.resilvering);
+  React.useEffect(() => { load(); const id = setInterval(load, resilvering ? 10000 : 60000); return () => clearInterval(id); }, [load, resilvering]);
+  if (error) return <div className="card"><div className="card-body" role="alert" style={{ color: 'var(--err)' }}>{error}</div></div>;
+  if (!data || !data.zfs || !data.pools.length) return null;
+  return (
+    <div className="card">
+      <div className="card-head"><div>
+        <div className="card-title">Dyski w pulach ZFS</div>
+        <div className="card-sub">Stan każdego dysku i liczniki błędów (odczyt / zapis / sumy kontrolne). Uszkodzony albo wypadający dysk wymienisz tutaj — panel sprawdzi, że nowy jest wolny i wystarczająco duży, a potem odbuduje na nim dane.</div>
+      </div></div>
+      {data.pools.map(p => (
+        <div key={p.name} style={{ borderTop: '1px solid var(--line)' }}>
+          <div className="card-body col" style={{ gap: 6, paddingBottom: 8 }}>
+            <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+              <span className="mono" style={{ fontWeight: 600 }}>{p.name}</span>
+              <span className={'badge ' + (p.state === 'ONLINE' ? 'ok' : 'err')}>{p.state}</span>
+              {p.errors && p.errors !== 'No known data errors' && <span style={{ color: 'var(--err)', fontSize: 'var(--fs-xs)' }}>{p.errors}</span>}
+            </div>
+            {p.resilvering && <div>
+              <div style={{ fontSize: 'var(--fs-sm)' }}>Odbudowa danych na nowym dysku: <b>{p.progress.toFixed(1).replace('.', ',')}%</b>{p.eta ? ` · pozostało ok. ${p.eta}` : ''}</div>
+              <div style={{ height: 6, borderRadius: 3, background: 'var(--line)', marginTop: 4 }}><div style={{ width: p.progress + '%', height: '100%', borderRadius: 3, background: 'var(--accent)' }} /></div>
+              <div className="dim" style={{ fontSize: 'var(--fs-xs)', marginTop: 3 }}>Pula działa normalnie, tylko wolniej. Nie wyjmuj dysków do końca — o zakończeniu dostaniesz powiadomienie.</div>
+            </div>}
+            {!p.resilvering && p.state !== 'ONLINE' && p.status && <div className="dim" style={{ fontSize: 'var(--fs-xs)' }}>{p.status}</div>}
+          </div>
+          <table className="table">
+            <thead><tr><th>Urządzenie</th><th>Dysk</th><th>Stan</th><th title="błędy odczytu / zapisu / sum kontrolnych">Błędy</th><th></th></tr></thead>
+            <tbody>{p.devices.filter(d => d.kind !== 'pool').map((d, i) => (
+              <tr key={i}>
+                <td style={{ paddingLeft: 12 + Math.max(0, d.depth - 1) * 18 }}>
+                  {d.kind === 'section' ? <span className="dim" style={{ fontSize: 'var(--fs-xs)', textTransform: 'uppercase' }}>{{ logs: 'dziennik (log)', cache: 'pamięć podręczna', spares: 'zapasowe', special: 'special', dedup: 'dedup' }[d.name] || d.name}</span>
+                    : d.kind === 'group' ? <span className="mono" style={{ fontWeight: 500 }}>{d.name}</span>
+                    : <span className="mono" style={{ fontSize: 'var(--fs-xs)' }}>{d.label}</span>}
+                </td>
+                <td style={{ fontSize: 'var(--fs-xs)' }}>{d.disk ? <><span className="mono">/dev/{d.disk}</span> · {mtSize(d.size)}<div className="dim">{d.model}{d.serial ? ' · ' + d.serial : ''}</div></> : d.kind === 'disk' ? <span style={{ color: 'var(--err)' }}>{d.note || 'niedostępny'}</span> : ''}</td>
+                <td>{d.state && <span className={'badge ' + (MT_STATE[d.state] ?? '')}>{d.state}</span>}{d.kind === 'disk' && d.note && d.note.startsWith('(') && <span className="dim" style={{ fontSize: 'var(--fs-xs)' }}> {d.note === '(resilvering)' ? 'odbudowa' : d.note}</span>}</td>
+                <td className="mono" style={{ fontSize: 'var(--fs-xs)', color: mtErrs(d) ? 'var(--err)' : 'var(--fg-dim)' }}>{d.kind === 'section' || !d.state ? '' : `${d.read || 0} / ${d.write || 0} / ${d.cksum || 0}`}</td>
+                <td style={{ textAlign: 'right' }}>{d.replaceable && <button className={'btn sm' + (d.state !== 'ONLINE' || mtErrs(d) ? ' primary' : '')} onClick={() => setRepl({ pool: p, dev: d })}>Wymień</button>}</td>
+              </tr>))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+      {repl && <ReplaceDialog pool={repl.pool} dev={repl.dev} free={data.free} onClose={() => setRepl(null)} onDone={() => { setRepl(null); load(); }} />}
+    </div>
+  );
+};
+
 const DiskMaintenance = () => {
   const [data, setData] = React.useState(null);
   const [cfg, setCfg] = React.useState(null);
@@ -73,6 +194,7 @@ const DiskMaintenance = () => {
 
   return (
     <div className="col" style={{ gap: 'var(--gutter)' }}>
+      <PoolDisks />
       <div className="card">
         <div className="card-head"><div>
           <div className="card-title">Testy SMART dysków</div>
