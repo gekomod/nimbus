@@ -474,6 +474,7 @@ func (s *Server) startDataProtection() {
 		dockerAutoTick()
 		quotaTick(time.Now().Unix())
 		powerTick()
+		weeklyReportTick()
 		<-t.C
 	}
 }
