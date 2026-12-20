@@ -56,6 +56,7 @@ import './command-palette.jsx';
 import './screens-kvm.jsx';
 import './screens-kvm-workspace.jsx';
 import './screens-network-detail.jsx';
+import './screens-filesearch.jsx';
 import './screens-filemanager.jsx';
 import './screens-packages.jsx';
 import './screens-optional-apps.jsx';

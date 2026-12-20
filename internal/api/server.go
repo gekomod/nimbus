@@ -682,6 +682,8 @@ func (s *Server) routes() {
 	a("/api/metrics", s.handleMetrics)
 	a("/api/history", s.handleHistory)
 	a("/api/space", s.handleSpace)
+	a("/api/files/search", s.handleFileSearch)
+	a("/api/files/search/rebuild", s.handleFileSearch)
 	a("/api/space/", s.handleSpace)
 
 	// Alert fire (dla startup.go)

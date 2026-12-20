@@ -331,6 +331,8 @@ func (s *Server) scopedHandler(path string) http.HandlerFunc {
 		}
 	case "/api/share-links":
 		return s.handleShareLinks // zakres sprawdza sam handler (scopeFrom)
+	case "/api/files/search":
+		return s.handleFileSearch // wyniki tylko z folderów konta (scopeFrom)
 	}
 	if strings.HasPrefix(p, "/api/share-links/") {
 		return s.handleShareLinks

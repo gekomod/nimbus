@@ -119,7 +119,7 @@ var auditPaths = map[string]string{
 	"/api/totp/setup": "Włączenie logowania dwuetapowego", "/api/totp/disable": "Wyłączenie logowania dwuetapowego",
 	"/api/weekly-report/send": "Wysłanie raportu", "/api/notifications/fire": "Powiadomienie testowe",
 	"/api/bays/locate": "Mruganie diodą dysku", "/api/bays/locate/stop": "Zatrzymanie mrugania diodą", "/api/bays/map": "Mapa kieszeni",
-	"/api/space/scan": "Skan zajętości", "/api/space/cancel": "Przerwanie skanu zajętości",
+	"/api/space/scan": "Skan zajętości", "/api/files/search/rebuild": "Odświeżenie indeksu wyszukiwarki", "/api/space/cancel": "Przerwanie skanu zajętości",
 	"/api/space/trash": "Przeniesienie do kosza", "/api/space/empty-trash": "Opróżnienie kosza", "/api/space/settings": "Zmiana ustawień skanu",
 }
 

@@ -489,6 +489,7 @@ func (s *Server) startDataProtection() {
 		selfUpdateTick()
 		spaceTick()
 		restoreTestTick()
+		searchTick()
 		<-t.C
 	}
 }
