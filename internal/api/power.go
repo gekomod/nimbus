@@ -21,9 +21,14 @@ func (s *Server) handlePowerAction(w http.ResponseWriter, r *http.Request) {
 	if json.NewDecoder(r.Body).Decode(&req) != nil { jsonErr(w,"nieprawidłowe dane",400);return }
 	switch req.Action { case "poweroff", "shutdown", "reboot", "restart", "suspend", "hibernate": default: jsonErr(w,"nieznana akcja zasilania",400);return }
 	jsonOK(w, map[string]string{"status": "ok"})
+	powerActionAsync(req.Action)
+}
+
+// powerActionAsync: wyłączenie/restart po chwili (odpowiedź HTTP zdąży wyjść), z powiadomieniem.
+var powerActionAsync = func(action string) {
 	go func() {
 		time.Sleep(500 * time.Millisecond)
-		switch req.Action {
+		switch action {
 		case "poweroff", "shutdown":
 			cfg := getStartupConfig()
 			if cfg.NotifyShutdown {

@@ -683,6 +683,8 @@ func (s *Server) routes() {
 	a("/api/wol", s.handleWoL)
 	a("/api/dupes", s.handleDupes)
 	a("/api/push", s.handlePush)
+	a("/api/quick-actions", s.handleQuickActions)
+	a("/api/quick-actions/", s.handleQuickActions)
 	a("/api/push/", s.handlePush)
 	a("/api/dupes/", s.handleDupes)
 	a("/api/wol/", s.handleWoL)
