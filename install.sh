@@ -149,14 +149,16 @@ must() { local desc="$1"; run "$@" || die "$desc — nie powiodło się"; }
 # ── Moduły do wyboru ───────────────────────────────────────────────────────────
 # Pakiety rozdzielone spacją; "a|b" = pierwszy dostępny w repozytorium.
 # Dwa ekrany wyboru: najpierw magazyn i systemy plików, potem usługi.
-STORAGE_COMPONENTS=(zfs bcache mdadm backup lvm btrfs xfs luks cifs ntfs exfat)
-SERVICE_COMPONENTS=(docker kvm samba nfs iscsi ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq kea sensors ipmi downloads)
+STORAGE_COMPONENTS=(zfs bcache mdadm backup disktools iostat lvm btrfs xfs luks cifs ntfs exfat)
+SERVICE_COMPONENTS=(docker kvm samba nfs iscsi ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq kea sensors hwinfo sched remote ipmi downloads)
 COMPONENTS=("${STORAGE_COMPONENTS[@]}" "${SERVICE_COMPONENTS[@]}")
 declare -A C_LABEL C_PKGS C_CHECK C_DEF
 # ── Magazyn i systemy plików ──
 C_LABEL[zfs]="ZFS — pule, snapshoty, RAID-Z";        C_PKGS[zfs]="zfsutils-linux";                   C_CHECK[zfs]=zfs;            C_DEF[zfs]=off
 C_LABEL[bcache]="bcache — cache SSD dla dysków HDD"; C_PKGS[bcache]="bcache-tools";                  C_CHECK[bcache]=make-bcache; C_DEF[bcache]=off
 C_LABEL[mdadm]="RAID programowy (mdadm)";            C_PKGS[mdadm]="mdadm";                          C_CHECK[mdadm]=mdadm;        C_DEF[mdadm]=off
+C_LABEL[disktools]="Narzędzia dysków (SMART, NVMe, diody LED, SCSI)"; C_PKGS[disktools]="smartmontools hdparm nvme-cli sg3-utils lsscsi ledmon"; C_CHECK[disktools]=smartctl; C_DEF[disktools]=on
+C_LABEL[iostat]="Statystyki I/O dysków (sysstat)";    C_PKGS[iostat]="sysstat";                       C_CHECK[iostat]=iostat;      C_DEF[iostat]=on
 C_LABEL[backup]="Kopie zapasowe (restic)";            C_PKGS[backup]="restic";                        C_CHECK[backup]=restic;      C_DEF[backup]=on
 C_LABEL[lvm]="LVM — woluminy logiczne";              C_PKGS[lvm]="lvm2";                             C_CHECK[lvm]=lvm;            C_DEF[lvm]=off
 C_LABEL[btrfs]="Btrfs";                              C_PKGS[btrfs]="btrfs-progs";                    C_CHECK[btrfs]=mkfs.btrfs;   C_DEF[btrfs]=off
@@ -182,6 +184,9 @@ C_LABEL[fail2ban]="Fail2ban — blokada ataków na hasła"; C_PKGS[fail2ban]="fa
 C_LABEL[dnsmasq]="Serwer DHCP + DNS (dnsmasq)";       C_PKGS[dnsmasq]="dnsmasq";                      C_CHECK[dnsmasq]=dnsmasq;    C_DEF[dnsmasq]=off
 C_LABEL[kea]="Serwer DHCP Kea (ISC, zamiast dnsmasq)"; C_PKGS[kea]="kea-dhcp4-server";              C_CHECK[kea]=kea-dhcp4;      C_DEF[kea]=off
 C_LABEL[sensors]="Czujniki temperatur (lm-sensors)"; C_PKGS[sensors]="lm-sensors";                   C_CHECK[sensors]=sensors;    C_DEF[sensors]=on
+C_LABEL[hwinfo]="Informacje o sprzęcie (dmidecode, lspci, lsusb)"; C_PKGS[hwinfo]="dmidecode pciutils usbutils ethtool mokutil"; C_CHECK[hwinfo]=dmidecode; C_DEF[hwinfo]=on
+C_LABEL[sched]="Harmonogram zadań (cron, at)";         C_PKGS[sched]="cron at";                        C_CHECK[sched]=at;           C_DEF[sched]=on
+C_LABEL[remote]="Zdalne serwery, synchronizacja, Wake-on-LAN"; C_PKGS[remote]="openssh-client sshpass rsync bind9-dnsutils|dnsutils wakeonlan|etherwake"; C_CHECK[remote]=sshpass; C_DEF[remote]=off
 C_LABEL[ipmi]="IPMI / BMC serwera (ipmitool)";       C_PKGS[ipmi]="ipmitool";                        C_CHECK[ipmi]=ipmitool;      C_DEF[ipmi]=off
 C_LABEL[downloads]="Download Center (ffmpeg, aria2, yt-dlp)"; C_PKGS[downloads]="ffmpeg wget aria2"; C_CHECK[downloads]=aria2c; C_DEF[downloads]=off
 
@@ -692,13 +697,9 @@ resolve_pkgs() {   # rozwija "a|b" do pierwszego dostępnego pakietu
     echo "${out[@]}"
 }
 if [ "$HAS_APT" = "1" ]; then
-    # Programy, które panel wywołuje bez względu na wybrane moduły
-    # (logowanie PAM, inwentarz sprzętu, dyski, sieć, harmonogram, zdalne serwery).
-    # "a|b" = pierwszy dostępny w repozytorium.
-    BASE_PKGS="python3 libpam0g whiptail curl gzip ca-certificates openssl iproute2 util-linux
-        smartmontools hdparm nvme-cli sysstat sg3-utils lsscsi ledmon
-        dmidecode pciutils usbutils ethtool mokutil
-        bind9-dnsutils|dnsutils rsync cron at openssh-client sshpass wakeonlan|etherwake"
+    # Tylko to, bez czego panel nie wystartuje (logowanie PAM, usługa dyskowa w Pythonie,
+    # sieć, certyfikaty). Wszystko inne to moduły do zaznaczenia w menu.
+    BASE_PKGS="python3 libpam0g curl gzip ca-certificates openssl iproute2 util-linux"
     [ "$SKIP_BUILD" = "0" ] && BASE_PKGS+=" build-essential libpam0g-dev make"
     MISSING=()
     pkg_installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *"install ok installed"* ]]; }
