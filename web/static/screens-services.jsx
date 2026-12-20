@@ -2742,129 +2742,249 @@ const NetworkWireGuard = () => {
 };
 
 // ── DHCP ──────────────────────────────────────────────────────────────────────
+// Jedna konfiguracja, dwa możliwe serwery: dnsmasq albo ISC Kea (zapis po stronie API).
+
+const DHCP_BACKENDS = {
+  dnsmasq: { label: 'dnsmasq', pkg: 'dnsmasq', desc: 'Lekki serwer DHCP + DNS. Dobry wybór dla domowej sieci.' },
+  kea:     { label: 'Kea (ISC)', pkg: 'kea-dhcp4-server', desc: 'Nowoczesny serwer DHCP od ISC, następca isc-dhcp-server. Tylko DHCP.' },
+};
+
+const dhcpFetch = async (url, opts = {}) => {
+  const r = await fetch(url, { credentials: 'include', headers: { 'Content-Type': 'application/json' }, ...opts });
+  const t = await r.text();
+  let d = {}; try { d = t ? JSON.parse(t) : {}; } catch { d = { error: t }; }
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+};
+
+const fmtLeaseExpiry = s => {
+  if (!s) return 'bez końca';
+  const diff = s * 1000 - Date.now();
+  if (diff <= 0) return 'wygasła';
+  const h = Math.floor(diff / 3600000), m = Math.floor(diff % 3600000 / 60000);
+  return h >= 24 ? `za ${Math.floor(h / 24)} d ${h % 24} h` : h ? `za ${h} h ${m} min` : `za ${m} min`;
+};
 
 const NetworkDhcp = () => {
-  const [dhcpInstalled, setDhcpInstalled] = React.useState(null);
-  const [dhcpRunning,   setDhcpRunning]   = React.useState(false);
-  const [leases,        setLeases]        = React.useState([]);
-  const [range1,        setRange1]        = React.useState('192.168.1.100');
-  const [range2,        setRange2]        = React.useState('192.168.1.200');
-  const [leaseTime,     setLeaseTime]     = React.useState('24h');
-  const [saving,        setSaving]        = React.useState(false);
-  const [installing,    setInstalling]    = React.useState(false);
-  const inpSt = {background:'var(--bg-2)',border:'1px solid var(--line-strong)',borderRadius:5,
-    padding:'5px 10px',color:'var(--fg)',fontFamily:'var(--font-mono)',fontSize:'var(--fs-sm)',outline:'none'};
+  const Modal = window.Modal;
+  const [data, setData] = React.useState(null);
+  const [cfg, setCfg] = React.useState(null);
+  const [leases, setLeases] = React.useState([]);
+  const [err, setErr] = React.useState('');
+  const [loadErr, setLoadErr] = React.useState('');
+  const [saving, setSaving] = React.useState(false);
+  const [installing, setInstalling] = React.useState('');
+  const [resForm, setResForm] = React.useState(null);
+  const [dirty, setDirty] = React.useState(false);
+  const inpSt = { background: 'var(--bg-2)', border: '1px solid var(--line-strong)', borderRadius: 5,
+    padding: '6px 10px', color: 'var(--fg)', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-sm)', outline: 'none', width: '100%' };
+  const label = t => <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-dim)', marginBottom: 4 }}>{t}</div>;
 
-  const load = async () => {
+  const loadConfig = async () => {
     try {
-      const r = await fetch('/api/network/dhcp/leases', {credentials:'include'});
-      if (!r.ok) { setDhcpInstalled(false); return; }
-      const d = await r.json();
-      setDhcpInstalled(d.installed !== false);
-      setDhcpRunning(d.running || false);
-      setLeases(d.leases || []);
-    } catch { setDhcpInstalled(false); }
+      const d = await dhcpFetch('/api/network/dhcp/config');
+      setData(d); setCfg({ ...d.config, dnsText: (d.config.dns || []).join(', ') }); setDirty(false); setLoadErr('');
+    } catch (e) { setLoadErr(e.message); }
+  };
+  const loadLeases = async () => {
+    try { const d = await dhcpFetch('/api/network/dhcp/leases'); setLeases(d.leases || []); } catch {}
+  };
+  React.useEffect(() => { loadConfig(); loadLeases(); const id = setInterval(loadLeases, 15000); return () => clearInterval(id); }, []);
+
+  const upd = patch => { setCfg(c => ({ ...c, ...patch })); setDirty(true); };
+
+  const save = async (override) => {
+    const c = { ...cfg, ...(override || {}) };
+    setSaving(true); setErr('');
+    try {
+      const body = { enabled: c.enabled, backend: c.backend, range_start: c.range_start, range_end: c.range_end,
+        lease_hours: Number(c.lease_hours), gateway: c.gateway,
+        dns: (c.dnsText || '').split(/[\s,]+/).filter(Boolean), reservations: c.reservations || [] };
+      await dhcpFetch('/api/network/dhcp/config', { method: 'POST', body: JSON.stringify(body) });
+      window.toast?.success(c.enabled ? `DHCP działa (${DHCP_BACKENDS[c.backend].label})` : 'DHCP wyłączony');
+      await loadConfig(); loadLeases();
+      return true;
+    } catch (e) { setErr(e.message); return false; }
+    finally { setSaving(false); }
   };
 
-  React.useEffect(() => { load(); const id = setInterval(load, 15000); return () => clearInterval(id); }, []);
-
-  const saveConfig = async () => {
-    setSaving(true);
+  const install = async backend => {
+    setInstalling(backend); setErr('');
     try {
-      await fetch('/api/network/dhcp/config', {
-        method:'POST', credentials:'include',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({range_start: range1, range_end: range2, lease_time: leaseTime}),
-      });
-      load();
-    } finally { setSaving(false); }
+      await dhcpFetch('/api/network/dhcp/install', { method: 'POST', body: JSON.stringify({ backend }) });
+      window.toast?.success(DHCP_BACKENDS[backend].label + ' zainstalowany');
+      await loadConfig();
+      setCfg(c => c && ({ ...c, backend })); setDirty(true);
+    } catch (e) { setErr(e.message); }
+    finally { setInstalling(''); }
   };
 
-  const install = async () => {
-    setInstalling(true);
-    try {
-      await fetch('/api/network/dhcp/install', {method:'POST', credentials:'include'});
-      setTimeout(load, 2000);
-    } finally { setInstalling(false); }
-  };
+  if (loadErr && !data) return <div className="card"><div className="card-body" role="alert" style={{ color: 'var(--err)' }}>Nie udało się wczytać DHCP: {loadErr} <button className="btn sm" onClick={loadConfig}>Spróbuj ponownie</button></div></div>;
+  if (!data || !cfg) return <div className="dim" style={{ padding: 40, textAlign: 'center' }}>Wczytywanie…</div>;
 
-  if (dhcpInstalled === false) return (
-    <InstallBanner name="dnsmasq (DHCP)" icon="network"
-      desc="dnsmasq to lekki serwer DHCP i DNS dla sieci lokalnej. Zarządza przydzielaniem adresów IP i rozwiązywaniem nazw hostów."
-      packages={['dnsmasq']}
-      installEndpoint="/api/network/dhcp/install"
-      onInstalled={()=>setDhcpInstalled(true)}
-      docsUrl="https://thekelleys.org.uk/dnsmasq/doc.html"
-      docsLabel="dnsmasq docs"
-    />
+  const be = data.backends || {};
+  const anyInstalled = be.dnsmasq?.installed || be.kea?.installed;
+  const nets = data.interfaces || [];
+  const ifaceUsed = (() => {
+    const toN = ip => { const p = (ip || '').split('.').map(Number); return p.length === 4 && p.every(x => x >= 0 && x <= 255) ? ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3] : null; };
+    const s = toN(cfg.range_start);
+    if (s == null) return null;
+    return nets.find(n => { const [ip, bits] = n.cidr.split('/'); const mask = bits == 0 ? 0 : (~0 << (32 - bits)) >>> 0; return ((toN(ip) & mask) >>> 0) === ((s & mask) >>> 0); });
+  })();
+  const total = (() => { const a = cfg.range_start.split('.').map(Number), b = cfg.range_end.split('.').map(Number); if (a.length !== 4 || b.length !== 4) return 0; const n = x => ((x[0] << 24) >>> 0) + (x[1] << 16) + (x[2] << 8) + x[3]; return Math.max(0, n(b) - n(a) + 1); })();
+  const pct = total ? Math.min(100, Math.round(leases.filter(l => !l.static).length / total * 100)) : 0;
+  const curRunning = be[cfg.backend]?.running && data.config.enabled && data.config.backend === cfg.backend;
+
+  if (!anyInstalled) return (
+    <div className="card">
+      <div className="card-head"><div><div className="card-title">Serwer DHCP</div><div className="card-sub">Wybierz, który serwer zainstalować — naraz działa jeden</div></div></div>
+      <div className="card-body grid grid-2" style={{ gap: 12 }}>
+        {Object.entries(DHCP_BACKENDS).map(([id, b]) => (
+          <div key={id} style={{ border: '1px solid var(--line)', borderRadius: 8, padding: 14 }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>{b.label}</div>
+            <div className="dim" style={{ fontSize: 'var(--fs-sm)', marginBottom: 10 }}>{b.desc}</div>
+            <div className="mono dim" style={{ fontSize: 'var(--fs-xs)', marginBottom: 10 }}>apt install {b.pkg}</div>
+            <button className="btn primary sm" disabled={!!installing} onClick={() => install(id)}>{installing === id ? 'Instalowanie…' : 'Zainstaluj'}</button>
+          </div>
+        ))}
+        {err && <div role="alert" style={{ color: 'var(--err)', gridColumn: '1/-1' }}>{err}</div>}
+      </div>
+    </div>
   );
 
-  const total = parseInt(range2.split('.').pop()) - parseInt(range1.split('.').pop()) + 1;
-  const pct = leases.length ? Math.round(leases.length/total*100) : 0;
+  const saveRes = async () => {
+    const list = [...(cfg.reservations || [])];
+    if (resForm.index >= 0) list[resForm.index] = { mac: resForm.mac, ip: resForm.ip, hostname: resForm.hostname };
+    else list.push({ mac: resForm.mac, ip: resForm.ip, hostname: resForm.hostname });
+    if (!cfg.enabled) { upd({ reservations: list }); setResForm(null); return; }
+    if (await save({ reservations: list })) setResForm(null);
+  };
+  const delRes = async i => {
+    const list = (cfg.reservations || []).filter((_, j) => j !== i);
+    if (!cfg.enabled) { upd({ reservations: list }); return; }
+    await save({ reservations: list });
+  };
 
   return (
-    <div className="col" style={{gap:'var(--gutter)'}}>
+    <div className="col" style={{ gap: 'var(--gutter)' }}>
       <div className="grid grid-2">
         <div className="card">
-          <div className="card-head"><div className="card-title">Konfiguracja serwera DHCP</div><div className="card-sub">dnsmasq</div></div>
-          <div className="card-body col" style={{gap:12}}>
-            <div className="grid" style={{gridTemplateColumns:'1fr 1fr',gap:10}}>
-              <div><div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Zakres od</div><input style={{...inpSt,width:'100%'}} value={range1} onChange={e=>setRange1(e.target.value)}/></div>
-              <div><div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Zakres do</div><input style={{...inpSt,width:'100%'}} value={range2} onChange={e=>setRange2(e.target.value)}/></div>
+          <div className="card-head">
+            <div><div className="card-title">Konfiguracja serwera DHCP</div><div className="card-sub">{DHCP_BACKENDS[cfg.backend].label}{ifaceUsed ? ` · ${ifaceUsed.name} (${ifaceUsed.cidr})` : ''}</div></div>
+            <span className={'badge ' + (curRunning ? 'ok' : '')}>{curRunning ? 'DZIAŁA' : 'WYŁĄCZONY'}</span>
+          </div>
+          <div className="card-body col" style={{ gap: 12 }}>
+            <div>
+              {label('Serwer')}
+              <div className="segmented" role="radiogroup" aria-label="Serwer DHCP">
+                {Object.entries(DHCP_BACKENDS).map(([id, b]) => (
+                  <button key={id} type="button" role="radio" aria-checked={cfg.backend === id} className={cfg.backend === id ? 'active' : ''} onClick={() => upd({ backend: id })}>
+                    {b.label}{!be[id]?.installed && ' · brak'}
+                  </button>
+                ))}
+              </div>
+              <div className="dim" style={{ fontSize: 'var(--fs-xs)', marginTop: 6 }}>{DHCP_BACKENDS[cfg.backend].desc}</div>
+              {!be[cfg.backend]?.installed && (
+                <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                  <span style={{ fontSize: 'var(--fs-sm)', color: 'var(--warn)' }}>{DHCP_BACKENDS[cfg.backend].label} nie jest zainstalowany.</span>
+                  <button className="btn sm" disabled={!!installing} onClick={() => install(cfg.backend)}>{installing ? 'Instalowanie…' : 'Zainstaluj'}</button>
+                </div>
+              )}
             </div>
-            <div><div style={{fontSize:'var(--fs-xs)',color:'var(--fg-dim)',marginBottom:4}}>Czas dzierżawy</div><input style={{...inpSt,width:120}} value={leaseTime} onChange={e=>setLeaseTime(e.target.value)}/></div>
-            <button className="btn primary" onClick={saveConfig} disabled={saving} style={{marginTop:4}}>
-              {saving ? 'Zapisywanie…' : <><Icon name="upload" size={11}/> Zastosuj konfigurację DHCP</>}
-            </button>
-            <hr className="div"/>
-            <KV k="Aktywne dzierżawy" v={<span className="mono">{leases.length}</span>}/>
-            <KV k="dnsmasq" v={<span className={'badge '+(dhcpRunning?'ok':'')}>{dhcpRunning?'RUNNING':'STOPPED'}</span>}/>
-            <KV k="Statyczne rezerwacje" v={<span className="mono">{leases.filter(l=>l.static).length}</span>}/>
+            <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+              <input type="checkbox" checked={!!cfg.enabled} onChange={e => upd({ enabled: e.target.checked })} />
+              Rozdawaj adresy w sieci (serwer DHCP włączony)
+            </label>
+            {cfg.enabled && <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--warn)' }}>W sieci może działać tylko jeden serwer DHCP — wyłącz DHCP w routerze, zanim zapiszesz.</div>}
+            <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div>{label('Zakres od')}<input style={inpSt} value={cfg.range_start} onChange={e => upd({ range_start: e.target.value })} placeholder="192.168.1.100" /></div>
+              <div>{label('Zakres do')}<input style={inpSt} value={cfg.range_end} onChange={e => upd({ range_end: e.target.value })} placeholder="192.168.1.200" /></div>
+              <div>{label('Brama (router)')}<input style={inpSt} value={cfg.gateway} onChange={e => upd({ gateway: e.target.value })} placeholder="192.168.1.1" /></div>
+              <div>{label('Czas dzierżawy (godziny)')}<input style={inpSt} type="number" min="1" value={cfg.lease_hours} onChange={e => upd({ lease_hours: e.target.value })} /></div>
+            </div>
+            <div>{label('Serwery DNS dla klientów (po przecinku)')}<input style={inpSt} value={cfg.dnsText} onChange={e => upd({ dnsText: e.target.value })} placeholder="192.168.1.1, 1.1.1.1" /></div>
+            {err && <div role="alert" style={{ color: 'var(--err)', fontSize: 'var(--fs-sm)' }}>{err}</div>}
+            <div className="row" style={{ gap: 8 }}>
+              <button className="btn primary" onClick={() => save()} disabled={saving || !dirty || (cfg.enabled && !be[cfg.backend]?.installed)}>
+                {saving ? 'Zapisywanie…' : <><Icon name="upload" size={11} /> Zapisz i zastosuj</>}
+              </button>
+              {dirty && <button className="btn" disabled={saving} onClick={() => { loadConfig(); setErr(''); }}>Odrzuć zmiany</button>}
+            </div>
           </div>
         </div>
         <div className="card">
-          <div className="card-head"><div className="card-title">Statystyki DHCP</div></div>
-          <div className="card-body col" style={{gap:10}}>
+          <div className="card-head"><div className="card-title">Stan</div></div>
+          <div className="card-body col" style={{ gap: 10 }}>
             <div>
-              <div className="row" style={{justifyContent:'space-between',marginBottom:4,fontSize:'var(--fs-xs)'}}>
-                <span className="dim">Pula adresów</span><span className="mono">{leases.length} / {total}</span>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4, fontSize: 'var(--fs-xs)' }}>
+                <span className="dim">Pula adresów</span><span className="mono">{leases.filter(l => !l.static).length} / {total}</span>
               </div>
-              <div className="bar"><i style={{width:pct+'%'}}/></div>
+              <div className="bar"><i style={{ width: pct + '%' }} /></div>
             </div>
-            <hr className="div"/>
-            <div style={{background:'var(--bg-2)',borderRadius:6,padding:'10px 12px',fontFamily:'var(--font-mono)',fontSize:'var(--fs-xs)',color:'var(--fg-muted)',lineHeight:1.8}}>
-              <div># dnsmasq.conf</div>
-              <div>dhcp-range=<span style={{color:'var(--fg)'}}>{range1},{range2},{leaseTime}</span></div>
-              <div>dhcp-option=3,<span style={{color:'var(--fg)'}}>192.168.1.1</span></div>
-            </div>
+            <KV k="Aktywne dzierżawy" v={<span className="mono">{leases.length}</span>} />
+            <KV k="Rezerwacje statyczne" v={<span className="mono">{(cfg.reservations || []).length}</span>} />
+            {Object.entries(DHCP_BACKENDS).map(([id, b]) => (
+              <KV key={id} k={b.label} v={<span className={'badge ' + (be[id]?.running ? 'ok' : '')}>{!be[id]?.installed ? 'nie zainstalowany' : be[id]?.running ? 'działa' : 'zatrzymany'}</span>} />
+            ))}
+            <hr className="div" />
+            {label('Sieci serwera')}
+            {nets.length ? nets.map(n => <div key={n.name + n.cidr} className="mono" style={{ fontSize: 'var(--fs-xs)' }}>{n.name} · {n.cidr}</div>) : <div className="dim" style={{ fontSize: 'var(--fs-xs)' }}>brak adresów IPv4</div>}
           </div>
         </div>
       </div>
+
       <div className="card">
         <div className="card-head">
-          <div><div className="card-title">Dzierżawy DHCP</div><div className="card-sub">{leases.length} aktywnych</div></div>
-          <div className="card-actions"><button className="btn sm primary"><Icon name="plus" size={12}/> Rezerwacja statyczna</button></div>
+          <div><div className="card-title">Rezerwacje statyczne</div><div className="card-sub">Urządzenie o danym MAC zawsze dostaje ten sam adres</div></div>
+          <div className="card-actions"><button className="btn sm primary" onClick={() => setResForm({ index: -1, mac: '', ip: '', hostname: '' })}><Icon name="plus" size={12} /> Dodaj rezerwację</button></div>
         </div>
-        {leases.length === 0
-          ? <div style={{padding:32,textAlign:'center',color:'var(--fg-dim)'}}>Brak danych dzierżaw — sprawdź /api/network</div>
+        {(cfg.reservations || []).length === 0
+          ? <div className="card-body dim" style={{ fontSize: 'var(--fs-sm)' }}>Brak rezerwacji. Możesz też kliknąć „Zarezerwuj” przy dzierżawie poniżej.</div>
           : <table className="table">
-              <thead><tr><th>MAC</th><th>Adres IP</th><th>Hostname</th><th>Vendor</th><th>Wygasa</th><th>Typ</th><th></th></tr></thead>
-              <tbody>
-                {leases.map((l,i)=>(
-                  <tr key={i}>
-                    <td className="mono dim" style={{fontSize:'var(--fs-xs)'}}>{l.mac}</td>
-                    <td className="mono" style={{fontWeight:500}}>{l.ip}</td>
-                    <td className="mono">{l.hostname}</td>
-                    <td className="dim" style={{fontSize:'var(--fs-xs)'}}>{l.vendor}</td>
-                    <td className="mono dim">{l.expires}</td>
-                    <td>{l.static?<span className="badge accent">statyczny</span>:<span className="badge">dynamiczny</span>}</td>
-                    <td><button className="icon-btn"><Icon name="edit" size={13}/></button></td>
-                  </tr>
-                ))}
+              <thead><tr><th>MAC</th><th>Adres IP</th><th>Nazwa</th><th></th></tr></thead>
+              <tbody>{cfg.reservations.map((r, i) => (
+                <tr key={r.mac + i}>
+                  <td className="mono dim">{r.mac}</td><td className="mono" style={{ fontWeight: 500 }}>{r.ip}</td><td className="mono">{r.hostname || '—'}</td>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <button className="icon-btn" aria-label={'Edytuj rezerwację ' + r.mac} onClick={() => setResForm({ index: i, ...r })}><Icon name="edit" size={13} /></button>
+                    <button className="icon-btn" aria-label={'Usuń rezerwację ' + r.mac} disabled={saving} onClick={() => delRes(i)}><Icon name="trash" size={13} /></button>
+                  </td>
+                </tr>))}
               </tbody>
-            </table>
-        }
+            </table>}
       </div>
+
+      <div className="card">
+        <div className="card-head"><div><div className="card-title">Dzierżawy DHCP</div><div className="card-sub">{leases.length} aktywnych · odświeżane co 15 s</div></div></div>
+        {leases.length === 0
+          ? <div style={{ padding: 32, textAlign: 'center', color: 'var(--fg-dim)' }}>{curRunning ? 'Brak dzierżaw — żadne urządzenie nie pobrało jeszcze adresu.' : 'Serwer DHCP nie działa.'}</div>
+          : <table className="table">
+              <thead><tr><th>Adres IP</th><th>MAC</th><th>Nazwa</th><th>Wygasa</th><th>Typ</th><th></th></tr></thead>
+              <tbody>{leases.map(l => (
+                <tr key={l.ip}>
+                  <td className="mono" style={{ fontWeight: 500 }}>{l.ip}</td>
+                  <td className="mono dim" style={{ fontSize: 'var(--fs-xs)' }}>{l.mac}</td>
+                  <td className="mono">{l.hostname || '—'}</td>
+                  <td className="mono dim">{fmtLeaseExpiry(l.expires)}</td>
+                  <td>{l.static ? <span className="badge accent">statyczny</span> : <span className="badge">dynamiczny</span>}</td>
+                  <td style={{ textAlign: 'right' }}>{!l.static && <button className="btn sm" onClick={() => setResForm({ index: -1, mac: l.mac, ip: l.ip, hostname: (l.hostname || '').replace(/[^A-Za-z0-9-]/g, '') })}>Zarezerwuj</button>}</td>
+                </tr>))}
+              </tbody>
+            </table>}
+      </div>
+
+      {resForm && Modal && (
+        <Modal title={resForm.index >= 0 ? 'Edytuj rezerwację' : 'Nowa rezerwacja'} onClose={() => !saving && setResForm(null)} width={460}
+          footer={<><button className="btn" disabled={saving} onClick={() => setResForm(null)}>Anuluj</button>
+            <button className="btn primary" disabled={saving || !resForm.mac || !resForm.ip} onClick={saveRes}>{saving ? 'Zapisywanie…' : (cfg.enabled ? 'Zapisz i zastosuj' : 'Dodaj')}</button></>}>
+          <div className="col" style={{ gap: 12 }}>
+            <div>{label('Adres MAC')}<input style={inpSt} value={resForm.mac} onChange={e => setResForm({ ...resForm, mac: e.target.value })} placeholder="aa:bb:cc:dd:ee:ff" /></div>
+            <div>{label('Adres IP')}<input style={inpSt} value={resForm.ip} onChange={e => setResForm({ ...resForm, ip: e.target.value })} placeholder="192.168.1.50" /></div>
+            <div>{label('Nazwa (opcjonalnie)')}<input style={inpSt} value={resForm.hostname} onChange={e => setResForm({ ...resForm, hostname: e.target.value })} placeholder="drukarka" /></div>
+            {err && <div role="alert" style={{ color: 'var(--err)', fontSize: 'var(--fs-sm)' }}>{err}</div>}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 };

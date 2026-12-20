@@ -150,7 +150,7 @@ must() { local desc="$1"; run "$@" || die "$desc — nie powiodło się"; }
 # Pakiety rozdzielone spacją; "a|b" = pierwszy dostępny w repozytorium.
 # Dwa ekrany wyboru: najpierw magazyn i systemy plików, potem usługi.
 STORAGE_COMPONENTS=(zfs bcache mdadm lvm btrfs xfs luks cifs ntfs exfat)
-SERVICE_COMPONENTS=(docker kvm samba nfs iscsi ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq sensors ipmi downloads)
+SERVICE_COMPONENTS=(docker kvm samba nfs iscsi ftp ups clamav mail wireguard openvpn firewall fail2ban dnsmasq kea sensors ipmi downloads)
 COMPONENTS=("${STORAGE_COMPONENTS[@]}" "${SERVICE_COMPONENTS[@]}")
 declare -A C_LABEL C_PKGS C_CHECK C_DEF
 # ── Magazyn i systemy plików ──
@@ -178,7 +178,8 @@ C_LABEL[wireguard]="VPN WireGuard";                  C_PKGS[wireguard]="wireguar
 C_LABEL[openvpn]="VPN OpenVPN";                      C_PKGS[openvpn]="openvpn easy-rsa";             C_CHECK[openvpn]=openvpn;    C_DEF[openvpn]=off
 C_LABEL[firewall]="Zapora UFW";                      C_PKGS[firewall]="ufw";                         C_CHECK[firewall]=ufw;       C_DEF[firewall]=off
 C_LABEL[fail2ban]="Fail2ban — blokada ataków na hasła"; C_PKGS[fail2ban]="fail2ban";               C_CHECK[fail2ban]=fail2ban-client; C_DEF[fail2ban]=on
-C_LABEL[dnsmasq]="DHCP/DNS (dnsmasq)";               C_PKGS[dnsmasq]="dnsmasq";                      C_CHECK[dnsmasq]=dnsmasq;    C_DEF[dnsmasq]=off
+C_LABEL[dnsmasq]="Serwer DHCP + DNS (dnsmasq)";       C_PKGS[dnsmasq]="dnsmasq";                      C_CHECK[dnsmasq]=dnsmasq;    C_DEF[dnsmasq]=off
+C_LABEL[kea]="Serwer DHCP Kea (ISC, zamiast dnsmasq)"; C_PKGS[kea]="kea-dhcp4-server";              C_CHECK[kea]=kea-dhcp4;      C_DEF[kea]=off
 C_LABEL[sensors]="Czujniki temperatur (lm-sensors)"; C_PKGS[sensors]="lm-sensors";                   C_CHECK[sensors]=sensors;    C_DEF[sensors]=on
 C_LABEL[ipmi]="IPMI / BMC serwera (ipmitool)";       C_PKGS[ipmi]="ipmitool";                        C_CHECK[ipmi]=ipmitool;      C_DEF[ipmi]=off
 C_LABEL[downloads]="Download Center (ffmpeg, aria2, yt-dlp)"; C_PKGS[downloads]="ffmpeg wget aria2"; C_CHECK[downloads]=aria2c; C_DEF[downloads]=off
@@ -912,6 +913,8 @@ if [ ${#TO_INSTALL[@]} -gt 0 ]; then
         case $c in
             docker)  run "Docker: uruchamianie usługi" systemctl enable --now docker || warn "Docker nie wystartował"
                      docker compose version >/dev/null 2>&1 || install_compose_plugin ;;
+            kea)     # Pakiet startuje z przykładową konfiguracją — DHCP włącza się w panelu (Sieć → DHCP).
+                     systemctl disable --now kea-dhcp4-server >>"$LOG" 2>&1 || true ;;
             kvm)     run "KVM: uruchamianie libvirtd" systemctl enable --now libvirtd || warn "libvirtd nie wystartował" ;;
             clamav)  mkdir -p /var/lib/clamav/quarantine
                      chown -R clamav:clamav /var/lib/clamav/quarantine 2>/dev/null || true
