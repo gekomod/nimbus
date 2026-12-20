@@ -1086,10 +1086,25 @@ const DockerImages = () => {
 
   React.useEffect(() => { loadImages(); }, [loadImages]);
 
-  const doPull = async () => {
-    const name = pullImg.trim();
+  // Okno „docker pull”: działa dla obrazu z listy i dla nazwy wpisanej w polu.
+  // Zamknięcie okna nie przerywa pobierania — wynik przyjdzie jako powiadomienie.
+  const [pullJob, setPullJob] = React.useState(null); // {image, status, output, started, finished}
+  const pullOpen = React.useRef(false);
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    if (pullJob?.status !== 'running') return;
+    const t = setInterval(() => setTick(n => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [pullJob?.status]);
+
+  const startPull = async (image) => {
+    const name = (image || '').trim();
     if (!name || pulling) return;
     setPulling(true);
+    pullOpen.current = true;
+    const started = Date.now();
+    setPullJob({ image: name, status: 'running', output: '', started });
+    let job;
     try {
       const r = await fetch('/services/docker/images/pull', {
         method:'POST', credentials:'include',
@@ -1098,15 +1113,21 @@ const DockerImages = () => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-      window.toast?.success('Pobrano obraz: ' + name);
-      setPullImg('');
+      job = { image: name, status: 'ok', output: d.output || '', started, finished: Date.now() };
+      if (name === pullImg.trim()) setPullImg('');
     } catch (e) {
-      window.toast?.error('Błąd pobierania obrazu: ' + e.message);
-    } finally {
-      setPulling(false);
-      loadImages();
+      job = { image: name, status: 'error', output: e.message, started, finished: Date.now() };
     }
+    setPulling(false);
+    setPullJob(pullOpen.current ? job : null);
+    if (!pullOpen.current) {
+      if (job.status === 'ok') window.toast?.success('Pobrano obraz: ' + name);
+      else window.toast?.error('Błąd pobierania obrazu ' + name + ': ' + job.output);
+    }
+    loadImages();
   };
+  const closePull = () => { pullOpen.current = false; setPullJob(j => j && j.status === 'running' ? { ...j, hidden: true } : null); };
+  const doPull = () => startPull(pullImg);
 
   const callRemove = async (ref, force) => {
     const r = await fetch('/services/docker/images/remove', {
@@ -1161,6 +1182,27 @@ const DockerImages = () => {
   return (
     <div className="card">
       {confirmEl}
+      {pullJob && !pullJob.hidden && (() => {
+        const secs = Math.round(((pullJob.finished || Date.now()) - pullJob.started) / 1000);
+        const time = secs >= 60 ? `${Math.floor(secs/60)} min ${secs%60} s` : `${secs} s`;
+        return (
+          <Modal title={`docker pull ${pullJob.image}`} onClose={closePull} width={680}
+            sub={pullJob.status === 'running' ? `Pobieranie… ${time}` : pullJob.status === 'ok' ? `Gotowe w ${time}` : `Błąd po ${time}`}
+            footer={<button className={'btn' + (pullJob.status === 'running' ? '' : ' primary')} onClick={closePull}>
+              {pullJob.status === 'running' ? 'Zamknij — pobieraj w tle' : 'Zamknij'}</button>}>
+            <div role="status" style={{display:'flex',alignItems:'center',gap:10,marginBottom:12,fontWeight:500,
+              color: pullJob.status === 'error' ? 'var(--err)' : pullJob.status === 'ok' ? 'var(--ok)' : 'var(--fg)'}}>
+              {pullJob.status === 'running' && <><span className="dot pulse" style={{display:'inline-block'}}/> Docker pobiera warstwy obrazu z rejestru…</>}
+              {pullJob.status === 'ok' && <>✓ Obraz {pullJob.image} jest aktualny na serwerze</>}
+              {pullJob.status === 'error' && <>✗ Nie udało się pobrać obrazu</>}
+            </div>
+            {pullJob.output && (
+              <pre className="mono" style={{margin:0,padding:'10px 12px',maxHeight:320,overflow:'auto',whiteSpace:'pre-wrap',overflowWrap:'anywhere',
+                fontSize:'var(--fs-xs)',background:'var(--bg-2)',border:'1px solid var(--line)',borderRadius:6}}>{pullJob.output}</pre>
+            )}
+          </Modal>
+        );
+      })()}
       <div className="card-head">
         <div><div className="card-title">Obrazy Docker</div><div className="card-sub">{images.length} obrazów</div></div>
         <div className="card-actions">
@@ -1189,7 +1231,11 @@ const DockerImages = () => {
                   <td className="mono">{im.size}</td>
                   <td className="dim">{im.created}</td>
                   <td>{im.used?<span className="badge ok" title={`${im.containers} kontener(y)`}>tak ({im.containers})</span>:<span className="badge dim">nie</span>}</td>
-                  <td>
+                  <td style={{whiteSpace:'nowrap'}}>
+                    <button className="icon-btn" disabled={pulling || im.repo === '<none>'}
+                      aria-label={`docker pull ${im.repo}:${im.tag}`}
+                      title={im.repo === '<none>' ? 'Obraz bez nazwy — nie da się go pobrać ponownie' : `docker pull ${im.repo}:${im.tag}`}
+                      onClick={()=>startPull(im.tag === '<none>' ? im.repo : `${im.repo}:${im.tag}`)}><Icon name="download" size={13}/></button>
                     <button className="icon-btn" disabled={!!busy[im.key]} aria-label={`Usuń obraz ${im.repo}:${im.tag}`}
                       title={im.used ? 'Obraz jest używany przez kontener' : 'Usuń obraz'}
                       onClick={()=>removeImage(im)}><Icon name="trash" size={13}/></button>
