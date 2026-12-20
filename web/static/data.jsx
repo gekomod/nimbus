@@ -86,6 +86,7 @@ window.NAV = [
     { id: "cron",    label: "Harmonogram",        icon: "clock",  badge: "8" },
     { id: "notif",   label: "Powiadomienia",      icon: "bell",   badgeAlert: "1" },
     { id: "weeklyreport", label: "Raport tygodniowy", icon: "log" },
+    { id: "audit", label: "Dziennik zdarzeń", icon: "clock" },
     { id: "users",   label: "Użytkownicy",        icon: "users" },
     { id: "updates", label: "Aktualizacje systemu", icon: "download", badgeAlert: "12" },
     { id: "packages", label: "Pakiety APT", icon: "terminal" },

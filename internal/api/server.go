@@ -606,6 +606,8 @@ func (s *Server) routes() {
 	a("/api/pool-disks", s.handlePoolDisks)
 	a("/api/replication", s.handleReplication)
 	a("/api/encryption", s.handleEncryption)
+	a("/api/audit", s.handleAudit)
+	a("/api/audit/", s.handleAudit)
 	a("/api/encryption/", s.handleEncryption)
 	a("/api/replication/", s.handleReplication)
 	a("/api/pool-disks/", s.handlePoolDisks)
@@ -810,7 +812,7 @@ func (s *Server) auth_(next http.HandlerFunc) http.HandlerFunc {
 			jsonErr(w, "cross-site request blocked", http.StatusForbidden)
 			return
 		}
-		next(w, r)
+		auditWrap(s.auth.SessionUser(c.Value), next)(w, r)
 	}
 }
 
@@ -834,17 +836,24 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	ip := clientIP(r.RemoteAddr)
 	if logins.blocked(ip) {
+		auditLogin(r, req.Username, "Próba logowania z zablokowanego adresu", false, "za dużo nieudanych prób")
 		jsonErr(w, "Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za 15 minut.", http.StatusTooManyRequests)
 		return
 	}
 	token, userInfo, err := s.auth.Login(req.Username, req.Password)
 	if errors.Is(err, auth.ErrNotAdmin) {
+		auditLogin(r, req.Username, "Odmowa logowania", false, "konto bez uprawnień administratora")
 		jsonErr(w, "Konto nie ma uprawnień administratora (wymagana grupa sudo, wheel, admin lub nimbus).", http.StatusForbidden)
 		return
 	}
 	if err != nil {
 		// Celowo nie ujawniamy czy użytkownik istnieje
 		logins.fail(ip)
+		auditLogin(r, req.Username, "Nieudane logowanie", false, "złe hasło albo nieznany użytkownik")
+		if logins.blocked(ip) {
+			auditLogin(r, req.Username, "Zablokowano logowanie z adresu "+ip, false, "za dużo nieudanych prób — blokada na 15 minut")
+			go dataProtectNotify("Zablokowano logowanie do panelu", "Za dużo nieudanych prób logowania z adresu "+ip+" (ostatnio jako „"+auditTrim(req.Username, 64)+"”). Adres jest zablokowany na 15 minut.", "warn")
+		}
 		jsonErr(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
@@ -857,6 +866,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.auth.Logout(token)
 		// Zwróć tymczasowy identyfikator do weryfikacji TOTP
 		tmpToken := totpCreatePendingSession(req.Username)
+		auditLogin(r, req.Username, "Hasło poprawne, czeka na kod 2FA", true, "")
 		jsonOK(w, map[string]any{
 			"success":   false,
 			"needs_2fa": true,
@@ -873,6 +883,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int((24 * time.Hour).Seconds()),
 	})
+	auditLogin(r, req.Username, "Zalogowano", true, "")
 
 	jsonOK(w, map[string]any{
 		"success": true,
@@ -909,6 +920,7 @@ func (s *Server) handleVerifyTOTP(w http.ResponseWriter, r *http.Request) {
 	if !totpVerify(username, req.Code) {
 		// Po 5 błędnych kodach token tymczasowy przepada — trzeba zalogować się od nowa.
 		totpPendingFail(req.TmpToken)
+		auditLogin(r, username, "Błędny kod 2FA", false, "nieprawidłowy kod")
 		jsonErr(w, "invalid_totp", http.StatusUnauthorized)
 		return
 	}
@@ -932,11 +944,15 @@ func (s *Server) handleVerifyTOTP(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   int((24 * time.Hour).Seconds()),
 	})
 
+	auditLogin(r, username, "Zalogowano (z kodem 2FA)", true, "")
 	jsonOK(w, map[string]any{"success": true, "user": userInfo})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie("nimbus_session"); err == nil {
+		if u := s.auth.SessionUser(c.Value); u != "" {
+			auditLogin(r, u, "Wylogowano", true, "")
+		}
 		s.auth.Logout(c.Value)
 	}
 	http.SetCookie(w, &http.Cookie{Name: "nimbus_session", Value: "", Path: "/", MaxAge: -1})
