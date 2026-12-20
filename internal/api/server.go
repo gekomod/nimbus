@@ -600,6 +600,8 @@ func (s *Server) routes() {
 	// power / ups / wol
 	a("/power/action", s.handlePowerAction)
 	a("/api/power-saving", s.handlePowerSaving)
+	a("/api/config-backup", s.handleConfigBackup)
+	a("/api/config-backup/", s.handleConfigBackup)
 	a("/power/history", s.handlePowerHistory)
 	a("/power/schedules", s.handlePowerSchedules)
 	a("/power/schedules/", s.handlePowerScheduleItem)

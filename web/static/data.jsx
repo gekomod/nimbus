@@ -88,6 +88,7 @@ window.NAV = [
     { id: "packages", label: "Pakiety APT", icon: "terminal" },
     { id: "optional_apps", label: "Aplikacje opcjonalne", icon: "package" },
     { id: "settings",label: "Ustawienia",          icon: "settings" },
+    { id: "configbackup", label: "Eksport / import konfiguracji", icon: "upload" },
   ]},
 ];
 

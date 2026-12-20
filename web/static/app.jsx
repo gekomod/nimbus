@@ -219,6 +219,7 @@ const SettingsWithModules = () => {
 const SCREENS = {
   downloads: { title: 'Download Center',    sub: 'Pobieranie plików z internetu · HTTP · Torrent · YouTube', comp: () => <DownloadCenter/>, crumbs: ['nimbus','Magazyn','Download Center'] },
   dashboard: { title: 'Pulpit',           sub: 'Przegląd całego systemu', comp: () => <Dashboard/>, crumbs: ['nimbus','Pulpit'] },
+  configbackup: { title: 'Eksport / import konfiguracji', sub: 'Ustawienia panelu i usług w jednym pliku', comp: () => <window.ConfigBackup/>, crumbs: ['nimbus','System','Eksport / import konfiguracji'] },
   power:     { title: 'Oszczędzanie energii', sub: 'Usypianie dysków · tryb procesora · wyłączanie na noc', comp: () => <window.PowerSaving/>, crumbs: ['nimbus','System','Oszczędzanie energii'] },
   quotas:    { title: 'Limity miejsca', sub: 'Ile miejsca może zająć użytkownik lub grupa · ZFS', comp: () => <window.Quotas/>, crumbs: ['nimbus','Magazyn','Limity miejsca'] },
   protect:   { title: 'Kopie i snapshoty', sub: 'Kopie zapasowe poza serwer · automatyczne snapshoty ZFS · scrub', comp: () => <window.DataProtection/>, crumbs: ['nimbus','Magazyn','Kopie i snapshoty'] },

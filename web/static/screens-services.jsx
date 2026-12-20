@@ -225,8 +225,8 @@ const useConfirm = () => {
   const [state, setState] = React.useState(null);
   const resolve = React.useRef(null);
 
-  const confirm = React.useCallback((title, msg='', danger=false) =>
-    new Promise(r => { resolve.current = r; setState({title, msg, danger}); }), []);
+  const confirm = React.useCallback((title, msg='', danger=false, label='') =>
+    new Promise(r => { resolve.current = r; setState({title, msg, danger, label}); }), []);
 
   const handle = (result) => {
     setState(null);
@@ -249,7 +249,7 @@ const useConfirm = () => {
         <div style={{display:'flex',gap:8,justifyContent:'flex-end',padding:'12px 22px',borderTop:'1px solid var(--line)'}}>
           <button className="btn" onClick={()=>handle(false)}>Anuluj</button>
           <button className={'btn '+(state.danger?'danger':'primary')} onClick={()=>handle(true)}>
-            {state.danger?'Usuń':'Potwierdź'}
+            {state.label || (state.danger?'Usuń':'Potwierdź')}
           </button>
         </div>
       </div>
