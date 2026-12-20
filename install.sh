@@ -167,7 +167,7 @@ C_LABEL[exfat]="Dyski exFAT (pendrive, karty)";      C_PKGS[exfat]="exfatprogs|e
 # ── Usługi ──
 C_LABEL[docker]="Docker + Compose";                  C_PKGS[docker]="docker.io docker-compose-v2|docker-compose";   C_CHECK[docker]=docker;      C_DEF[docker]=on
 C_LABEL[kvm]="Maszyny wirtualne KVM + noVNC";        C_PKGS[kvm]="qemu-kvm|qemu-system-x86|qemu-system-arm qemu-utils libvirt-daemon-system libvirt-clients virtinst novnc websockify"; C_CHECK[kvm]=virsh; C_DEF[kvm]=off
-C_LABEL[samba]="Udziały Windows (Samba)";            C_PKGS[samba]="samba smbclient";                C_CHECK[samba]=smbd;         C_DEF[samba]=on
+C_LABEL[samba]="Udziały SMB + Time Machine (Samba)"; C_PKGS[samba]="samba smbclient avahi-daemon"; C_CHECK[samba]=smbd;         C_DEF[samba]=on
 C_LABEL[nfs]="Udziały NFS";                          C_PKGS[nfs]="nfs-kernel-server nfs-common";     C_CHECK[nfs]=exportfs;       C_DEF[nfs]=on
 C_LABEL[ftp]="Serwer FTP (vsftpd)";                  C_PKGS[ftp]="vsftpd";                           C_CHECK[ftp]=vsftpd;         C_DEF[ftp]=off
 C_LABEL[ups]="Zasilacz UPS (NUT)";                   C_PKGS[ups]="nut";                              C_CHECK[ups]=upsc;           C_DEF[ups]=off

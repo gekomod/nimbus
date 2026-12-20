@@ -20,8 +20,9 @@ storeSet('SERVICES',   [
   { id:'nfs',   name:'NFS v4',             port:'2049',      status:'unknown', desc:'Udostępnianie plików dla systemów Unix/Linux' },
   { id:'ftp',   name:'FTP / FTPS',         port:'21, 990',   status:'unknown', desc:'Klasyczny transfer plików'                   },
   { id:'ssh',   name:'SSH',                port:'22',        status:'unknown', desc:'Dostęp powłoki i SFTP'                       },
-  { id:'afp',   name:'AFP (Time Machine)', port:'548',       status:'unknown', desc:'Apple Filing Protocol'                       },
-  { id:'rsync', name:'rsync',              port:'873',       status:'unknown', desc:'Synchronizacja przyrostowa'                  },
+  { id:'tm',    name:'Time Machine',       port:'445 (SMB)', status:'unknown', desc:'Kopie zapasowe Maców przez Sambę', toggle:false },
+  { id:'rsync', name:'Serwer rsync',       port:'873',       status:'unknown', desc:'Synchronizacja przyrostowa (rsync://)'       },
+  { id:'webdav',name:'WebDAV',             port:'8443',      status:'unknown', desc:'Pliki przez HTTP(S) · logowanie kontem NAS'  },
 ]);
 storeSet('MEDIA_SRV',  []);
 storeSet('UNASSIGNED_DISKS', []);
@@ -47,6 +48,8 @@ window.NAV = [
     { id: "samba",    label: "Samba / SMB",      icon: "network" },
     { id: "ftp_svc",  label: "FTP / FTPS",       icon: "upload" },
     { id: "webdav",   label: "WebDAV",           icon: "globe"  },
+    { id: "timemachine", label: "Time Machine",  icon: "disk"   },
+    { id: "rsync_svc", label: "Serwer rsync",    icon: "refresh" },
     { id: "mail",     label: "Serwer poczty",    icon: "bell"     },
     { id: "webmail",  label: "Webmail",          icon: "bell"     },
     { id: "clamav",   label: "Antywirus ClamAV", icon: "shield"   },

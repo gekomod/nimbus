@@ -3015,6 +3015,9 @@ const FileServices = () => {
       ssh:   '/services/ssh/status',
       nfs:   '/api/nfs-server/status',
       ftp:   '/api/services/ftp-sftp/status',
+      tm:    '/services/timemachine/status',
+      rsync: '/services/rsync/status',
+      webdav:'/services/webdav/status',
     };
     const fetchStatuses = async () => {
       const results = await Promise.all(
@@ -3023,7 +3026,7 @@ const FileServices = () => {
             const r = await fetch(url, {credentials:'include'});
             if (!r.ok) return null;
             const d = await r.json();
-            return {id, active: d.active || false};
+            return {id, active: d.active || false, port: id === 'webdav' && d.port ? String(d.port) : null};
           } catch { return null; }
         })
       );
@@ -3032,7 +3035,7 @@ const FileServices = () => {
         const updated = prev.map(s => {
           const result = results.find(r => r?.id === s.id);
           if (!result) return s;
-          return {...s, status: result.active ? 'running' : 'stopped'};
+          return {...s, status: result.active ? 'running' : 'stopped', ...(result.port ? {port: result.port} : {})};
         });
         storeSet('SERVICES', updated);
         return updated;
@@ -3057,8 +3060,9 @@ const FileServices = () => {
       nfs:   '/api/nfs-server/toggle',
       ftp:   '/api/services/ftp-sftp/toggle',
       ssh:   '/services/ssh/toggle',
-      afp:   null,
-      rsync: null,
+      rsync: '/services/rsync/toggle',
+      webdav:'/services/webdav/toggle',
+      tm:    null,
     };
     
     let timeoutId = null;
@@ -3125,8 +3129,9 @@ const FileServices = () => {
     nfs:   'nfs',
     ftp:   'ftp_svc',
     ssh:   'ssh_svc',
-    afp:   '/shares/afp',
-    rsync: '/backup/rsync',
+    tm:    'timemachine',
+    rsync: 'rsync_svc',
+    webdav:'webdav',
   };
 
   return (
@@ -3176,7 +3181,7 @@ const FileServices = () => {
                 
                 <div className="row" style={{justifyContent:'space-between'}}>
                   <div className="row gap-sm">
-                    <div className="cont-icon" style={{width:32,height:32,fontSize:11}}>{s.id.toUpperCase().slice(0,3)}</div>
+                    <div className="cont-icon" style={{width:32,height:32,fontSize:11}}>{s.id === 'webdav' ? 'DAV' : s.id.toUpperCase().slice(0,3)}</div>
                     <div>
                       <div style={{fontWeight:600}}>{s.name}</div>
                       <div className="mono dim" style={{fontSize:'var(--fs-xs)'}}>port {s.port}</div>
@@ -3202,8 +3207,11 @@ const FileServices = () => {
                           animation: 'spin 0.8s linear infinite',
                         }}/>
                       </div>
-                    ) : (
-                      <div className={'toggle' + (isRunning ? ' on' : '')} onClick={() => toggleSvc(s.id)}/>
+                    ) : s.toggle === false ? null : (
+                      <div className={'toggle' + (isRunning ? ' on' : '')} role="switch" tabIndex={0}
+                        aria-checked={isRunning} aria-label={(isRunning ? 'Wyłącz ' : 'Włącz ') + s.name}
+                        onClick={() => toggleSvc(s.id)}
+                        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSvc(s.id); } }}/>
                     )}
                   </div>
                 </div>
@@ -3227,7 +3235,7 @@ const FileServices = () => {
                   <div style={{display:'flex',alignItems:'center',gap:6}}>
                     <span className={`badge ${isRunning ? 'ok' : hasError ? 'err' : ''}`}>
                       <span className={`dot${isRunning ? ' pulse' : ''}`}/>
-                      {isLoading ? 'ZMIANA…' : (isRunning ? 'RUNNING' : (hasError ? 'BŁĄD' : 'STOPPED'))}
+                      {isLoading ? 'ZMIANA…' : (isRunning ? (s.id === 'tm' ? 'AKTYWNY' : 'RUNNING') : (hasError ? 'BŁĄD' : (s.id === 'tm' ? 'NIESKONFIG.' : 'STOPPED')))}
                     </span>
                     {isLoading && (
                       <span className="dim" style={{fontSize:10}}>proszę czekać…</span>

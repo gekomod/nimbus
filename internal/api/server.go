@@ -49,6 +49,7 @@ func NewServer(cfg Config) *Server {
 
 	recoverNetworkChange()
 	s.routes()
+	go s.startWebDAV()
 	go runStartupTasks()
 	sys.StartMonitor()
 	StartAlertEngine()
@@ -536,7 +537,13 @@ func (s *Server) routes() {
 	a("/services/webdav/status", s.handleWebDAVStatus)
 	a("/services/webdav/toggle", s.handleWebDAVToggle)
 	a("/services/webdav/config", s.handleWebDAVConfig)
-	a("/services/webdav/available-disks", s.handleWebDAVDisks)
+	a("/services/timemachine", s.handleTimeMachine)
+	a("/services/timemachine/status", s.handleTimeMachineStatus)
+	a("/services/timemachine/", s.handleTimeMachineItem)
+	a("/services/rsync/status", s.handleRsyncStatus)
+	a("/services/rsync/toggle", s.handleRsyncToggle)
+	a("/services/rsync/config", s.handleRsyncConfig)
+	a("/services/rsync/users", s.handleRsyncUsers)
 
 	// loadbalancer
 	a("/services/loadbalancer/status", s.handleLBStatus)

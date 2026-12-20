@@ -318,7 +318,7 @@ func sambaGetConfig(key string) string {
     return ""
 }
 
-const smbConfPath = "/etc/samba/smb.conf"
+var smbConfPath = "/etc/samba/smb.conf"
 
 var sambaShareName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.$ -]{0,79}$`)
 
