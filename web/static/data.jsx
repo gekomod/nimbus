@@ -68,6 +68,7 @@ window.NAV = [
     { id: "netdetail",  label: "Sieć szczegółowo",  icon: "network" },
     { id: "servers",    label: "Serwery",            icon: "network" },
     { id: "routers",    label: "Routery",            icon: "router"  },
+    { id: "monitor",    label: "Monitor dostępności", icon: "signal" },
   ]},
   { group: "Bezpieczeństwo", items: [
     { id: "security", label: "Zabezpieczenia", icon: "shield" },

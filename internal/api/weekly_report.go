@@ -602,11 +602,62 @@ func (r *healthReport) system() reportSection {
 	return sec
 }
 
+// availability: monitor dostępności — kto jest teraz niedostępny, dostępność z 7 dni.
+func (r *healthReport) availability() (reportSection, bool) {
+	sec := reportSection{Title: "Dostępność usług", Icon: "📡"}
+	now := reportNow()
+	checks := readMonChecks()
+	monMu.Lock()
+	defer monMu.Unlock()
+	states := monLoad()
+	for _, c := range checks {
+		st := states[c.ID]
+		if !c.Enabled || st == nil {
+			continue
+		}
+		up := monUptimeFor(st, now.Add(-7*24*time.Hour))
+		if st.Status == "down" {
+			r.add(&sec, "crit", fmt.Sprintf("%s: nie odpowiada od %s (%s)", c.Name, plAgo(now.Sub(st.Since)), st.LastErr))
+			continue
+		}
+		if up.Pct == nil {
+			continue
+		}
+		breaks := 0
+		var longest time.Duration
+		for _, in := range st.Incidents {
+			end := now
+			if in.End != nil {
+				end = *in.End
+			}
+			if end.After(now.Add(-7 * 24 * time.Hour)) {
+				breaks++
+				if d := end.Sub(in.Start); d > longest {
+					longest = d
+				}
+			}
+		}
+		pct := strings.Replace(strconv.FormatFloat(*up.Pct, 'f', 2, 64), ".", ",", 1)
+		switch {
+		case breaks > 0:
+			r.add(&sec, "warn", fmt.Sprintf("%s: dostępność %s%%, %d %s, najdłuższa %s", c.Name, pct, breaks, plural(breaks, "przerwa", "przerwy", "przerw"), plDuration(longest)))
+		case c.Type == "http" && st.CertDays != nil && *st.CertDays <= 14:
+			r.add(&sec, "warn", fmt.Sprintf("%s: certyfikat HTTPS wygasa za %d dni", c.Name, *st.CertDays))
+		default:
+			r.add(&sec, "ok", fmt.Sprintf("%s: dostępność %s%%", c.Name, pct))
+		}
+	}
+	return sec, len(sec.Items) > 0
+}
+
 func buildHealthReport(prev map[string]smartCounters) *healthReport {
 	now := reportNow()
 	host, _ := os.Hostname()
 	r := &healthReport{Host: host, From: now.AddDate(0, 0, -7), To: now, smartNext: map[string]smartCounters{}}
 	r.Sections = []reportSection{r.storage(prev), r.protection(), r.system()}
+	if sec, ok := r.availability(); ok {
+		r.Sections = append(r.Sections, sec)
+	}
 	sort.SliceStable(r.Issues, func(i, j int) bool { return r.Issues[i].Level == "crit" && r.Issues[j].Level != "crit" })
 	return r
 }

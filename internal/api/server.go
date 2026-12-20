@@ -683,6 +683,8 @@ func (s *Server) routes() {
 	a("/api/history", s.handleHistory)
 	a("/api/space", s.handleSpace)
 	a("/api/files/search", s.handleFileSearch)
+	a("/api/monitor", s.handleMonitor)
+	a("/api/monitor/", s.handleMonitor)
 	a("/api/files/search/rebuild", s.handleFileSearch)
 	a("/api/space/", s.handleSpace)
 

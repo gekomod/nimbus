@@ -105,7 +105,7 @@ var auditAreas = map[string]string{
 	"services": "Usługi", "settings": "Ustawienia panelu", "share-links": "Linki do udostępniania", "startup": "Autostart",
 	"storage": "Dyski i pule", "mounts": "Dyski i pule", "zfs": "ZFS", "sync": "Synchronizacja", "system": "System",
 	"system-restart": "System", "system-shutdown": "System", "totp": "Logowanie", "ups": "UPS", "vpn": "VPN",
-	"weekly-report": "Raport tygodniowy", "self-update": "Aktualizacja panelu", "panel-users": "Konta ograniczone", "space": "Co zajmuje miejsce", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
+	"weekly-report": "Raport tygodniowy", "self-update": "Aktualizacja panelu", "panel-users": "Konta ograniczone", "space": "Co zajmuje miejsce", "monitor": "Monitor dostępności", "logs": "Logi", "system-logs": "Logi", "servers": "Serwery", "quota": "Limity miejsca",
 }
 
 var auditPaths = map[string]string{
@@ -133,7 +133,7 @@ var auditVerbs = map[string]string{
 	"service": "Sterowanie usługą", "service-control": "Sterowanie usługą", "autoremove": "Usunięcie zbędnych pakietów",
 	"quarantine": "Kwarantanna", "realtime": "Ochrona w czasie rzeczywistym", "rules": "Reguły", "channels": "Kanały",
 	"jobs": "Zadania", "sshkey": "Klucz SSH", "test": "Test", "freshclam": "Aktualizacja sygnatur", "snapshots": "Migawki",
-	"scrub": "Scrub", "restore-test": "Test odtwarzania kopii", "restore-test-cancel": "Przerwanie testu odtwarzania", "auto": "Automatyzacja", "firewall": "Zapora", "dhcp": "DHCP", "dns": "DNS", "peers": "Klienci",
+	"scrub": "Scrub", "check": "Sprawdzenie", "restore-test": "Test odtwarzania kopii", "restore-test-cancel": "Przerwanie testu odtwarzania", "auto": "Automatyzacja", "firewall": "Zapora", "dhcp": "DHCP", "dns": "DNS", "peers": "Klienci",
 	"exports": "Eksporty", "routes": "Trasy", "certificates": "Certyfikaty", "simulate": "Symulacja", "isos": "Obrazy ISO",
 	"iso-download": "Pobranie ISO", "template-deploy": "Wdrożenie szablonu", "compose": "Compose", "compose-file": "Plik compose",
 	"networks": "Sieci", "workspace": "Projekt", "accounts": "Konta", "aliases": "Aliasy", "domains": "Domeny", "queue": "Kolejka",
