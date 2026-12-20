@@ -440,15 +440,15 @@ const SnapshotsTab = () => {
 };
 
 const DataProtection = () => {
-  const [tab, setTab] = React.useState(() => location.hash.includes('snap') ? 'snapshots' : 'backup');
+  const [tab, setTab] = React.useState(() => location.hash.includes('repl') ? 'replication' : location.hash.includes('snap') ? 'snapshots' : 'backup');
   return (
     <div className="col" style={{ gap: 'var(--gutter)' }}>
       <div className="segmented" role="tablist" aria-label="Ochrona danych">
-        {[['backup', 'Kopie zapasowe'], ['snapshots', 'Snapshoty ZFS']].map(([id, l]) => (
+        {[['backup', 'Kopie zapasowe'], ['snapshots', 'Snapshoty ZFS'], ['replication', 'Replikacja ZFS']].map(([id, l]) => (
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{l}</button>
         ))}
       </div>
-      {tab === 'backup' ? <BackupTab /> : <SnapshotsTab />}
+      {tab === 'backup' ? <BackupTab /> : tab === 'snapshots' ? <SnapshotsTab /> : <window.ReplicationTab />}
     </div>
   );
 };

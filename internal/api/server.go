@@ -604,6 +604,8 @@ func (s *Server) routes() {
 	a("/api/weekly-report", s.handleWeeklyReport)
 	a("/api/maintenance", s.handleMaintenance)
 	a("/api/pool-disks", s.handlePoolDisks)
+	a("/api/replication", s.handleReplication)
+	a("/api/replication/", s.handleReplication)
 	a("/api/pool-disks/", s.handlePoolDisks)
 	a("/api/maintenance/", s.handleMaintenance)
 	a("/api/weekly-report/", s.handleWeeklyReport)

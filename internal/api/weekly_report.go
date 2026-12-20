@@ -419,6 +419,33 @@ func (r *healthReport) protection() reportSection {
 			r.add(&sec, "ok", name+": OK, ostatnia "+st.LastOK.In(now.Location()).Format("02.01 15:04"))
 		}
 	}
+	rstates := readReplStates()
+	for _, j := range readReplJobs() {
+		if !j.Enabled {
+			continue
+		}
+		st := rstates[j.ID]
+		name := "Replikacja „" + j.Name + "”"
+		limit := 26 * time.Hour
+		switch j.Schedule {
+		case "hourly":
+			limit = 3 * time.Hour
+		case "weekly":
+			limit = 8 * 24 * time.Hour
+		}
+		switch {
+		case st.Status == "running":
+			r.add(&sec, "info", name+": właśnie trwa")
+		case st.Status == "error":
+			r.add(&sec, "crit", name+": ostatnia próba nieudana ("+lastLines(st.Message, 1)+")")
+		case st.LastOK.IsZero() && j.Schedule != "manual":
+			r.add(&sec, "warn", name+": jeszcze ani razu się nie udała")
+		case j.Schedule != "manual" && now.Sub(st.LastOK) > limit:
+			r.add(&sec, "warn", name+": ostatnia udana "+plAgo(now.Sub(st.LastOK)))
+		case !st.LastOK.IsZero():
+			r.add(&sec, "ok", name+": OK, ostatnia "+st.LastOK.In(now.Location()).Format("02.01 15:04"))
+		}
+	}
 	var pols []ZFSAutoPolicy
 	for _, p := range readZFSAutoPolicies() {
 		if p.Enabled {
