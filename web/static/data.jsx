@@ -67,6 +67,7 @@ window.NAV = [
     { id: "vpn",        label: "VPN · WireGuard",   icon: "shield"  },
     { id: "remote",     label: "Dostęp zdalny",     icon: "globe"   },
     { id: "netdetail",  label: "Sieć szczegółowo",  icon: "network" },
+    { id: "traffic",    label: "Ruch sieciowy",      icon: "network" },
     { id: "servers",    label: "Serwery",            icon: "network" },
     { id: "routers",    label: "Routery",            icon: "router"  },
     { id: "monitor",    label: "Monitor dostępności", icon: "signal" },

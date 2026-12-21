@@ -494,6 +494,7 @@ func (s *Server) startDataProtection() {
 		ransomwareTick()
 		forecastTick()
 		netDevicesTick()
+		trafficTick()
 		<-t.C
 	}
 }

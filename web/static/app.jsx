@@ -249,6 +249,7 @@ const SCREENS = {
   timemachine: { title: 'Time Machine',     sub: 'Kopie zapasowe Maców przez SMB', comp: () => <window.TimeMachineService/>, crumbs: ['nimbus','Aplikacje','Time Machine'] },
   iscsi:     { title: 'iSCSI',            sub: 'Dyski blokowe przez sieć · zvol · LVM · CHAP', comp: () => <window.IscsiService/>, crumbs: ['nimbus','Aplikacje','iSCSI'] },
   rsync_svc: { title: 'Serwer rsync',     sub: 'rsync --daemon · moduły · użytkownicy', comp: () => <window.RsyncService/>, crumbs: ['nimbus','Aplikacje','rsync'] },
+  traffic:   { title: 'Ruch sieciowy', sub: 'Ile danych pobrano i wysłano · historia 12 miesięcy · alarmy i limit', comp: () => <window.NetTraffic/>, crumbs: ['nimbus','Sieć','Ruch sieciowy'] },
   netdetail: { title: 'Sieć szczegółowo', sub: 'Bandwidth · per-kontener · firewall', comp: () => <NetworkDetail/>, crumbs: ['nimbus','Sieć','Szczegóły'] },
   network:   { title: 'Sieć',             sub: '2× 10 GbE · WireGuard · firewall', comp: () => <Network/>, crumbs: ['nimbus','Sieć'] },
   vpn:       { title: 'VPN · WireGuard',  sub: 'Peery · statystyki · QR · mapa', comp: () => <Vpn/>, crumbs: ['nimbus','Sieć','VPN'] },

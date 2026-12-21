@@ -692,6 +692,8 @@ func (s *Server) routes() {
 	a("/api/net-devices/", s.handleNetDevices)
 	a("/api/connections", s.handleConnections)
 	a("/api/connections/", s.handleConnections)
+	a("/api/traffic", s.handleTraffic)
+	a("/api/traffic/settings", s.handleTraffic)
 	a("/api/push/", s.handlePush)
 	a("/api/dupes/", s.handleDupes)
 	a("/api/wol/", s.handleWoL)

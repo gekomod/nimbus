@@ -19,6 +19,7 @@ const MODULE_META = {
   configbackup: { icon:'📦', desc:'Eksport i import ustawień panelu i usług' },
   power:     { icon:'🔋', desc:'Usypianie dysków, tryb procesora, wyłączanie na noc' },
   wol:       { icon:'⚡', desc:'Wake-on-LAN: budzenie komputerów w sieci' },
+  traffic:   { icon:'📶', desc:'Ruch sieciowy z historią, alarm i limit miesięczny' },
   netdevices: { icon:'📡', desc:'Urządzenia w sieci i powiadomienie o nowym' },
   monitor:   { icon:'📡', desc:'Monitor dostępności: strony, porty i ping z alarmem i historią' },
   dupes:     { icon:'🗂️', desc:'Duplikaty plików: identyczna zawartość w kilku miejscach' },
