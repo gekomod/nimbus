@@ -76,6 +76,7 @@ window.NAV = [
   { group: "Bezpieczeństwo", items: [
     { id: "security", label: "Zabezpieczenia", icon: "shield" },
     { id: "ransomware", label: "Ochrona przed ransomware", icon: "shield" },
+    { id: "connections", label: "Kto jest połączony", icon: "users" },
   ]},
   { group: "System", items: [
     { id: "logs",      label: "Logi systemowe",  icon: "log",         badgeAlert: "3" },

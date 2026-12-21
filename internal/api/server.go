@@ -690,6 +690,8 @@ func (s *Server) routes() {
 	a("/api/ransomware/", s.handleRansomware)
 	a("/api/net-devices", s.handleNetDevices)
 	a("/api/net-devices/", s.handleNetDevices)
+	a("/api/connections", s.handleConnections)
+	a("/api/connections/", s.handleConnections)
 	a("/api/push/", s.handlePush)
 	a("/api/dupes/", s.handleDupes)
 	a("/api/wol/", s.handleWoL)
@@ -840,6 +842,7 @@ func (s *Server) auth_(next http.HandlerFunc) http.HandlerFunc {
 			jsonErr(w, "cross-site request blocked", http.StatusForbidden)
 			return
 		}
+		connTouch(c.Value, r)
 		user := s.auth.SessionUser(c.Value)
 		if s.auth.SessionRole(c.Value) != auth.RoleAdmin {
 			// konto ograniczone: tylko lista dozwolonych ścieżek, każda ze sprawdzeniem zakresu
