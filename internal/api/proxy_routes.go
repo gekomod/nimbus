@@ -293,7 +293,7 @@ func (s *Server) proxyHTTPHandler() http.Handler {
 			http.Redirect(w, r, "https://"+hostWithoutPort(r.Host)+r.URL.RequestURI(), http.StatusPermanentRedirect)
 			return
 		}
-		s.ProxyHandler(s.mux).ServeHTTP(w, r)
+		s.ProxyHandler(panelSecurityHeaders(s.mux)).ServeHTTP(w, r)
 	}))
 	return challengeHandler
 }

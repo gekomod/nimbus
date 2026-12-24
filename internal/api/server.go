@@ -53,6 +53,7 @@ func NewServer(cfg Config) *Server {
 	}
 
 	recoverNetworkChange()
+	startLoginGuard()
 	s.routes()
 	go s.startWebDAV()
 	go s.startDataProtection()
@@ -86,7 +87,7 @@ func (s *Server) ListenAndServe() error {
 	go func() {
 		httpsSrv := &http.Server{
 			Addr:              ":443",
-			Handler:           s.ProxyHandler(s.mux),
+			Handler:           s.ProxyHandler(panelSecurityHeaders(s.mux)),
 			TLSConfig:         s.acmeTLSConfig(),
 			ReadTimeout:       2 * time.Hour,
 			WriteTimeout:      2 * time.Hour,
@@ -287,6 +288,9 @@ func (s *Server) routes() {
 	a("/api/security/status", s.handleSecurityStatus)
 	a("/api/security/install", s.handleSecurityInstall)
 	a("/api/security/action", s.handleSecurityAction)
+	a("/api/security/login-guard", s.handleLoginGuard)
+	a("/api/security/login-guard/unban", s.handleLoginGuardUnban)
+	a("/api/security/login-guard/ban", s.handleLoginGuardBan)
 
 	// Fail2Ban
 	a("/api/system/fail2ban-status", s.handleFail2BanStatus)
@@ -864,7 +868,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
 		jsonErr(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -873,34 +877,35 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := clientIP(r.RemoteAddr)
-	if logins.blocked(ip) {
-		auditLogin(r, req.Username, "Próba logowania z zablokowanego adresu", false, "za dużo nieudanych prób")
-		jsonErr(w, "Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za 15 minut.", http.StatusTooManyRequests)
+	// Próba liczy się jako nieudana, zanim PAM sprawdzi hasło — równoległe żądania
+	// nie ominą limitu. Poprawne hasło zwalnia rezerwację.
+	ip := requestIP(r)
+	if msg := loginGuardBegin(ip, req.Username, "hasło"); msg != "" {
+		auditLogin(r, req.Username, "Próba logowania z zablokowanego adresu", false, msg)
+		jsonErr(w, msg, http.StatusTooManyRequests)
 		return
 	}
 	token, userInfo, err := s.auth.Login(req.Username, req.Password)
 	if errors.Is(err, auth.ErrNotAdmin) {
+		loginGuardRelease(ip)
 		auditLogin(r, req.Username, "Odmowa logowania", false, "konto bez dostępu do panelu")
 		jsonErr(w, "To konto nie ma dostępu do panelu. Administrator może je włączyć w System → Konta ograniczone (albo dodać do grupy sudo, wheel, admin lub nimbus).", http.StatusForbidden)
 		return
 	}
 	if err != nil {
 		// Celowo nie ujawniamy czy użytkownik istnieje
-		logins.fail(ip)
 		auditLogin(r, req.Username, "Nieudane logowanie", false, "złe hasło albo nieznany użytkownik")
-		if logins.blocked(ip) {
-			auditLogin(r, req.Username, "Zablokowano logowanie z adresu "+ip, false, "za dużo nieudanych prób — blokada na 15 minut")
-			go dataProtectNotify("Zablokowano logowanie do panelu", "Za dużo nieudanych prób logowania z adresu "+ip+" (ostatnio jako „"+auditTrim(req.Username, 64)+"”). Adres jest zablokowany na 15 minut.", "warn")
-		}
+		auditLoginGuard(r, req.Username, ip, loginGuardFail(ip, req.Username, "hasło"))
 		jsonErr(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
-	logins.reset(ip)
 
 	// Jeśli użytkownik ma 2FA — nie twórz sesji, zwróć needs_2fa
-	// token jest tymczasowy — zostanie zamieniony na sesję po weryfikacji kodu
+	// token jest tymczasowy — zostanie zamieniony na sesję po weryfikacji kodu.
+	// Licznik błędów adresu NIE jest zerowany: inaczej znając hasło dałoby się
+	// zgadywać kod bez końca, logując się raz po raz.
 	if totpEnabled(req.Username) {
+		loginGuardRelease(ip)
 		// Unieważnij token (usuń sesję) — nie chcemy żeby działał bez 2FA
 		s.auth.Logout(token)
 		// Zwróć tymczasowy identyfikator do weryfikacji TOTP
@@ -914,14 +919,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     "nimbus_session",
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int((24 * time.Hour).Seconds()),
-	})
+	loginGuardSuccess(ip, req.Username)
+	http.SetCookie(w, sessionCookie(r, token))
 	auditLogin(r, req.Username, "Zalogowano", true, "")
 
 	jsonOK(w, map[string]any{
@@ -939,7 +938,7 @@ func (s *Server) handleVerifyTOTP(w http.ResponseWriter, r *http.Request) {
 		TmpToken string `json:"tmp_token"`
 		Code     string `json:"code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		jsonErr(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -955,11 +954,21 @@ func (s *Server) handleVerifyTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Błędne kody 2FA liczą się do tego samego limitu co złe hasła.
+	ip := requestIP(r)
+	if msg := loginGuardBegin(ip, username, "2FA"); msg != "" {
+		totpRemovePendingSession(req.TmpToken)
+		auditLogin(r, username, "Próba podania kodu 2FA z zablokowanego adresu", false, msg)
+		jsonErr(w, msg, http.StatusTooManyRequests)
+		return
+	}
+
 	// Weryfikuj kod TOTP
 	if !totpVerify(username, req.Code) {
 		// Po 5 błędnych kodach token tymczasowy przepada — trzeba zalogować się od nowa.
 		totpPendingFail(req.TmpToken)
 		auditLogin(r, username, "Błędny kod 2FA", false, "nieprawidłowy kod")
+		auditLoginGuard(r, username, ip, loginGuardFail(ip, username, "2FA"))
 		jsonErr(w, "invalid_totp", http.StatusUnauthorized)
 		return
 	}
@@ -974,14 +983,8 @@ func (s *Server) handleVerifyTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     "nimbus_session",
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int((24 * time.Hour).Seconds()),
-	})
+	loginGuardSuccess(ip, username)
+	http.SetCookie(w, sessionCookie(r, token))
 
 	auditLogin(r, username, "Zalogowano (z kodem 2FA)", true, "")
 	jsonOK(w, map[string]any{"success": true, "user": userInfo})
@@ -994,7 +997,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		s.auth.Logout(c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: "nimbus_session", Value: "", Path: "/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "nimbus_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: requestHTTPS(r), SameSite: http.SameSiteLaxMode})
 	jsonOK(w, map[string]string{"status": "ok"})
 }
 

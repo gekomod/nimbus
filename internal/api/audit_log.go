@@ -315,7 +315,7 @@ func auditWrap(user string, next http.HandlerFunc) http.HandlerFunc {
 		rec := &auditRecorder{ResponseWriter: w}
 		next(rec, r)
 		cat, act, rest := auditDescribe(r.Method, r.URL.Path)
-		e := AuditEntry{User: user, IP: clientIP(r.RemoteAddr), Category: cat, Action: act, Object: auditObject(body, r, rest),
+		e := AuditEntry{User: user, IP: requestIP(r), Category: cat, Action: act, Object: auditObject(body, r, rest),
 			Method: r.Method, Path: r.URL.Path, Status: rec.status}
 		if e.Status == 0 {
 			e.Status = http.StatusOK
@@ -335,7 +335,17 @@ func auditWrap(user string, next http.HandlerFunc) http.HandlerFunc {
 }
 
 func auditLogin(r *http.Request, user, action string, ok bool, errMsg string) {
-	auditWrite(AuditEntry{User: auditTrim(user, 64), IP: clientIP(r.RemoteAddr), Category: "Logowanie", Action: action, OK: ok, Error: errMsg})
+	auditWrite(AuditEntry{User: auditTrim(user, 64), IP: requestIP(r), Category: "Logowanie", Action: action, OK: ok, Error: errMsg})
+}
+
+// auditLoginGuard: wpisy o blokadach nałożonych po nieudanej próbie.
+func auditLoginGuard(r *http.Request, user, ip string, res loginGuardResult) {
+	if res.Banned {
+		auditLogin(r, user, "Zablokowano logowanie z adresu "+lgKey(ip), false, "za dużo nieudanych prób — blokada na "+lgFmtDur(res.BanFor))
+	}
+	if res.AccountLocked {
+		auditLogin(r, user, "Zablokowano konto dla nowych adresów", false, "za dużo nieudanych prób z różnych adresów")
+	}
 }
 
 func auditRead() []AuditEntry {

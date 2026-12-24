@@ -77,14 +77,7 @@ var (
 
 // connTouch: zapamiętuje, skąd i kiedy sesja panelu ostatnio coś robiła.
 func connTouch(token string, r *http.Request) {
-	ip := clientIP(r.RemoteAddr)
-	if p := net.ParseIP(ip); p != nil && p.IsLoopback() {
-		if x := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); x != "" {
-			ip = x
-		} else if x := r.Header.Get("X-Real-IP"); x != "" {
-			ip = x
-		}
-	}
+	ip := requestIP(r)
 	ua := r.UserAgent()
 	if len(ua) > 300 {
 		ua = ua[:300]

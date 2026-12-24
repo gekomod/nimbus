@@ -129,7 +129,8 @@ func TestConnectionsListAndDisconnect(t *testing.T) {
 	// aktywność: telefon przez odwrotne proxy na tym samym serwerze
 	r := httptest.NewRequest("GET", "/api/x", nil)
 	r.RemoteAddr = "127.0.0.1:5555"
-	r.Header.Set("X-Forwarded-For", "192.168.1.57, 10.0.0.1")
+	// pierwszy wpis podał klient (podrobiony), ostatni dopisało nasze proxy
+	r.Header.Set("X-Forwarded-For", "203.0.113.9, 192.168.1.57")
 	r.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Safari/604.1")
 	connTouch("telefon", r)
 
